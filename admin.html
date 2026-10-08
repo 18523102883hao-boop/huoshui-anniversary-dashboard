@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>管理后台 · 周年庆大屏</title>
+<script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
+<style>
+  :root{--bg:#0b1220;--card:#151d31;--line:#26314e;--cyan:#22d3ee;--gold:#fbbf24;--green:#34d399;--red:#f87171;--txt:#eef3ff;--dim:#9aa8c7}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;min-height:100vh}
+  .wrap{max-width:980px;margin:0 auto;padding:20px}
+  h1{font-size:20px;background:linear-gradient(90deg,#7dd3fc,#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{font-size:12px;color:var(--dim);margin-top:4px}
+  .gate{max-width:360px;margin:15vh auto;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:30px}
+  .gate input{width:100%;padding:13px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--txt);font-size:16px;text-align:center;margin:14px 0}
+  .btn{padding:9px 16px;border:none;border-radius:9px;background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;font-size:14px;font-weight:700;cursor:pointer}
+  .btn.ghost{background:#0e1626;border:1px solid var(--line);color:var(--dim)}
+  .btn.danger{background:rgba(248,113,113,.15);border:1px solid var(--red);color:var(--red)}
+  .btn.sm{padding:5px 10px;font-size:12px}
+  .tabs{display:flex;background:var(--card);border-radius:12px;padding:4px;margin:16px 0;gap:4px;flex-wrap:wrap}
+  .tabs button{flex:1;min-width:120px;padding:10px;border:none;border-radius:9px;background:transparent;color:var(--dim);font-size:14px;font-weight:600;cursor:pointer}
+  .tabs button.on{background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+  label{font-size:12px;color:var(--dim);display:block;margin-bottom:5px}
+  input,select{padding:9px;border-radius:8px;border:1px solid var(--line);background:#0e1626;color:var(--txt);font-size:14px;width:100%}
+  .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+  table{width:100%;border-collapse:collapse;font-size:14px;margin-top:12px}
+  th,td{padding:9px 8px;text-align:left;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-size:12px;font-weight:600}
+  .tag{padding:2px 8px;border-radius:6px;font-size:12px;background:rgba(34,211,238,.15);color:var(--cyan)}
+  .tag.off{background:rgba(154,168,199,.15);color:var(--dim)}
+  .hidden{display:none}
+  .muted{color:var(--dim);font-size:13px;padding:14px;text-align:center}
+  .voided{opacity:.45;text-decoration:line-through}
+  .toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%) translateY(20px);background:var(--green);color:#04210f;padding:11px 22px;border-radius:30px;font-weight:700;opacity:0;transition:.3s;z-index:99}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.err{background:var(--gold)}
+</style>
+</head>
+<body>
+<!-- 密码门 -->
+<div class="gate" id="gate">
+  <h1>管理后台</h1>
+  <div class="sub">请输入管理密码</div>
+  <input id="pass" type="password" placeholder="管理密码" inputmode="numeric">
+  <button class="btn" id="enter" style="width:100%">进入</button>
+  <div class="sub" style="margin-top:12px">默认密码 888888（可在 admin.html 中修改）</div>
+</div>
+
+<div class="wrap hidden" id="app">
+  <h1 id="actName">周年庆大屏 · 管理后台</h1>
+  <div class="sub">员工 / 产品 / 目标 / 成交管理</div>
+
+  <div class="tabs">
+    <button data-t="staff" class="on">👥 员工</button>
+    <button data-t="product">🛍 产品</button>
+    <button data-t="target">🎯 目标</button>
+    <button data-t="deal">🧾 成交改错</button>
+    <button data-t="work">📋 工作量日报</button>
+  </div>
+
+  <!-- 员工 -->
+  <div class="card" id="pane-staff">
+    <div class="row">
+      <div><label>姓名</label><input id="stName" placeholder="员工姓名"></div>
+      <div><label>角色</label><select id="stRole"><option value="sales">会籍销售</option><option value="coach">泳训教练</option></select></div>
+      <div><button class="btn" id="stAdd">＋ 添加员工</button></div>
+    </div>
+    <table><thead><tr><th>姓名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="staffBody"></tbody></table>
+  </div>
+
+  <!-- 产品 -->
+  <div class="card hidden" id="pane-product">
+    <div class="row">
+      <div><label>类目</label><select id="pdCat"><option>会籍卡</option><option>泳训课</option><option>健身</option><option>定金</option></select></div>
+      <div><label>产品名</label><input id="pdName" placeholder="如：尊享80次卡"></div>
+      <div><label>价格（元）</label><input id="pdPrice" type="number" placeholder="0"></div>
+      <div><button class="btn" id="pdAdd">＋ 添加产品</button></div>
+    </div>
+    <table><thead><tr><th>类目</th><th>产品名</th><th>价格</th><th>状态</th><th>操作</th></tr></thead><tbody id="prodBody"></tbody></table>
+  </div>
+
+  <!-- 目标 -->
+  <div class="card hidden" id="pane-target">
+    <label>部门业绩目标（会籍部 / 泳训部）</label>
+    <table><thead><tr><th>部门</th><th>目标（元）</th><th>操作</th></tr></thead><tbody id="deptTargetBody"></tbody></table>
+    <div style="height:16px"></div>
+    <label>总目标 & 活动截止</label>
+    <div class="row">
+      <div><label>总目标（元）</label><input id="totalTarget" type="number"></div>
+      <div><label>活动截止</label><input id="actEnd" type="date"></div>
+      <div><button class="btn" id="saveSettings">保存</button></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div style="grid-column:1/-1">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+          <input type="checkbox" id="showDeposit" style="width:18px;height:18px">
+          <span>在大屏展示定金（99元）数据<strong style="color:var(--gold)">— 默认关闭</strong>，关闭时定金不计入总业绩、不进排行榜/占比图/成交流</span>
+        </label>
+      </div>
+    </div>
+    <div style="height:16px"></div>
+    <label>个人业绩目标（按员工，可选）</label>
+    <div class="row">
+      <div><label>员工</label><select id="ptStaff"></select></div>
+      <div><label>目标（元）</label><input id="ptValue" type="number" placeholder="0"></div>
+      <div><button class="btn" id="ptAdd">保存个人目标</button></div>
+    </div>
+    <table><thead><tr><th>员工</th><th>指标</th><th>目标</th><th>操作</th></tr></thead><tbody id="personTargetBody"></tbody></table>
+    <div style="height:16px"></div>
+    <label>个人工作量目标（用于大屏工作量达标率，不填则不计算达标率）</label>
+    <div class="row">
+      <div><label>员工</label><select id="wtStaff"></select></div>
+      <div><label>工作量指标</label><select id="wtMetric"></select></div>
+      <div><label>目标（次/人/通）</label><input id="wtValue" type="number" placeholder="0" step="1"></div>
+      <div><button class="btn" id="wtAdd">保存工作量目标</button></div>
+    </div>
+    <table><thead><tr><th>员工</th><th>工作量指标</th><th>月目标</th><th>操作</th></tr></thead><tbody id="wlTargetBody"></tbody></table>
+  </div>
+
+  <!-- 工作量日报改错 -->
+  <div class="card hidden" id="pane-work">
+    <label>工作量日报（可删除改错，删除后员工需重新上报）</label>
+    <table><thead><tr><th>日期</th><th>员工</th><th>各项数据</th><th>操作</th></tr></thead><tbody id="workBody"></tbody></table>
+  </div>
+
+  <!-- 成交 -->
+  <div class="card hidden" id="pane-deal">
+    <label>最近成交（可撤销/恢复/删除）</label>
+    <table><thead><tr><th>时间</th><th>员工</th><th>产品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead><tbody id="dealBody"></tbody></table>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="cloud.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const ADMIN_PASS='888888'; // 可修改管理密码
+let staff=[],products=[];
+
+function toast(m,e){const t=$('toast');t.textContent=m;t.className='toast show'+(e?' err':'');setTimeout(()=>t.className='toast',2000)}
+$('enter').onclick=()=>{if($('pass').value===ADMIN_PASS){$('gate').classList.add('hidden');$('app').classList.remove('hidden');init()}else toast('密码错误',1)};
+$('pass').addEventListener('keydown',e=>{if(e.key==='Enter')$('enter').click()});
+
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  ['staff','product','target','deal','work'].forEach(t=>$('pane-'+t).classList.toggle('hidden',t!==b.dataset.t));
+});
+
+async function init(){
+  const {data:sn}=await cloud.database.from('settings').select('key,value').eq('key','activity_name');
+  if(sn&&sn[0])$('actName').textContent=sn[0].value+' · 管理后台';
+  $('wtMetric').innerHTML=ALL_WORKLOAD_METRICS.map(m=>`<option value="${m}">${m}</option>`).join('');
+  await Promise.all([loadStaff(),loadProducts(),loadTargets(),loadSettings(),loadDeals(),loadWorklogs()]);
+}
+async function loadStaff(){
+  const {data}=await cloud.database.from('staff').select('*').order('sort',{ascending:true});
+  staff=data||[];
+  $('staffBody').innerHTML=staff.map(s=>`<tr><td>${s.name}</td><td>${ROLE_LABEL[s.role]||s.role}</td>
+    <td><span class="tag ${s.active?'':'off'}">${s.active?'启用':'停用'}</span></td>
+    <td><button class="btn ghost sm" onclick="toggleStaff(${s.id},${!s.active})">${s.active?'停用':'启用'}</button>
+    <button class="btn danger sm" onclick="delStaff(${s.id})">删除</button></td></tr>`).join('')||'<tr><td colspan="4" class="muted">暂无员工</td></tr>';
+  $('ptStaff').innerHTML=staff.filter(s=>s.active).map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
+  $('wtStaff').innerHTML=staff.filter(s=>s.active).map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
+}
+async function loadProducts(){
+  const {data}=await cloud.database.from('products').select('*').order('sort',{ascending:true});
+  products=data||[];
+  $('prodBody').innerHTML=products.map(p=>`<tr><td>${p.category}</td><td>${p.name}</td><td>¥${fmtInt(p.price)}</td>
+    <td><span class="tag ${p.active?'':'off'}">${p.active?'启用':'停用'}</span></td>
+    <td><button class="btn ghost sm" onclick="toggleProd(${p.id},${!p.active})">${p.active?'停用':'启用'}</button>
+    <button class="btn danger sm" onclick="delProd(${p.id})">删除</button></td></tr>`).join('')||'<tr><td colspan="5" class="muted">暂无产品</td></tr>';
+}
+async function loadTargets(){
+  const {data}=await cloud.database.from('targets').select('*');
+  const rows=data||[];
+  const dept=rows.filter(r=>r.scope==='dept');
+  $('deptTargetBody').innerHTML=dept.map(t=>`<tr><td>${t.dept}</td>
+    <td><input type="number" value="${t.target_value}" id="dt-${t.id}" style="width:140px"></td>
+    <td><button class="btn sm" onclick="saveDeptTarget(${t.id})">保存</button></td></tr>`).join('')||'<tr><td colspan="3" class="muted">暂无</td></tr>';
+  const person=rows.filter(r=>r.scope==='person');
+  $('personTargetBody').innerHTML=person.map(t=>{
+    const s=staff.find(x=>x.id==t.staff_id);
+    return `<tr><td>${s?s.name:('ID '+t.staff_id)}</td><td>${t.metric}</td><td>${isMoneyMetric(t.metric)?'¥':''}${fmtInt(t.target_value)}</td>
+    <td><button class="btn danger sm" onclick="delTarget(${t.id})">删除</button></td></tr>`}).join('')||'<tr><td colspan="4" class="muted">未设置个人目标</td></tr>';
+  const wl=person.filter(t=>!isMoneyMetric(t.metric));
+  $('wlTargetBody').innerHTML=wl.map(t=>{
+    const s=staff.find(x=>x.id===t.staff_id);
+    return `<tr><td>${s?s.name:('ID '+t.staff_id)}</td><td>${t.metric}</td><td>${fmtInt(t.target_value)}</td>
+    <td><button class="btn danger sm" onclick="delTarget(${t.id})">删除</button></td></tr>`}).join('')||'<tr><td colspan="4" class="muted">未设置工作量目标（大屏不显示达标率）</td></tr>';
+}
+async function loadWorklogs(){
+  const {data}=await cloud.database.from('worklogs').select('*')
+    .order('log_date',{ascending:false}).limit(80);
+  $('workBody').innerHTML=(data||[]).map(w=>{
+    const m=w.metrics||{};
+    const detail=Object.keys(m).map(k=>`${k} ${m[k]}`).join(' · ')||'—';
+    return `<tr><td>${String(w.log_date||'').slice(0,10)}</td><td>${w.staff_name||''}</td>
+      <td style="font-size:13px;color:#9aa8c7">${detail}</td>
+      <td><button class="btn danger sm" onclick="delWorklog(${w.id})">删除</button></td></tr>`
+  }).join('')||'<tr><td colspan="4" class="muted">暂无工作量日报</td></tr>';
+}
+async function loadSettings(){
+  const {data}=await cloud.database.from('settings').select('key,value');
+  const m={};(data||[]).forEach(r=>m[r.key]=r.value);
+  $('totalTarget').value=m.total_target||'';
+  $('actEnd').value=m.activity_end||'';
+  $('showDeposit').checked=m.show_deposit==='1';
+}
+async function loadDeals(){
+  const {data}=await cloud.database.from('deals').select('*').order('created_at',{ascending:false}).limit(50);
+  $('dealBody').innerHTML=(data||[]).map(d=>{
+    const t=new Date(d.created_at),p=x=>String(x).padStart(2,'0');
+    const tm=`${p(t.getMonth()+1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`;
+    return `<tr class="${d.voided?'voided':''}"><td>${tm}</td><td>${d.staff_name||''}</td><td>${d.product_name||''}</td>
+      <td>¥${fmtInt(d.amount)}</td><td><span class="tag ${d.voided?'off':''}">${d.voided?'已撤销':'有效'}</span></td>
+      <td><button class="btn ghost sm" onclick="voidDeal(${d.id},${!d.voided})">${d.voided?'恢复':'撤销'}</button>
+      <button class="btn danger sm" onclick="delDeal(${d.id})">删除</button></td></tr>`
+  }).join('')||'<tr><td colspan="6" class="muted">暂无成交</td></tr>';
+}
+
+// 员工操作
+$('stAdd').onclick=async()=>{
+  const name=$('stName').value.trim();if(!name)return toast('请输入姓名',1);
+  const {error}=await cloud.database.from('staff').insert({name,role:$('stRole').value,sort:staff.length+1});
+  if(error)return toast('失败:'+error.message,1);toast('已添加');$('stName').value='';loadStaff();
+};
+window.toggleStaff=async(id,active)=>{await cloud.database.from('staff').update({active}).eq('id',id);loadStaff()};
+window.delStaff=async(id)=>{if(!confirm('确定删除该员工？'))return;await cloud.database.from('staff').delete().eq('id',id);toast('已删除');loadStaff()};
+// 产品操作
+$('pdAdd').onclick=async()=>{
+  const name=$('pdName').value.trim();const price=Number($('pdPrice').value||0);
+  if(!name)return toast('请输入产品名',1);
+  const {error}=await cloud.database.from('products').insert({category:$('pdCat').value,name,price,sort:products.length+1});
+  if(error)return toast('失败:'+error.message,1);toast('已添加');$('pdName').value='';$('pdPrice').value='';loadProducts();
+};
+window.toggleProd=async(id,active)=>{await cloud.database.from('products').update({active}).eq('id',id);loadProducts()};
+window.delProd=async(id)=>{if(!confirm('确定删除该产品？'))return;await cloud.database.from('products').delete().eq('id',id);toast('已删除');loadProducts()};
+// 目标操作
+window.saveDeptTarget=async(id)=>{const v=Number($('dt-'+id).value||0);await cloud.database.from('targets').update({target_value:v}).eq('id',id);toast('已保存')};
+$('saveSettings').onclick=async()=>{
+  await cloud.database.from('settings').upsert({key:'total_target',value:$('totalTarget').value});
+  await cloud.database.from('settings').upsert({key:'activity_end',value:$('actEnd').value});
+  await cloud.database.from('settings').upsert({key:'show_deposit',value:$('showDeposit').checked?'1':'0'});
+  toast('已保存');
+};
+$('ptAdd').onclick=async()=>{
+  const sid=$('ptStaff').value;const v=Number($('ptValue').value||0);
+  if(!sid)return toast('请选择员工',1);if(!(v>0))return toast('请输入目标',1);
+  // 先删旧的个人业绩目标
+  const {data:old}=await cloud.database.from('targets').select('id').eq('scope','person').eq('staff_id',sid).eq('metric','业绩');
+  if(old&&old.length)await cloud.database.from('targets').delete().in('id',old.map(o=>o.id));
+  const {error}=await cloud.database.from('targets').insert({scope:'person',staff_id:sid,metric:'业绩',period:'2026-10',target_value:v});
+  if(error)return toast('失败:'+error.message,1);toast('已保存');$('ptValue').value='';loadTargets();
+};
+window.delTarget=async(id)=>{await cloud.database.from('targets').delete().eq('id',id);loadTargets()};
+// 工作量目标
+$('wtAdd').onclick=async()=>{
+  const sid=$('wtStaff').value;const metric=$('wtMetric').value;const v=Number($('wtValue').value||0);
+  if(!sid)return toast('请选择员工',1);if(!(v>0))return toast('请输入目标',1);
+  const {data:old}=await cloud.database.from('targets').select('id')
+    .eq('scope','person').eq('staff_id',sid).eq('metric',metric);
+  if(old&&old.length)await cloud.database.from('targets').delete().in('id',old.map(o=>o.id));
+  const pn=new Date(),pp=x=>String(x).padStart(2,'0');
+  const period=`${pn.getFullYear()}-${pp(pn.getMonth()+1)}`;
+  const {error}=await cloud.database.from('targets').insert({scope:'person',staff_id:sid,metric,period,target_value:v});
+  if(error)return toast('失败:'+error.message,1);toast('已保存');$('wtValue').value='';loadTargets();
+};
+// 工作量日报删除
+window.delWorklog=async(id)=>{
+  if(!confirm('确定删除这条工作量日报？删除后该员工当日数据将从大屏移除。'))return;
+  await cloud.database.from('worklogs').delete().eq('id',id);toast('已删除');loadWorklogs();
+};
+// 成交操作
+window.voidDeal=async(id,voided)=>{await cloud.database.from('deals').update({voided}).eq('id',id);toast(voided?'已撤销':'已恢复');loadDeals()};
+window.delDeal=async(id)=>{if(!confirm('确定永久删除该笔成交？不可恢复！'))return;await cloud.database.from('deals').delete().eq('id',id);toast('已删除');loadDeals()};
+</script>
+</body>
+</html>

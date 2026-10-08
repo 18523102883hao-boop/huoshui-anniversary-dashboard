@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>业绩上报 · 28度活水馆六周年庆</title>
+<script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
+<style>
+  :root{--bg:#0b1220;--card:#151d31;--line:#26314e;--cyan:#22d3ee;--gold:#fbbf24;--green:#34d399;--txt:#eef3ff;--dim:#9aa8c7}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{background:var(--bg);color:var(--txt);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;min-height:100vh;padding-bottom:40px}
+  .wrap{max-width:520px;margin:0 auto;padding:16px}
+  .top{text-align:center;padding:14px 0 6px}
+  .top h1{font-size:20px;background:linear-gradient(90deg,#7dd3fc,#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .top p{font-size:12px;color:var(--dim);margin-top:4px}
+  .tabs{display:flex;background:var(--card);border-radius:12px;padding:4px;margin:14px 0;gap:4px}
+  .tabs button{flex:1;padding:11px;border:none;border-radius:9px;background:transparent;color:var(--dim);font-size:15px;font-weight:600;cursor:pointer}
+  .tabs button.on{background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+  label{display:block;font-size:13px;color:var(--dim);margin:0 0 6px}
+  select,input,textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--txt);font-size:16px}
+  select:focus,input:focus{outline:none;border-color:var(--cyan)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .field{margin-bottom:14px}
+  .seg{display:flex;gap:8px}
+  .seg button{flex:1;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--dim);font-size:15px;cursor:pointer}
+  .seg button.on{background:rgba(34,211,238,.15);border-color:var(--cyan);color:var(--cyan);font-weight:700}
+  .prod-groups{max-height:280px;overflow:auto}
+  .pg-title{font-size:12px;color:var(--gold);margin:10px 0 6px;letter-spacing:1px}
+  .prod{display:flex;justify-content:space-between;align-items:center;padding:11px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;cursor:pointer;background:#0e1626}
+  .prod.on{border-color:var(--cyan);background:rgba(34,211,238,.12)}
+  .prod .pn{font-size:15px}
+  .prod .pp{font-size:14px;color:var(--gold);font-weight:700}
+  .metric{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px dashed var(--line)}
+  .metric span{font-size:15px}
+  .metric input{width:110px;text-align:center;padding:9px}
+  .submit{width:100%;padding:15px;border:none;border-radius:12px;font-size:17px;font-weight:800;cursor:pointer;
+    background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;box-shadow:0 6px 24px rgba(14,165,233,.35)}
+  .submit:disabled{opacity:.5}
+  .toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%) translateY(20px);background:var(--green);color:#04210f;
+    padding:12px 22px;border-radius:30px;font-weight:700;opacity:0;transition:.3s;pointer-events:none;z-index:99}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.err{background:var(--gold)}
+  .hidden{display:none}
+  .hint{font-size:12px;color:var(--dim);margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1 id="actName">28度活水馆 · 六周年庆</h1>
+    <p>业绩 / 工作量上报</p>
+  </div>
+
+  <div class="tabs">
+    <button id="tabDeal" class="on">💰 成交快报</button>
+    <button id="tabLog">📋 工作量日报</button>
+  </div>
+
+  <!-- 成交快报 -->
+  <div id="paneDeal">
+    <div class="card">
+      <div class="field">
+        <label>我是</label>
+        <select id="dealStaff"></select>
+      </div>
+      <div class="field">
+        <label>成交产品（点选）</label>
+        <div class="prod-groups" id="prodGroups"><div class="hint">加载中…</div></div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>类型</label>
+          <div class="seg" id="dealType">
+            <button data-v="new" class="on">新购</button>
+            <button data-v="renewal">续费</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>数量</label>
+          <input id="dealQty" type="number" min="1" value="1" inputmode="numeric">
+        </div>
+      </div>
+      <div class="field">
+        <label>成交金额（元）</label>
+        <input id="dealAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+      </div>
+      <div class="field">
+        <label>备注（可选）</label>
+        <input id="dealNote" type="text" placeholder="如：张女士·亲子卡">
+      </div>
+      <button class="submit" id="dealSubmit">🎉 提交成交</button>
+    </div>
+  </div>
+
+  <!-- 工作量日报 -->
+  <div id="paneLog" class="hidden">
+    <div class="card">
+      <div class="field">
+        <label>我是</label>
+        <select id="logStaff"></select>
+      </div>
+      <div class="field">
+        <label>日期</label>
+        <input id="logDate" type="date">
+      </div>
+      <div class="field">
+        <label>今日各项完成量（填数字，没有填 0）</label>
+        <div id="metricList"></div>
+      </div>
+      <button class="submit" id="logSubmit">📋 提交日报</button>
+      <div class="hint">说明：业绩金额请用「成交快报」逐单上报；这里只报活动量（私教课节数、资源、电话等）。</div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="cloud.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+// 工作量指标口径统一由 cloud.js 提供（WORKLOAD_METRICS）
+let staff=[],products=[],selProduct=null,dealType='new';
+
+function toast(msg,err){
+  const t=$('toast');t.textContent=msg;t.className='toast show'+(err?' err':'');
+  setTimeout(()=>t.className='toast',2200);
+}
+// 标签页
+$('tabDeal').onclick=()=>{$('tabDeal').classList.add('on');$('tabLog').classList.remove('on');$('paneDeal').classList.remove('hidden');$('paneLog').classList.add('hidden')};
+$('tabLog').onclick=()=>{$('tabLog').classList.add('on');$('tabDeal').classList.remove('on');$('paneLog').classList.remove('hidden');$('paneDeal').classList.add('hidden')};
+// 类型
+$('dealType').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  $('dealType').querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');dealType=b.dataset.v;
+});
+
+async function init(){
+  // 活动名
+  const {data:st}=await cloud.database.from('settings').select('key,value').eq('key','activity_name');
+  if(st&&st[0])$('actName').textContent=st[0].value;
+  // 员工
+  const {data:sf}=await cloud.database.from('staff').select('*').eq('active',true).order('sort',{ascending:true});
+  staff=sf||[];
+  const opts=staff.map(s=>`<option value="${s.id}" data-role="${s.role}">${s.name}（${ROLE_LABEL[s.role]||s.role}）</option>`).join('');
+  $('dealStaff').innerHTML=opts||'<option value="">请先在后台添加员工</option>';
+  $('logStaff').innerHTML=opts||'<option value="">请先在后台添加员工</option>';
+  // 产品
+  const {data:pd}=await cloud.database.from('products').select('*').eq('active',true).order('sort',{ascending:true});
+  products=pd||[];
+  renderProducts();
+  renderMetrics();
+  $('logStaff').onchange=renderMetrics;
+  // 默认日期=今天
+  const n=new Date(),p=x=>String(x).padStart(2,'0');
+  $('logDate').value=`${n.getFullYear()}-${p(n.getMonth()+1)}-${p(n.getDate())}`;
+}
+function renderProducts(){
+  const cats=['会籍卡','泳训课','健身','定金'];
+  let html='';
+  cats.forEach(c=>{
+    const list=products.filter(p=>p.category===c);
+    if(!list.length)return;
+    html+=`<div class="pg-title">${c}</div>`;
+    list.forEach(p=>{html+=`<div class="prod" data-id="${p.id}"><span class="pn">${p.name}</span><span class="pp">¥${fmtInt(p.price)}</span></div>`});
+  });
+  $('prodGroups').innerHTML=html||'<div class="hint">暂无产品，请在后台添加</div>';
+  $('prodGroups').querySelectorAll('.prod').forEach(el=>el.onclick=()=>{
+    $('prodGroups').querySelectorAll('.prod').forEach(x=>x.classList.remove('on'));el.classList.add('on');
+    selProduct=products.find(p=>p.id==el.dataset.id);
+    if(selProduct)$('dealAmt').value=selProduct.price;
+  });
+}
+function renderMetrics(){
+  const sel=$('logStaff');const role=sel.options[sel.selectedIndex]?.dataset.role||'sales';
+  const ms=WORKLOAD_METRICS[role]||WORKLOAD_METRICS.sales;
+  $('metricList').innerHTML=ms.map(m=>`<div class="metric"><span>${m}</span><input type="number" min="0" value="0" data-m="${m}" inputmode="numeric"></div>`).join('');
+}
+
+// 提交成交
+$('dealSubmit').onclick=async()=>{
+  const sid=$('dealStaff').value;const s=staff.find(x=>x.id==sid);
+  const amt=Number($('dealAmt').value||0);
+  if(!s)return toast('请选择员工',1);
+  if(!selProduct)return toast('请点选成交产品',1);
+  if(!(amt>0))return toast('请填写成交金额',1);
+  const btn=$('dealSubmit');btn.disabled=true;
+  const {error}=await cloud.database.from('deals').insert({
+    staff_id:s.id,staff_name:s.name,product_id:selProduct.id,product_name:selProduct.name,
+    category:selProduct.category,amount:amt,deal_type:dealType,quantity:Number($('dealQty').value||1),note:$('dealNote').value||null
+  });
+  btn.disabled=false;
+  if(error){console.error(error);return toast('提交失败：'+(error.message||'请重试'),1)}
+  toast('🎉 成交已上报！');
+  $('dealAmt').value='';$('dealNote').value='';
+  $('prodGroups').querySelectorAll('.prod').forEach(x=>x.classList.remove('on'));selProduct=null;
+};
+
+// 提交日报
+$('logSubmit').onclick=async()=>{
+  const sid=$('logStaff').value;const s=staff.find(x=>x.id==sid);
+  const date=$('logDate').value;
+  if(!s)return toast('请选择员工',1);
+  const metrics={};
+  $('metricList').querySelectorAll('input').forEach(i=>{const v=Number(i.value||0);if(v>0)metrics[i.dataset.m]=v});
+  if(Object.keys(metrics).length===0)return toast('请至少填写一项',1);
+  const btn=$('logSubmit');btn.disabled=true;
+  // 同一人同一天重复提交 = 先清掉旧记录再写，避免累计重复计数
+  const {data:old}=await cloud.database.from('worklogs').select('id').eq('staff_id',s.id).eq('log_date',date);
+  if(old&&old.length)await cloud.database.from('worklogs').delete().in('id',old.map(o=>o.id));
+  const {error}=await cloud.database.from('worklogs').insert({
+    staff_id:s.id,staff_name:s.name,log_date:date,metrics
+  });
+  btn.disabled=false;
+  if(error){console.error(error);return toast('提交失败：'+(error.message||'请重试'),1)}
+  toast('📋 日报已提交！');
+  $('metricList').querySelectorAll('input').forEach(i=>i.value=0);
+};
+
+init();
+</script>
+</body>
+</html>
