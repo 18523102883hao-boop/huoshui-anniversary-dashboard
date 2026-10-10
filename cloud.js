@@ -1,11 +1,10 @@
 // 共享云服务初始化（CDN 形式）。endpoint / publishableKey 来自激活时返回的 publicConfig。
 // eslint-disable-next-line no-undef
-const cloud = WorkBuddyCloud.createWorkBuddyCloud({
-  endpoint: 'https://huoshui-anniversary.app.workbuddy.host',
-  oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
-  publishableKey: 'wbpk_m459mirI1Y8dz7onJmFeuV_TgBZv4JiRVGRKEQ5I3JnjFE4ZIvgh6G1',
-});
-window.cloud = cloud;
+const supa = supabase.createClient(
+  'https://usmedbudspjieioerwis.supabase.co',
+  'sb_publishable_gTe-oogQm0QlySDJHeceqA_QAVnZnut'
+);
+window.cloud = { database: supa };
 
 // 类目 -> 部门 映射（业绩归属）
 const CATEGORY_DEPT = {
