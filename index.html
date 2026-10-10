@@ -1042,12 +1042,25 @@ function drawTrend(labels,data){
 /* 部门小环图：中心显示该部门合计，图例交给右侧明细列表 */
 function drawDeptDonut(inst,items,color){
   const sum=items.reduce((s,i)=>s+i.value,0);
+  const txt=sum?fmtExact(sum):'0';
+  /* R34：环图容器高度随面板行高自适应（当前布局环图仅 ~80px，洞径 ~43px），
+     固定 15px 粗体在宽金额（如 187,168、1,234,567）会超出环洞内缘、被环体切掉
+     （饼图扇区绘制层级高于 graphic 文字，切掉部分直接看不见）。
+     三保险修复：①内径 54%→62% 扩大洞径；②字号从 14px 起按实测文本宽自动收缩
+     （最低 9px），短数字保持大字、长数字自动缩小，任何金额完整可见；
+     ③中心文字加 z:10，确保绘制层级高于饼图扇区，即使临界也不被环盖住。 */
+  const side=Math.min(inst.getWidth(),inst.getHeight())||80;
+  const holeW=side*0.62-6;                 // 洞径(px)留 3px 呼吸边
+  const mc=document.createElement('canvas').getContext('2d');
+  let fs=14;
+  while(fs>9){mc.font='800 '+fs+'px "PingFang SC",sans-serif';
+    if(mc.measureText(txt).width<=holeW)break;fs-=0.5;}
   inst.setOption({
     tooltip:{trigger:'item',valueFormatter:v=>'¥'+fmtInt(v)},
-    graphic:[{type:'text',left:'center',top:'40%',style:{text:sum?fmtExact(sum):'0',
-      textAlign:'center',fill:'#dbeafe',fontSize:15,fontWeight:800}},
-      {type:'text',left:'center',top:'55%',style:{text:'部门合计',textAlign:'center',fill:'#7e9cc9',fontSize:9}}],
-    series:[{type:'pie',radius:['54%','76%'],center:['50%','48%'],
+    graphic:[{type:'text',left:'center',top:'40%',z:10,style:{text:txt,
+      textAlign:'center',fill:'#dbeafe',fontSize:fs,fontWeight:800}},
+      {type:'text',left:'center',top:'55%',z:10,style:{text:'部门合计',textAlign:'center',fill:'#7e9cc9',fontSize:9}}],
+    series:[{type:'pie',radius:['62%','76%'],center:['50%','48%'],
       itemStyle:{borderColor:'#020617',borderWidth:2},
       label:{show:false},labelLine:{show:false},
       data:items}],color});
@@ -1502,7 +1515,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261010c';
+const BUILD_VER='20261010d';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。
