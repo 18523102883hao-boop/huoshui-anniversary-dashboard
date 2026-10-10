@@ -1502,7 +1502,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261010b';
+const BUILD_VER='20261010c';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。
@@ -1596,6 +1596,25 @@ function playCashSound(grand){
    仅弹窗时触发一次；用 popPhotoSeq 防竞态——若期间又弹了新单，丢弃本次结果，
    避免上一单的慢响应把照片串到下一单画面上。 */
 let popPhotoSeq=0;
+/* R31：成交照片占位图 —— 该单未上传照片时，随机展示 3 张开单庆祝海报之一，
+   避免右侧方形照片区空白。随机且不与上一次重复（与 BGM/庆祝版本同一思路）。 */
+const PLACEHOLDER_PHOTOS=[
+  {src:'assets/ph-0.jpg?v='+BUILD_VER,name:'恭喜开单'},
+  {src:'assets/ph-1.jpg?v='+BUILD_VER,name:'开单捷报'},
+  {src:'assets/ph-2.jpg?v='+BUILD_VER,name:'签单成功'},
+];
+let lastPhIdx=-1;
+function pickPlaceholder(){
+  if(PLACEHOLDER_PHOTOS.length<=1)return 0;
+  let i;
+  do{i=Math.floor(Math.random()*PLACEHOLDER_PHOTOS.length)}while(i===lastPhIdx);
+  lastPhIdx=i;
+  return i;
+}
+function placeholderImg(){
+  const p=PLACEHOLDER_PHOTOS[pickPlaceholder()];
+  return `<img class="shot-ph" src="${p.src}" alt="恭喜开单占位图"><div class="shot-cap">🎉 ${escHtml(p.name)}</div>`;
+}
 async function loadDealPhoto(dealId){
   const my=++popPhotoSeq;
   const box=$('popShot');
@@ -1605,11 +1624,12 @@ async function loadDealPhoto(dealId){
     const p=data&&data[0]&&data[0].photo;
     if(my!==popPhotoSeq)return;
     // 方形区域完整展示：object-fit:contain 不裁切，四周不设圆角
+    // R31：无照片时随机填充 3 张开单海报之一（pickPlaceholder 保证不与上一张重复）
     box.innerHTML=p
       ? `<img class="shot-ph" src="${p}" alt="成交照片"><div class="shot-cap">📷 成交瞬间</div>`
-      : `<div class="shot-fb"><span class="ic">🎉</span><span>本单未附照片</span></div>`;
+      : placeholderImg();
   }catch(e){
-    if(my===popPhotoSeq)box.innerHTML=`<div class="shot-fb"><span class="ic">🎉</span><span>本单未附照片</span></div>`;
+    if(my===popPhotoSeq)box.innerHTML=placeholderImg();
   }
 }
 
