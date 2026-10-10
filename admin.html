@@ -30,6 +30,19 @@
   th{color:var(--dim);font-size:12px;font-weight:600}
   .tag{padding:2px 8px;border-radius:6px;font-size:12px;background:rgba(34,211,238,.15);color:var(--cyan)}
   .tag.off{background:rgba(154,168,199,.15);color:var(--dim)}
+  /* R23：测试账号标识（醒目橙色，提示其数据不计入统计） */
+  .tag.test{background:rgba(251,146,60,.18);color:#fb923c;font-weight:700}
+  /* 员工头像：缩略图 + 点击上传（隐藏的 file input） */
+  .ava-cell{display:flex;align-items:center;gap:9px}
+  .ava{width:38px;height:38px;border-radius:50%;object-fit:cover;flex:none;
+    border:2px solid rgba(56,150,255,.35);background:#0e1626;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--dim)}
+  .ava:hover{border-color:var(--cyan)}
+  .ava.empty{font-size:16px}
+  .ava-file{display:none}
+  /* 成交照片缩略图（点击看原图） */
+  .shot{width:40px;height:40px;border-radius:7px;object-fit:cover;cursor:zoom-in;
+    border:1.5px solid rgba(251,191,36,.45)}
   .hidden{display:none}
   .muted{color:var(--dim);font-size:13px;padding:14px;text-align:center}
   .voided{opacity:.45;text-decoration:line-through}
@@ -67,7 +80,8 @@
       <div><label>角色</label><select id="stRole"><option value="sales">会籍销售</option><option value="coach">泳训教练</option></select></div>
       <div><button class="btn" id="stAdd">＋ 添加员工</button></div>
     </div>
-    <table><thead><tr><th>姓名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="staffBody"></tbody></table>
+    <table><thead><tr><th>头像</th><th>姓名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="staffBody"></tbody></table>
+    <p class="muted" style="margin:9px 2px 0;font-size:12px">点击左侧头像即可上传/更换员工照片，将在大屏「开单庆祝画面」中展示。</p>
   </div>
 
   <!-- 产品 -->
@@ -127,8 +141,8 @@
 
   <!-- 成交 -->
   <div class="card hidden" id="pane-deal">
-    <label>最近成交（可撤销/恢复/删除）</label>
-    <table><thead><tr><th>时间</th><th>员工</th><th>产品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead><tbody id="dealBody"></tbody></table>
+    <label>最近成交（<strong style="color:var(--gold)">可直接修改员工 / 产品 / 金额</strong>，保存后大屏 4 秒内自动更新；另可撤销/恢复/删除）</label>
+    <table><thead><tr><th>时间</th><th>员工</th><th>产品</th><th>客户</th><th>照片</th><th>金额</th><th>状态</th><th>操作</th></tr></thead><tbody id="dealBody"></tbody></table>
   </div>
 </div>
 
@@ -153,15 +167,25 @@ async function init(){
   const {data:sn}=await cloud.database.from('settings').select('key,value').eq('key','activity_name');
   if(sn&&sn[0])$('actName').textContent=sn[0].value+' · 管理后台';
   $('wtMetric').innerHTML=ALL_WORKLOAD_METRICS.map(m=>`<option value="${m}">${m}</option>`).join('');
-  await Promise.all([loadStaff(),loadProducts(),loadTargets(),loadSettings(),loadDeals(),loadWorklogs()]);
+  // 成交改错页的员工下拉依赖员工名单，需先加载 staff
+  await loadStaff();
+  await Promise.all([loadProducts(),loadTargets(),loadSettings(),loadDeals(),loadWorklogs()]);
 }
 async function loadStaff(){
   const {data}=await cloud.database.from('staff').select('*').order('sort',{ascending:true});
   staff=data||[];
-  $('staffBody').innerHTML=staff.map(s=>`<tr><td>${s.name}</td><td>${ROLE_LABEL[s.role]||s.role}</td>
+  $('staffBody').innerHTML=staff.map(s=>`<tr>
+    <td><div class="ava-cell">
+      <label class="ava ${s.avatar?'':'empty'}" title="点击上传头像">
+        ${s.avatar?`<img class="ava" src="${s.avatar}" alt="">`:`<span>👤</span>`}
+        <input class="ava-file" type="file" accept="image/*" onchange="uploadAvatar(${s.id},this)">
+      </label></div></td>
+    <td>${escHtml(s.name)}${s.is_test?' <span class="tag test">测试</span>':''}</td><td>${ROLE_LABEL[s.role]||s.role}</td>
     <td><span class="tag ${s.active?'':'off'}">${s.active?'启用':'停用'}</span></td>
     <td><button class="btn ghost sm" onclick="toggleStaff(${s.id},${!s.active})">${s.active?'停用':'启用'}</button>
-    <button class="btn danger sm" onclick="delStaff(${s.id})">删除</button></td></tr>`).join('')||'<tr><td colspan="4" class="muted">暂无员工</td></tr>';
+    ${s.avatar?`<button class="btn ghost sm" onclick="clearAvatar(${s.id})">清除头像</button>`:''}
+    <button class="btn ghost sm" onclick="toggleTest(${s.id},${!s.is_test})">${s.is_test?'取消测试标记':'标记为测试'}</button>
+    <button class="btn danger sm" onclick="delStaff(${s.id})">删除</button></td></tr>`).join('')||'<tr><td colspan="5" class="muted">暂无员工</td></tr>';
   $('ptStaff').innerHTML=staff.filter(s=>s.active).map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
   $('wtStaff').innerHTML=staff.filter(s=>s.active).map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
 }
@@ -214,12 +238,35 @@ async function loadDeals(){
   $('dealBody').innerHTML=(data||[]).map(d=>{
     const t=new Date(d.created_at),p=x=>String(x).padStart(2,'0');
     const tm=`${p(t.getMonth()+1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`;
-    return `<tr class="${d.voided?'voided':''}"><td>${tm}</td><td>${d.staff_name||''}</td><td>${d.product_name||''}</td>
-      <td>¥${fmtInt(d.amount)}</td><td><span class="tag ${d.voided?'off':''}">${d.voided?'已撤销':'有效'}</span></td>
-      <td><button class="btn ghost sm" onclick="voidDeal(${d.id},${!d.voided})">${d.voided?'恢复':'撤销'}</button>
+    return `<tr class="${d.voided?'voided':''}"><td>${tm}</td>
+      <td><select id="ds-${d.id}" style="width:92px">${staff.filter(s=>s.active).map(s=>`<option value="${s.id}"${s.id==d.staff_id?' selected':''}>${s.name}</option>`).join('')}</select></td>
+      <td><input id="dp-${d.id}" value="${String(d.product_name||'').replace(/"/g,'&quot;')}" style="width:160px"></td>
+      <td><input id="dc-${d.id}" value="${String(d.customer_name||'').replace(/"/g,'&quot;')}" placeholder="—" style="width:90px"></td>
+      <td>${d.photo?`<a href="${d.photo}" target="_blank"><img class="shot" src="${d.photo}" alt="成交照片"></a>`:'<span class="muted" style="font-size:12px">—</span>'}</td>
+      <td><input id="da-${d.id}" type="number" step="0.01" value="${d.amount}" style="width:100px"></td>
+      <td><span class="tag ${d.voided?'off':''}">${d.voided?'已撤销':'有效'}</span>${(()=>{
+        const t=(staff||[]).find(x=>x.name===d.staff_name&&x.is_test);
+        return t?' <span class="tag test">测试·不计</span>':'';
+      })()}</td>
+      <td><button class="btn sm" onclick="saveDeal(${d.id})">保存</button>
+      <button class="btn ghost sm" onclick="voidDeal(${d.id},${!d.voided})">${d.voided?'恢复':'撤销'}</button>
       <button class="btn danger sm" onclick="delDeal(${d.id})">删除</button></td></tr>`
-  }).join('')||'<tr><td colspan="6" class="muted">暂无成交</td></tr>';
+  }).join('')||'<tr><td colspan="8" class="muted">暂无成交</td></tr>';
 }
+
+// 管理员直接修改成交记录（员工/产品/金额），用于纠正同事填错的数据
+window.saveDeal=async(id)=>{
+  const staff_id=Number($('ds-'+id).value);
+  const s=staff.find(x=>x.id===staff_id);
+  const amount=Number($('da-'+id).value||0);
+  const product_name=$('dp-'+id).value.trim();
+  const customer_name=($('dc-'+id)?$('dc-'+id).value.trim():'')||null;
+  if(!(amount>0))return toast('金额需大于 0',1);
+  const {error}=await cloud.database.from('deals')
+    .update({staff_id,staff_name:s?s.name:null,product_name,customer_name,amount}).eq('id',id);
+  if(error)return toast('失败:'+error.message,1);
+  toast('已保存，大屏几秒内自动更新');loadDeals();
+};
 
 // 员工操作
 $('stAdd').onclick=async()=>{
@@ -228,7 +275,64 @@ $('stAdd').onclick=async()=>{
   if(error)return toast('失败:'+error.message,1);toast('已添加');$('stName').value='';loadStaff();
 };
 window.toggleStaff=async(id,active)=>{await cloud.database.from('staff').update({active}).eq('id',id);loadStaff()};
+/* R23：测试账号标记 —— 被标记的员工，其成交与工作量全部不计入大屏统计 */
+window.toggleTest=async(id,is_test)=>{
+  const s=staff.find(x=>x.id===id);
+  const tip=is_test
+    ? `将「${s?s.name:''}」标记为测试账号？\n\n该员工之后上传的所有成交/工作量都将不计入大屏统计（个人业绩、总业绩、部门对比、排行榜、占比、趋势全部排除），仅用于验证动画呈现效果。`
+    : `取消「${s?s.name:''}」的测试标记？\n\n取消后该员工的成交与工作量将重新计入统计。`;
+  if(!confirm(tip))return;
+  await cloud.database.from('staff').update({is_test}).eq('id',id);
+  toast(is_test?'已标记为测试账号，数据不再计入统计':'已取消测试标记，数据重新计入统计');
+  loadStaff();
+};
 window.delStaff=async(id)=>{if(!confirm('确定删除该员工？'))return;await cloud.database.from('staff').delete().eq('id',id);toast('已删除');loadStaff()};
+
+/* 头像上传：客户端压缩为 320px JPEG dataURL 后存 staff.avatar
+   —— 内联存储的好处是大屏无需额外存储桶配置，离线也能显示；
+   320px JPEG 约 25~40KB，base64 后仍远小于字段上限 */
+function readAvatar(file){
+  return new Promise((res,rej)=>{
+    if(!file||!/^image\//.test(file.type))return rej(new Error('请选择图片文件'));
+    const fr=new FileReader();
+    fr.onerror=()=>rej(new Error('读取失败'));
+    fr.onload=()=>{
+      const img=new Image();
+      img.onerror=()=>rej(new Error('图片解析失败'));
+      img.onload=()=>{
+        const S=320;                       // 头像显示直径约 150px，320 足够清晰
+        let w=img.width,h=img.height;
+        if(w<h){h=Math.round(h*S/w);w=S}else{w=Math.round(w*S/h);h=S}
+        const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+        const cx=cv.getContext('2d');
+        cx.fillStyle='#0e1626';cx.fillRect(0,0,w,h);   // 透明底转深色，避免 PNG 透明处发黑
+        cx.drawImage(img,0,0,w,h);
+        res(cv.toDataURL('image/jpeg',0.82));
+      };
+      img.src=fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+window.uploadAvatar=async(id,input)=>{
+  const file=input.files&&input.files[0];
+  if(!file)return;
+  if(file.size>8*1024*1024){input.value='';return toast('图片过大，请选 8MB 以内',1)}
+  try{
+    const avatar=await readAvatar(file);
+    if(avatar.length>600000)return toast('图片过于复杂，压缩后仍过大',1);
+    const {error}=await cloud.database.from('staff').update({avatar}).eq('id',id);
+    if(error)return toast('保存失败：'+error.message,1);
+    toast('头像已更新，大屏几秒内自动生效');
+    loadStaff();
+  }catch(e){toast(e.message||'上传失败',1)}
+  finally{input.value=''}
+};
+window.clearAvatar=async(id)=>{
+  if(!confirm('确定清除该员工头像？'))return;
+  await cloud.database.from('staff').update({avatar:null}).eq('id',id);
+  toast('已清除');loadStaff();
+};
 // 产品操作
 $('pdAdd').onclick=async()=>{
   const name=$('pdName').value.trim();const price=Number($('pdPrice').value||0);

@@ -16,6 +16,14 @@
   .tabs{display:flex;background:var(--card);border-radius:12px;padding:4px;margin:14px 0;gap:4px}
   .tabs button{flex:1;padding:11px;border:none;border-radius:9px;background:transparent;color:var(--dim);font-size:15px;font-weight:600;cursor:pointer}
   .tabs button.on{background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff}
+  .notice{background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.35);border-radius:12px;
+    padding:11px 14px;font-size:13px;color:var(--gold);margin-bottom:14px;line-height:1.6}
+  .notice b{color:#fff}
+  .step{display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:50%;
+    background:var(--cyan);color:#04210f;font-size:11px;font-weight:800;margin-right:6px;vertical-align:1px}
+  .dept-seg{margin-top:2px}
+  .dept-seg button{padding:14px;font-size:16px;font-weight:700}
+  .dept-seg button.on{box-shadow:0 4px 16px rgba(34,211,238,.25)}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
   label{display:block;font-size:13px;color:var(--dim);margin:0 0 6px}
   select,input,textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--txt);font-size:16px}
@@ -25,15 +33,15 @@
   .seg{display:flex;gap:8px}
   .seg button{flex:1;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--dim);font-size:15px;cursor:pointer}
   .seg button.on{background:rgba(34,211,238,.15);border-color:var(--cyan);color:var(--cyan);font-weight:700}
-  .prod-groups{max-height:280px;overflow:auto}
+  .prod-groups{max-height:360px;overflow:auto;-webkit-overflow-scrolling:touch}
   .pg-title{font-size:12px;color:var(--gold);margin:10px 0 6px;letter-spacing:1px}
+  .pg-sub{font-size:11px;color:#7dd3fc;margin:8px 0 6px;padding-left:2px;font-weight:600}
+  .pg-shared{margin-left:6px;padding:1px 6px;border-radius:6px;background:rgba(52,211,153,.16);
+    color:var(--green);font-size:10px;letter-spacing:0;vertical-align:1px}
   .prod{display:flex;justify-content:space-between;align-items:center;padding:11px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;cursor:pointer;background:#0e1626}
   .prod.on{border-color:var(--cyan);background:rgba(34,211,238,.12)}
   .prod .pn{font-size:15px}
   .prod .pp{font-size:14px;color:var(--gold);font-weight:700}
-  .metric{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px dashed var(--line)}
-  .metric span{font-size:15px}
-  .metric input{width:110px;text-align:center;padding:9px}
   .submit{width:100%;padding:15px;border:none;border-radius:12px;font-size:17px;font-weight:800;cursor:pointer;
     background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;box-shadow:0 6px 24px rgba(14,165,233,.35)}
   .submit:disabled{opacity:.5}
@@ -43,29 +51,51 @@
   .toast.err{background:var(--gold)}
   .hidden{display:none}
   .hint{font-size:12px;color:var(--dim);margin-top:6px}
+  /* 成交照片上传：按钮 + 预览缩略图 */
+  .up-wrap{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
+  .up-btn{display:inline-block;padding:11px 18px;border-radius:11px;font-size:14px;font-weight:700;cursor:pointer;
+    background:rgba(34,211,238,.14);color:var(--cyan);border:1px dashed rgba(34,211,238,.45)}
+  .up-btn:hover{background:rgba(34,211,238,.24)}
+  .up-prev{width:62px;height:62px;border-radius:10px;object-fit:cover;
+    border:2px solid rgba(34,211,238,.5);box-shadow:0 4px 14px rgba(0,0,0,.35)}
+  .up-clear{padding:7px 13px;border-radius:9px;font-size:13px;cursor:pointer;font-weight:600;
+    background:#0e1626;border:1px solid var(--line);color:var(--dim)}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="top">
     <h1 id="actName">28度活水馆 · 六周年庆</h1>
-    <p>业绩 / 工作量上报</p>
+    <p>成交上报</p>
   </div>
 
-  <div class="tabs">
-    <button id="tabDeal" class="on">💰 成交快报</button>
-    <button id="tabLog">📋 工作量日报</button>
+  <div class="notice">
+    ⏱ <b>本页仅上报成交</b>；工作量日报请统一在企业微信智能文档中填写，每晚 21:00 自动同步大屏。
   </div>
 
   <!-- 成交快报 -->
   <div id="paneDeal">
+    <!-- 第1 步：选部门 -->
     <div class="card">
       <div class="field">
-        <label>我是</label>
-        <select id="dealStaff"></select>
+        <label><span class="step">1</span> 我是哪个部门</label>
+        <div class="seg dept-seg" id="deptSeg">
+          <button data-v="sales" class="on">🎫 会籍部</button>
+          <button data-v="coach">🏊 泳训部</button>
+        </div>
       </div>
+      <!-- 第 2 步：选人（随部门联动） -->
       <div class="field">
-        <label>成交产品（点选）</label>
+        <label><span class="step">2</span> 我是谁</label>
+        <select id="dealStaff"></select>
+        <div class="hint" id="staffCnt"></div>
+      </div>
+    </div>
+
+    <!-- 第 3 步：选产品（按部门过滤） -->
+    <div class="card">
+      <div class="field">
+        <label><span class="step">3</span> 成交产品（点选）</label>
         <div class="prod-groups" id="prodGroups"><div class="hint">加载中…</div></div>
       </div>
       <div class="row">
@@ -85,31 +115,26 @@
         <label>成交金额（元）</label>
         <input id="dealAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
       </div>
+      <div class="row">
+        <div class="field">
+          <label>客户（可选）</label>
+          <input id="dealCust" type="text" placeholder="如：张女士">
+        </div>
+        <div class="field">
+          <label>备注（可选）</label>
+          <input id="dealNote" type="text" placeholder="补充说明">
+        </div>
+      </div>
       <div class="field">
-        <label>备注（可选）</label>
-        <input id="dealNote" type="text" placeholder="如：张女士·亲子卡">
+        <label>成交照片（可选，将在大屏庆祝画面展示）</label>
+        <div class="up-wrap">
+          <label class="up-btn" for="dealPhoto">📷 拍照 / 上传</label>
+          <input id="dealPhoto" type="file" accept="image/*" style="display:none">
+          <img class="up-prev" id="photoPrev" alt="" style="display:none">
+          <button class="up-clear" id="photoClear" type="button" style="display:none">移除</button>
+        </div>
       </div>
       <button class="submit" id="dealSubmit">🎉 提交成交</button>
-    </div>
-  </div>
-
-  <!-- 工作量日报 -->
-  <div id="paneLog" class="hidden">
-    <div class="card">
-      <div class="field">
-        <label>我是</label>
-        <select id="logStaff"></select>
-      </div>
-      <div class="field">
-        <label>日期</label>
-        <input id="logDate" type="date">
-      </div>
-      <div class="field">
-        <label>今日各项完成量（填数字，没有填 0）</label>
-        <div id="metricList"></div>
-      </div>
-      <button class="submit" id="logSubmit">📋 提交日报</button>
-      <div class="hint">说明：业绩金额请用「成交快报」逐单上报；这里只报活动量（私教课节数、资源、电话等）。</div>
     </div>
   </div>
 </div>
@@ -119,16 +144,34 @@
 <script src="cloud.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-// 工作量指标口径统一由 cloud.js 提供（WORKLOAD_METRICS）
+// 工作量已全面迁移到企业微信智能文档，本页只保留成交上报
 let staff=[],products=[],selProduct=null,dealType='new';
+// 部门定义：role=staff表角色；产品可见范围由 ROLE_CATS 控制（会籍部看全部，泳训教练不显示会员卡）
+const DEPTS=[
+  {role:'sales', name:'会籍部', icon:'🎫', cat:'会籍部'},
+  {role:'coach', name:'泳训部', icon:'🏊', cat:'泳训部'}
+];
+let curDept=DEPTS[0];
 
 function toast(msg,err){
   const t=$('toast');t.textContent=msg;t.className='toast show'+(err?' err':'');
   setTimeout(()=>t.className='toast',2200);
 }
-// 标签页
-$('tabDeal').onclick=()=>{$('tabDeal').classList.add('on');$('tabLog').classList.remove('on');$('paneDeal').classList.remove('hidden');$('paneLog').classList.add('hidden')};
-$('tabLog').onclick=()=>{$('tabLog').classList.add('on');$('tabDeal').classList.remove('on');$('paneLog').classList.remove('hidden');$('paneDeal').classList.add('hidden')};
+// 第 1 步：切换部门 -> 联动第 2、3 步
+$('deptSeg').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  $('deptSeg').querySelectorAll('button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  curDept=DEPTS.find(d=>d.role===b.dataset.v)||DEPTS[0];
+  resetSel();      // 清掉上一个部门残留的产品选择与金额
+  renderStaff();
+  renderProducts();
+});
+// 清除已选产品/金额
+function resetSel(){
+  selProduct=null;
+  $('dealAmt').value='';
+  $('prodGroups').querySelectorAll('.prod').forEach(x=>x.classList.remove('on'));
+}
 // 类型
 $('dealType').querySelectorAll('button').forEach(b=>b.onclick=()=>{
   $('dealType').querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');dealType=b.dataset.v;
@@ -138,43 +181,101 @@ async function init(){
   // 活动名
   const {data:st}=await cloud.database.from('settings').select('key,value').eq('key','activity_name');
   if(st&&st[0])$('actName').textContent=st[0].value;
-  // 员工
-  const {data:sf}=await cloud.database.from('staff').select('*').eq('active',true).order('sort',{ascending:true});
-  staff=sf||[];
-  const opts=staff.map(s=>`<option value="${s.id}" data-role="${s.role}">${s.name}（${ROLE_LABEL[s.role]||s.role}）</option>`).join('');
-  $('dealStaff').innerHTML=opts||'<option value="">请先在后台添加员工</option>';
-  $('logStaff').innerHTML=opts||'<option value="">请先在后台添加员工</option>';
-  // 产品
-  const {data:pd}=await cloud.database.from('products').select('*').eq('active',true).order('sort',{ascending:true});
-  products=pd||[];
+  // 员工 + 产品一次取回
+  const [rs,rp]=await Promise.all([
+    cloud.database.from('staff').select('*').eq('active',true).order('sort',{ascending:true}),
+    cloud.database.from('products').select('*').eq('active',true).order('sort',{ascending:true})
+  ]);
+  if(rs.error)console.error('staff查询失败：',rs.error);
+  if(rp.error)console.error('products查询失败：',rp.error);
+  staff=rs.data||[];
+  products=rp.data||[];
+  renderStaff();
   renderProducts();
-  renderMetrics();
-  $('logStaff').onchange=renderMetrics;
-  // 默认日期=今天
-  const n=new Date(),p=x=>String(x).padStart(2,'0');
-  $('logDate').value=`${n.getFullYear()}-${p(n.getMonth()+1)}-${p(n.getDate())}`;
 }
+// 第 2 步：只列出当前部门的员工
+function renderStaff(){
+  const list=staff.filter(s=>s.role===curDept.role);
+  $('dealStaff').innerHTML=list.length
+    ? list.map(s=>`<option value="${s.id}">${s.name}</option>`).join('')
+    : `<option value="">${curDept.name}暂无员工</option>`;
+  $('staffCnt').textContent=list.length
+    ? `${curDept.icon} ${curDept.name}共 ${list.length} 人，已全部录入`
+    : `请在后台为${curDept.name}添加员工`;
+}
+// 各部门可见类目：会籍部员工也销售泳训产品（可见全部）；泳训教练不显示会员卡类产品
+const ROLE_CATS={
+  sales:['会籍卡','泳训课','定金'],
+  coach:['泳训课','定金']
+};
+// 类目展示先后顺序
+const CAT_ORDER=['会籍卡','泳训课','健身','定金'];
 function renderProducts(){
-  const cats=['会籍卡','泳训课','健身','定金'];
   let html='';
-  cats.forEach(c=>{
+  CAT_ORDER.forEach(c=>{
+    if(!ROLE_CATS[curDept.role].includes(c))return;
     const list=products.filter(p=>p.category===c);
     if(!list.length)return;
-    html+=`<div class="pg-title">${c}</div>`;
-    list.forEach(p=>{html+=`<div class="prod" data-id="${p.id}"><span class="pn">${p.name}</span><span class="pp">¥${fmtInt(p.price)}</span></div>`});
+    const shared=c==='定金';
+    html+=`<div class="pg-title">${c}${shared?'<span class="pg-shared">两部门通用</span>':''}</div>`;
+    // 按名称「·」前缀分组加小标题（尊享/畅玩/培训班/私教…），无前缀的归为周年庆产品
+    let lastGroup='__init__';
+    list.forEach(p=>{
+      const g=p.name.includes('·')?p.name.split('·')[0]:null;
+      if(g!==lastGroup){
+        if(g||c!=='定金')html+=`<div class="pg-sub">${g?g+'系列':'周年庆产品'}</div>`;
+        lastGroup=g;
+      }
+      html+=`<div class="prod" data-id="${p.id}"><span class="pn">${p.name}</span><span class="pp">¥${fmtInt(p.price)}</span></div>`;
+    });
   });
-  $('prodGroups').innerHTML=html||'<div class="hint">暂无产品，请在后台添加</div>';
+  $('prodGroups').innerHTML=html||`<div class="hint">${curDept.name}暂无产品，请在后台添加</div>`;
   $('prodGroups').querySelectorAll('.prod').forEach(el=>el.onclick=()=>{
     $('prodGroups').querySelectorAll('.prod').forEach(x=>x.classList.remove('on'));el.classList.add('on');
     selProduct=products.find(p=>p.id==el.dataset.id);
     if(selProduct)$('dealAmt').value=selProduct.price;
   });
 }
-function renderMetrics(){
-  const sel=$('logStaff');const role=sel.options[sel.selectedIndex]?.dataset.role||'sales';
-  const ms=WORKLOAD_METRICS[role]||WORKLOAD_METRICS.sales;
-  $('metricList').innerHTML=ms.map(m=>`<div class="metric"><span>${m}</span><input type="number" min="0" value="0" data-m="${m}" inputmode="numeric"></div>`).join('');
+/* R14：成交照片 —— 客户端压缩为最长边 640px JPEG dataURL 后随成交一起入库
+   （内联存储，无需存储桶；大屏庆祝画面直接引用） */
+let dealPhoto=null;
+function compressPhoto(file,max){
+  return new Promise((res,rej)=>{
+    if(!file||!/^image\//.test(file.type))return rej(new Error('请选择图片文件'));
+    const fr=new FileReader();
+    fr.onerror=()=>rej(new Error('图片读取失败'));
+    fr.onload=()=>{
+      const img=new Image();
+      img.onerror=()=>rej(new Error('图片解析失败'));
+      img.onload=()=>{
+        let w=img.width,h=img.height;
+        if(w>max||h>max){const k=Math.min(max/w,max/h);w=Math.round(w*k);h=Math.round(h*k)}
+        const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+        cv.getContext('2d').drawImage(img,0,0,w,h);
+        res(cv.toDataURL('image/jpeg',0.8));
+      };
+      img.src=fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
 }
+$('dealPhoto').onchange=async e=>{
+  const f=e.target.files&&e.target.files[0];
+  if(!f)return;
+  if(f.size>12*1024*1024){toast('图片过大，请选 12MB 以内',1);e.target.value='';return}
+  try{
+    const data=await compressPhoto(f,640);
+    if(data.length>900000)return toast('图片过于复杂，请换一张更简单的照片',1);
+    dealPhoto=data;
+    $('photoPrev').src=data;$('photoPrev').style.display='block';
+    $('photoClear').style.display='inline-block';
+  }catch(err){toast(err.message||'照片处理失败',1)}
+  finally{e.target.value=''}
+};
+$('photoClear').onclick=()=>{
+  dealPhoto=null;$('dealPhoto').value='';
+  $('photoPrev').style.display='none';$('photoClear').style.display='none';
+};
 
 // 提交成交
 $('dealSubmit').onclick=async()=>{
@@ -186,34 +287,16 @@ $('dealSubmit').onclick=async()=>{
   const btn=$('dealSubmit');btn.disabled=true;
   const {error}=await cloud.database.from('deals').insert({
     staff_id:s.id,staff_name:s.name,product_id:selProduct.id,product_name:selProduct.name,
-    category:selProduct.category,amount:amt,deal_type:dealType,quantity:Number($('dealQty').value||1),note:$('dealNote').value||null
+    category:selProduct.category,amount:amt,deal_type:dealType,quantity:Number($('dealQty').value||1),
+    customer_name:($('dealCust')&&$('dealCust').value.trim())||null,note:$('dealNote').value||null,
+    photo:dealPhoto
   });
   btn.disabled=false;
   if(error){console.error(error);return toast('提交失败：'+(error.message||'请重试'),1)}
   toast('🎉 成交已上报！');
-  $('dealAmt').value='';$('dealNote').value='';
+  $('dealAmt').value='';$('dealNote').value='';if($('dealCust'))$('dealCust').value='';
+  if(dealPhoto){dealPhoto=null;$('photoPrev').style.display='none';$('photoClear').style.display='none'}
   $('prodGroups').querySelectorAll('.prod').forEach(x=>x.classList.remove('on'));selProduct=null;
-};
-
-// 提交日报
-$('logSubmit').onclick=async()=>{
-  const sid=$('logStaff').value;const s=staff.find(x=>x.id==sid);
-  const date=$('logDate').value;
-  if(!s)return toast('请选择员工',1);
-  const metrics={};
-  $('metricList').querySelectorAll('input').forEach(i=>{const v=Number(i.value||0);if(v>0)metrics[i.dataset.m]=v});
-  if(Object.keys(metrics).length===0)return toast('请至少填写一项',1);
-  const btn=$('logSubmit');btn.disabled=true;
-  // 同一人同一天重复提交 = 先清掉旧记录再写，避免累计重复计数
-  const {data:old}=await cloud.database.from('worklogs').select('id').eq('staff_id',s.id).eq('log_date',date);
-  if(old&&old.length)await cloud.database.from('worklogs').delete().in('id',old.map(o=>o.id));
-  const {error}=await cloud.database.from('worklogs').insert({
-    staff_id:s.id,staff_name:s.name,log_date:date,metrics
-  });
-  btn.disabled=false;
-  if(error){console.error(error);return toast('提交失败：'+(error.message||'请重试'),1)}
-  toast('📋 日报已提交！');
-  $('metricList').querySelectorAll('input').forEach(i=>i.value=0);
 };
 
 init();
