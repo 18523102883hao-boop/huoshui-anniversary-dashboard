@@ -51,14 +51,28 @@
   .toast.err{background:var(--gold)}
   .hidden{display:none}
   .hint{font-size:12px;color:var(--dim);margin-top:6px}
-  /* 成交照片上传：按钮 + 预览缩略图 */
-  .up-wrap{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
-  .up-btn{display:inline-block;padding:11px 18px;border-radius:11px;font-size:14px;font-weight:700;cursor:pointer;
-    background:rgba(34,211,238,.14);color:var(--cyan);border:1px dashed rgba(34,211,238,.45)}
-  .up-btn:hover{background:rgba(34,211,238,.24)}
-  .up-prev{width:62px;height:62px;border-radius:10px;object-fit:cover;
-    border:2px solid rgba(34,211,238,.5);box-shadow:0 4px 14px rgba(0,0,0,.35)}
-  .up-clear{padding:7px 13px;border-radius:9px;font-size:13px;cursor:pointer;font-weight:600;
+  /* R32：成交照片上传区（第 4 步）——大触达面 + 金色虚线框 + 呼吸微光，杜绝被忽略 */
+  .photo-rec{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:20px;
+    background:rgba(251,191,36,.16);border:1px solid rgba(251,191,36,.5);color:var(--gold);
+    font-size:11px;font-weight:700;vertical-align:1px}
+  .up-row{display:flex;gap:12px;align-items:stretch}
+  .up-zone{flex:1;display:flex;align-items:center;gap:14px;min-height:86px;padding:14px 16px;
+    border:1.5px dashed rgba(251,191,36,.55);border-radius:14px;background:rgba(251,191,36,.07);
+    cursor:pointer;transition:border-color .2s,background .2s;
+    animation:upBreath 3.2s ease-in-out infinite}
+  .up-zone:active{border-color:var(--gold);background:rgba(251,191,36,.16)}
+  @keyframes upBreath{0%,100%{box-shadow:0 0 0 0 rgba(251,191,36,0)}50%{box-shadow:0 0 18px 0 rgba(251,191,36,.22)}}
+  .up-ic{flex:none;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:26px;background:rgba(251,191,36,.16);border:1px solid rgba(251,191,36,.45)}
+  .up-tx{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .up-tx b{font-size:16px;color:var(--gold)}
+  .up-tx i{font-style:normal;font-size:12px;color:var(--dim);line-height:1.5}
+  .up-side{display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:88px}
+  .up-side.show{display:flex}
+  .up-prev{width:72px;height:72px;border-radius:10px;object-fit:cover;
+    border:2px solid rgba(52,211,153,.6);box-shadow:0 4px 14px rgba(0,0,0,.35)}
+  .up-ok{font-size:11px;font-weight:700;color:var(--green)}
+  .up-clear{padding:6px 12px;border-radius:9px;font-size:12px;cursor:pointer;font-weight:600;
     background:#0e1626;border:1px solid var(--line);color:var(--dim)}
 </style>
 </head>
@@ -115,6 +129,25 @@
         <label>成交金额（元）</label>
         <input id="dealAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
       </div>
+      <!-- 第 4 步：成交照片（R32 重构：金色大上传区 + 呼吸微光 + 已上传状态，位置从表单底部上移至金额之后） -->
+      <div class="field photo-field">
+        <label><span class="step">4</span> 成交照片 <span class="photo-rec">建议上传</span></label>
+        <div class="up-row">
+          <label class="up-zone" for="dealPhoto">
+            <span class="up-ic">📷</span>
+            <span class="up-tx">
+              <b>拍照 / 上传成交照片</b>
+              <i>上传后将在大屏庆祝画面展示，让全场一起见证这一刻</i>
+            </span>
+          </label>
+          <div class="up-side" id="photoSide">
+            <img class="up-prev" id="photoPrev" alt="成交照片预览">
+            <div class="up-ok">✓ 已上传</div>
+            <button class="up-clear" id="photoClear" type="button">移除</button>
+          </div>
+        </div>
+        <input id="dealPhoto" type="file" accept="image/*" style="display:none">
+      </div>
       <div class="row">
         <div class="field">
           <label>客户（可选）</label>
@@ -123,15 +156,6 @@
         <div class="field">
           <label>备注（可选）</label>
           <input id="dealNote" type="text" placeholder="补充说明">
-        </div>
-      </div>
-      <div class="field">
-        <label>成交照片（可选，将在大屏庆祝画面展示）</label>
-        <div class="up-wrap">
-          <label class="up-btn" for="dealPhoto">📷 拍照 / 上传</label>
-          <input id="dealPhoto" type="file" accept="image/*" style="display:none">
-          <img class="up-prev" id="photoPrev" alt="" style="display:none">
-          <button class="up-clear" id="photoClear" type="button" style="display:none">移除</button>
         </div>
       </div>
       <button class="submit" id="dealSubmit">🎉 提交成交</button>
@@ -267,14 +291,13 @@ $('dealPhoto').onchange=async e=>{
     const data=await compressPhoto(f,640);
     if(data.length>900000)return toast('图片过于复杂，请换一张更简单的照片',1);
     dealPhoto=data;
-    $('photoPrev').src=data;$('photoPrev').style.display='block';
-    $('photoClear').style.display='inline-block';
+    $('photoPrev').src=data;$('photoSide').classList.add('show');
   }catch(err){toast(err.message||'照片处理失败',1)}
   finally{e.target.value=''}
 };
 $('photoClear').onclick=()=>{
   dealPhoto=null;$('dealPhoto').value='';
-  $('photoPrev').style.display='none';$('photoClear').style.display='none';
+  $('photoSide').classList.remove('show');
 };
 
 // 提交成交
@@ -295,7 +318,7 @@ $('dealSubmit').onclick=async()=>{
   if(error){console.error(error);return toast('提交失败：'+(error.message||'请重试'),1)}
   toast('🎉 成交已上报！');
   $('dealAmt').value='';$('dealNote').value='';if($('dealCust'))$('dealCust').value='';
-  if(dealPhoto){dealPhoto=null;$('photoPrev').style.display='none';$('photoClear').style.display='none'}
+  if(dealPhoto){dealPhoto=null;$('photoSide').classList.remove('show')}
   $('prodGroups').querySelectorAll('.prod').forEach(x=>x.classList.remove('on'));selProduct=null;
 };
 
