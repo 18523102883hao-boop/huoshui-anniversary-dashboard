@@ -626,8 +626,16 @@
   .flash{animation:flash .8s}
   @keyframes flash{0%{filter:brightness(2.2)}100%{filter:brightness(1)}}
   .muted-empty{color:var(--dim);font-size:13px;padding:16px;text-align:center}
+  .skin-switch{position:absolute;right:24px;bottom:8px;z-index:80;padding:5px 9px;
+    border:1px solid #5b86bd80;border-radius:8px;background:#07162bc9;color:#e0efff;
+    font-size:11px;cursor:pointer;opacity:.25;transition:opacity .2s}
+  .skin-switch:hover,.skin-switch:focus-visible{opacity:1}
 
 </style>
+<link id="modernTheme" rel="stylesheet" href="assets/modern-theme.css">
+<link rel="stylesheet" href="assets/countdown-motion.css">
+<link rel="stylesheet" href="assets/reference-layout.css">
+<link rel="stylesheet" href="assets/shader-effects.css">
 </head>
 <body>
 <canvas id="stars"></canvas>
@@ -638,6 +646,7 @@
 
 <!-- 整屏舞台：固定 1920×1080，由 JS 按视口比例等比缩放 -->
 <div class="stage" id="stage">
+<button id="skinToggle" class="skin-switch" type="button" title="手动切换大屏皮肤；自动轮换仍按每小时进行">当前：新版</button>
 
 <header>
   <div class="brand">
@@ -848,7 +857,7 @@ function marquee(boxId){
   // 若内容与上次完全相同，说明数据没变——此时绝不能重置动画，
   // 否则每 4 秒滚动就被拉回顶部，看起来像"播完一遍闪烁着从头再来"。
   const sig=inner.innerHTML;
-  if(box.dataset.sig===sig&&inner.style.animation&&inner.style.animation!=='none'){
+  if(box.dataset.sig===sig&&inner.style.animationName==='marquee'){
     // 数据没变且动画正在跑：只把被刷新重写掉的第二份补回去，绝不重置动画，
     // 滚动位置原样保留，画面连续（此前每 4 秒被拉回顶部闪烁的根因）
     inner.innerHTML=sig+sig;
@@ -1515,7 +1524,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261010e';
+const BUILD_VER='20261011a';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。
@@ -1631,20 +1640,52 @@ function placeholderImg(){
 async function loadDealPhoto(dealId){
   const my=++popPhotoSeq;
   const box=$('popShot');
-  box.innerHTML=`<div class="shot-fb"><span class="ic">🖼</span><span>照片加载中…</span></div>`;
+  stopDealMedia();
+  box.innerHTML=`<div class="shot-fb"><span class="ic">🖼</span><span>成交画面加载中…</span></div>`;
   try{
-    const {data}=await cloud.database.from('deals').select('photo').eq('id',dealId).limit(1);
-    const p=data&&data[0]&&data[0].photo;
+    const {data,error}=await cloud.database.from('deals')
+      .select('photo,media_type,media_path,media_mime').eq('id',dealId).limit(1);
+    if(error)throw error;
+    const row=data&&data[0];
     if(my!==popPhotoSeq)return;
-    // 方形区域完整展示：object-fit:contain 不裁切，四周不设圆角
-    // R31：无照片时随机填充 3 张开单海报之一（pickPlaceholder 保证不与上一张重复）
-    box.innerHTML=p
-      ? `<img class="shot-ph" src="${p}" alt="成交照片"><div class="shot-cap">📷 成交瞬间</div>`
-      : placeholderImg();
+    const fallback=()=>{
+      if(my!==popPhotoSeq)return;
+      stopDealMedia();
+      if(!row?.photo){box.innerHTML=placeholderImg();return}
+      box.replaceChildren();
+      const img=document.createElement('img');img.className='shot-ph';img.alt='成交封面';img.src=row.photo;
+      img.onerror=()=>{if(my===popPhotoSeq)box.innerHTML=placeholderImg()};
+      const cap=document.createElement('div');cap.className='shot-cap';cap.textContent='📷 成交瞬间';
+      box.append(img,cap);
+    };
+    if(!row?.media_path||!['image','gif','video'].includes(row.media_type))return fallback();
+    const {data:signed,error:signError}=await cloud.database.storage.from('deal-media')
+      .createSignedUrl(row.media_path,120);
+    if(my!==popPhotoSeq)return;
+    if(signError||!signed?.signedUrl)return fallback();
+    const media=document.createElement(row.media_type==='video'?'video':'img');
+    media.className='shot-ph';media.src=signed.signedUrl;
+    media.onerror=fallback;
+    const cap=document.createElement('div');cap.className='shot-cap';
+    cap.textContent=row.media_type==='video'?'🎬 成交短视频':row.media_type==='gif'?'🎞 成交动图':'📷 成交瞬间';
+    if(row.media_type==='video'){
+      media.muted=true;media.autoplay=true;media.loop=true;media.playsInline=true;
+      media.preload='auto';
+      media.onloadedmetadata=()=>{if(my===popPhotoSeq&&media.duration>15)fallback()};
+    }else media.alt=row.media_type==='gif'?'成交动图':'成交照片';
+    box.replaceChildren(media,cap);
+    if(row.media_type==='video')media.play().catch(fallback);
   }catch(e){
     if(my===popPhotoSeq)box.innerHTML=placeholderImg();
   }
 }
+function stopDealMedia(){
+  const video=$('popShot').querySelector('video');
+  if(video){video.pause();video.removeAttribute('src');video.load()}
+}
+new MutationObserver(()=>{
+  if(!$('pop').classList.contains('show')){++popPhotoSeq;stopDealMedia()}
+}).observe($('pop'),{attributes:true,attributeFilter:['class']});
 
 /* popToken：防止连续开单时旧定时器收掉新单弹窗 */
 let popToken=0;
@@ -1739,5 +1780,8 @@ if('serviceWorker' in navigator){
   navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload());
 }
 </script>
+<script src="assets/dual-skin.js"></script>
+<script src="assets/countdown-motion.js"></script>
+<script type="module" src="assets/dashboard-shaders.js"></script>
 </body>
 </html>

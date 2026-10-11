@@ -1,0 +1,62 @@
+/* 第二套皮肤的 Shader 背景与四种动效外观。旧版完全不应用。 */
+.reference-shader{position:absolute;left:0;top:0;width:100%;height:56%;z-index:1;
+  display:none;pointer-events:none;opacity:0;transition:opacity 1.4s ease;
+  mask-image:linear-gradient(#000 0%,#000 48%,transparent 100%);
+  -webkit-mask-image:linear-gradient(#000 0%,#000 48%,transparent 100%)}
+body[data-skin="modern"] .reference-shader{display:block}
+body[data-skin="modern"] .reference-shader.ready{opacity:.3}
+body[data-skin="modern"][data-motion-variant="tide"]::before{
+  background:radial-gradient(ellipse at 32% 7%,#167ac068,transparent 55%),
+    radial-gradient(ellipse at 78% 82%,#4932a044,transparent 45%),#061129;
+}
+body[data-skin="modern"][data-motion-variant="aurora"]::before{
+  background:radial-gradient(ellipse at 46% 0%,#6945c282,transparent 48%),
+    radial-gradient(ellipse at 88% 55%,#26a4c75b,transparent 52%),#07102a;
+}
+body[data-skin="modern"][data-motion-variant="gold"]::before{
+  background:radial-gradient(ellipse at 46% 0%,#c1904566,transparent 45%),
+    radial-gradient(ellipse at 15% 80%,#216db75c,transparent 52%),#08132c;
+}
+body[data-skin="modern"][data-motion-variant="violet"]::before{
+  background:radial-gradient(ellipse at 25% 0%,#743bbf80,transparent 45%),
+    radial-gradient(ellipse at 87% 75%,#265ac072,transparent 55%),#090f2c;
+}
+body[data-skin="modern"][data-motion-variant="aurora"] .ref-hero{
+  background:radial-gradient(ellipse at 65% 90%,#703dad79,transparent 66%),linear-gradient(145deg,#1b3263f0,#1c1744f5);
+  border-color:#b68cf4b5}
+body[data-skin="modern"][data-motion-variant="gold"] .ref-hero{
+  background:radial-gradient(ellipse at 50% 96%,#b1843e74,transparent 65%),linear-gradient(145deg,#203757f0,#1a203df5);
+  border-color:#e6b46fb4}
+body[data-skin="modern"][data-motion-variant="violet"] .ref-hero{
+  background:radial-gradient(ellipse at 45% 90%,#71389f7a,transparent 66%),linear-gradient(145deg,#222d69f0,#151637f5);
+  border-color:#a17ee9b6}
+body[data-skin="modern"] .ref-hero::after{display:block;opacity:.42;
+  background:linear-gradient(100deg,transparent,#c9e0ff55,transparent);animation:sweep 13s ease-in-out infinite}
+body[data-skin="modern"] .rank-col{animation:rankGlow 8s ease-in-out infinite alternate}
+body[data-skin="modern"] .rank-col:last-child{animation-delay:-3s}
+@keyframes rankGlow{to{filter:drop-shadow(0 0 7px #596dd44d)}}
+body[data-skin="modern"][data-motion-variant="gold"] .ref-hero .kpi.big .value{
+  background:linear-gradient(#fff7dc,#ffc96a 57%,#dcb6ff);background-clip:text;-webkit-background-clip:text;color:transparent}
+body[data-skin="modern"][data-motion-variant="violet"] .ref-hero .kpi.big .value{
+  background:linear-gradient(#fff,#a7c9ff 52%,#d8a2ff);background-clip:text;-webkit-background-clip:text;color:transparent}
+.concept-control button:disabled{opacity:.45;cursor:default}
+/* 第二套皮肤的三种额外庆祝氛围，与原有六主题和入场方式独立组合。 */
+.reference-celebration{display:none;position:absolute;inset:0;z-index:0;pointer-events:none}
+body[data-skin="modern"] #pop.show .reference-celebration{display:block}
+body[data-skin="modern"] #pop.motion-rings .reference-celebration{
+  background:repeating-radial-gradient(circle at 50% 48%,transparent 0 135px,#7fd4ff29 139px 142px,transparent 149px 230px);
+  animation:celebrationRings 7s ease-in-out infinite alternate}
+@keyframes celebrationRings{to{transform:scale(1.25);opacity:.45}}
+body[data-skin="modern"] #pop.motion-ribbons .reference-celebration{
+  background:linear-gradient(115deg,transparent 14%,#4b91ee2e 29%,transparent 43%,#a271e837 65%,transparent 78%);
+  animation:celebrationRibbons 8s ease-in-out infinite alternate}
+@keyframes celebrationRibbons{from{transform:translateX(-16%) skewX(-8deg)}to{transform:translateX(16%) skewX(8deg)}}
+body[data-skin="modern"] #pop.motion-halo .reference-celebration{
+  background:radial-gradient(ellipse at 50% 50%,#f5c46c24,transparent 42%),
+    radial-gradient(ellipse at 20% 20%,#559bf538,transparent 48%),
+    radial-gradient(ellipse at 80% 80%,#a777ed35,transparent 48%);
+  animation:celebrationHalo 6s ease-in-out infinite alternate}
+@keyframes celebrationHalo{to{filter:hue-rotate(22deg) brightness(1.3);transform:scale(1.04)}}
+@media(prefers-reduced-motion:reduce){body[data-skin="modern"] .reference-shader{display:none}
+  body[data-skin="modern"] .ref-hero::after,body[data-skin="modern"] .rank-col,
+  body[data-skin="modern"] #pop .reference-celebration{animation:none}}

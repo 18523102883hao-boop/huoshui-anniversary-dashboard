@@ -1,0 +1,27 @@
+/* 新版皮肤倒计时与轻量动效示意。旧版皮肤仍保留原动画。 */
+body[data-skin="modern"]::before{content:"";position:fixed;inset:-10%;pointer-events:none;
+  background:radial-gradient(ellipse at 35% 5%,#1e63ac44,transparent 45%),radial-gradient(ellipse at 80% 85%,#7049b422,transparent 45%);
+  animation:waterAmbient 24s ease-in-out infinite alternate;z-index:0}
+@keyframes waterAmbient{to{transform:translate3d(2%,1%,0) scale(1.03)}}
+body[data-skin="modern"] .countdown{gap:10px;--cd-accent:#ffbd65}
+body[data-skin="modern"] .countdown .cd-label{font-size:14px;font-weight:800;color:var(--cd-accent);border-color:#ffbd6550;background:#ffbd650f;letter-spacing:1px}
+body[data-skin="modern"] .cd-boxes{animation:countdownBreath 3.8s ease-in-out infinite}
+body[data-skin="modern"] .cd-box{min-width:65px;padding:9px 10px;border-radius:10px;background:linear-gradient(#253650,#152139);border-color:#ffbd6555;box-shadow:inset 0 1px #fff1}
+body[data-skin="modern"] .cd-box .n{font-size:38px;line-height:40px;color:#fff0d1;transform-origin:50% 50%;font-weight:900}
+body[data-skin="modern"] .cd-box.day{min-width:83px;border-color:#ffc56e99;background:linear-gradient(#61402588,#301f1fdd)}
+body[data-skin="modern"] .cd-box.day .n{font-size:43px;color:#ffd78d;text-shadow:0 0 14px #ffc36a30}
+body[data-skin="modern"] .cd-box .u{color:#dcc6a8;font-size:11px}
+body[data-skin="modern"] .cd-sep{font-size:21px;color:#ffc56e;animation:blink 1s steps(1) infinite}
+body[data-skin="modern"] .countdown.u-urgent{--cd-accent:#ff9676}
+body[data-skin="modern"] .countdown.u-urgent .cd-box{border-color:#ff967680;background:linear-gradient(#533240,#291c2b)}
+body[data-skin="modern"] .countdown.u-critical{--cd-accent:#ff6f80}
+body[data-skin="modern"] .countdown.u-critical .cd-box{border-color:#ff6f8090;background:linear-gradient(#633041,#351b2b)}
+body[data-skin="modern"] .countdown.u-critical .n{color:#ffe8eb}
+body[data-skin="modern"] .countdown.u-urgent .cd-boxes{animation-duration:2.6s}
+body[data-skin="modern"] .countdown.u-critical .cd-boxes{animation-duration:1.9s}
+body[data-skin="modern"] .countdown .n.digit-turn{animation:countdownDigit .24s ease-out}
+@keyframes countdownDigit{0%{transform:perspective(250px) rotateX(-28deg);opacity:.55}100%{transform:perspective(250px) rotateX(0);opacity:1}}
+@keyframes countdownBreath{0%,100%{filter:drop-shadow(0 0 1px #ffba6030)}50%{filter:drop-shadow(0 0 7px #ffba6055)}}
+body[data-skin="modern"] .kpi.data-updating{animation:dataConfirm 1.1s ease-out}
+@keyframes dataConfirm{0%{box-shadow:inset 0 0 0 1px #79cbfb50,0 0 14px #29b5f720}100%{box-shadow:inset 0 1px #ffffff07,0 8px 22px #00000025}}
+@media(prefers-reduced-motion:reduce){body[data-skin="modern"]::before,body[data-skin="modern"] .cd-boxes,body[data-skin="modern"] .cd-sep,body[data-skin="modern"] .countdown .n.digit-turn,body[data-skin="modern"] .kpi.data-updating{animation:none;filter:none}}
