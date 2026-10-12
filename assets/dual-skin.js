@@ -23,7 +23,13 @@
   slogan.className = 'ref-slogan';
   slogan.textContent = '健 康 生 活 · 从 2 8 度 开 始';
   header.insertBefore(slogan,brand);
-  let referencePage = 0, referenceTimer = 0;
+  const originalRenderRank = renderRank;
+  renderRank = function() {
+    const desired = 82 + Math.max(1,RANK_ALL.filter(r => r.role === 'sales').length) * 33;
+    const available = layout.clientHeight - top.offsetHeight - 10;
+    layout.style.setProperty('--sales-rank-height', Math.min(desired,Math.max(114,available * .48)) + 'px');
+    originalRenderRank();
+  };
   const originalDrawTrend = drawTrend;
   const originalRenderTicker = renderTicker;
   const originalScheduleFlip = scheduleFlip;
@@ -41,17 +47,11 @@
     inner.innerHTML = source + source;
     inner.style.animation = `marquee ${Math.max(18,need/13)}s linear infinite`;
   }
-  const REFERENCE_PAGE_SIZE = 10;
   function referenceTicker() {
-    const pages = Math.max(1,Math.ceil(TK_ALL.length / REFERENCE_PAGE_SIZE));
-    if (referencePage >= pages) referencePage = 0;
-    const view = TK_ALL.slice(referencePage * REFERENCE_PAGE_SIZE,(referencePage + 1) * REFERENCE_PAGE_SIZE);
     setCnt('tkCnt',TK_ALL.length,TK_ALL.length,'单');
-    document.getElementById('tkDots').innerHTML = pages > 1
-      ? Array.from({length:Math.min(pages,10)},(_,i)=>`<i class="${i===referencePage?'on':''}"></i>`).join('')+
-        `<span style="font-size:10px;color:var(--dim);margin-left:5px">${referencePage+1}/${pages}</span>` : '';
-    const html = '<div class="ref-deal-head"><span>时间</span><span>部门</span><span>姓名</span><span>项目</span><span>客户</span><span>金额（元）</span></div>' +
-      (view.length ? view.map(r => {
+    document.getElementById('tkDots').textContent = TK_ALL.length ? '连续滚动' : '';
+    const html = '<div class="ref-deal-head"><span>时间</span><span>部门</span><span>姓名</span><span>项目</span><span>客户</span><span>金额（元）</span></div><div class="scrollbox ref-deal-scroll" id="dealScroll"><div class="scrollbox-in">' +
+      (TK_ALL.length ? TK_ALL.map(r => {
         const t = new Date(r.created_at),p=x=>String(x).padStart(2,'0');
         const dt=`${p(t.getMonth()+1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`;
         const role=TK_ROLE[r.staff_name]||'sales';
@@ -61,27 +61,20 @@
           <span class="what">${escHtml(r.product_name||'')}${r.deal_type==='renewal'?'（续费）':''}</span>
           <span class="cust">${escHtml(r.customer_name||'—')}</span><span class="amt">${fmtInt(r.amount)}</span>
         </div>`;
-      }).join('') : '<div class="muted-empty">还没有成交，第一单马上来！</div>');
+      }).join('') : '<div class="muted-empty">还没有成交，第一单马上来！</div>') + '</div></div>';
     const el = document.getElementById('ticker');
     if (el.dataset.refSig === html) return;
     el.dataset.refSig = html;
     el.innerHTML = html;
-    if (pages > 1) { el.classList.remove('pageflip'); void el.offsetWidth; el.classList.add('pageflip'); }
+    el.classList.remove('pageflip');
+    marquee('dealScroll');
   }
   renderTicker = function() { return skin === 'modern' ? referenceTicker() : originalRenderTicker(); };
   scheduleFlip = function() {
     if (skin === 'modern') {
       clearInterval(tkTimer);
       tkTimer = 0;
-      if (referenceTimer || TK_ALL.length <= REFERENCE_PAGE_SIZE) return;
-      referenceTimer = setInterval(() => {
-        if (skin !== 'modern') return;
-        referencePage = (referencePage + 1) % Math.ceil(TK_ALL.length / REFERENCE_PAGE_SIZE);
-        renderTicker();
-      },5000);
     } else {
-      clearInterval(referenceTimer);
-      referenceTimer = 0;
       originalScheduleFlip();
     }
   };
@@ -167,6 +160,19 @@
       updateLabels();
     });
   }
+  let resizeFrame;
+  new ResizeObserver(() => {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      if (skin !== 'modern') return;
+      const progress = document.getElementById('dealScroll') ? scrollProgress('dealScroll') : 0;
+      delete document.getElementById('ticker').dataset.refSig;
+      renderTicker();
+      restoreScrollProgress('dealScroll',progress);
+      ['rankScrollM','rankScrollS'].forEach(id => delete document.getElementById(id).dataset.sig);
+      renderRank();
+    });
+  }).observe(layout);
   document.getElementById('skinToggle').onclick = () => {
     if (pop.classList.contains('show')) return;
     nextRotation = Date.now() + ROTATION_MS;

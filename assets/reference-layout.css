@@ -17,15 +17,15 @@ body[data-skin="modern"] .brand h1{font-size:32px;color:#f2f3ff;text-shadow:0 0 
 body[data-skin="modern"] .brand h1::first-letter{color:#f5f5ff}
 body[data-skin="modern"] .clock .time{font-size:30px;color:#93d9ff;text-shadow:0 0 14px #23a9ff6b}
 body[data-skin="modern"] .layout{
-  grid-template-columns:minmax(0,1.06fr) minmax(0,.88fr) minmax(0,1.06fr);
+  grid-template-columns:repeat(3,minmax(0,1fr));
   grid-template-rows:120px 198fr 210fr 145fr 136fr 96fr;
   grid-template-areas:
     "top top top"
-    "rankM hero rankS"
-    "rankM dept rankS"
-    "ticker mix workBrief"
-    "ticker mix workBrief"
-    "ticker trend workRank";
+    "left hero rankS"
+    "left dept rankS"
+    "left mix workBrief"
+    "left mix workBrief"
+    "left trend workRank";
   gap:10px;
 }
 body[data-skin="modern"] .layout>*{min-width:0;min-height:0}
@@ -35,7 +35,8 @@ body[data-skin="modern"] .ref-top>.kpis>.kpi{min-width:0;min-height:0}
 body[data-skin="modern"] .ref-hero{grid-area:hero;display:block}
 body[data-skin="modern"] .ref-dept{grid-area:dept}
 body[data-skin="modern"] .ref-mix{grid-area:mix}
-body[data-skin="modern"] .ref-ticker{grid-area:ticker}
+body[data-skin="modern"] .ref-ticker{grid-area:left;
+  align-self:end;height:calc(100% - var(--sales-rank-height,313px) - 10px);margin:0}
 body[data-skin="modern"] .ref-work-brief{grid-area:workBrief}
 body[data-skin="modern"] .ref-work-rank{grid-area:workRank}
 body[data-skin="modern"] .trend-panel{grid-area:trend;grid-column:auto}
@@ -138,7 +139,7 @@ body[data-skin="modern"] .rank-panel::before,
 body[data-skin="modern"] .rank-panel::after,
 body[data-skin="modern"] .rank-panel>h3{display:none}
 body[data-skin="modern"] .rank-col{height:auto!important;padding:11px 12px;overflow:hidden;display:flex;flex-direction:column}
-body[data-skin="modern"] .rank-col:first-child{grid-area:rankM;border-color:#67baffab}
+body[data-skin="modern"] .rank-col:first-child{grid-area:left;align-self:start;height:var(--sales-rank-height,313px)!important;border-color:#67baffab}
 body[data-skin="modern"] .rank-col:last-child{grid-area:rankS;border-color:#b484ffb8;
   box-shadow:inset 0 1px #d4e2ff30,inset 0 0 22px #9749d327,0 0 13px #8538d04a,0 9px 24px #0008}
 body[data-skin="modern"] .rank-col::before{content:"会籍部业绩排行榜";height:25px;flex:none;
@@ -166,7 +167,7 @@ body[data-skin="modern"] .ref-ticker #ticker{height:calc(100% - 29px);display:fl
   gap:1px;overflow:hidden}
 body[data-skin="modern"] .ref-deal-head,
 body[data-skin="modern"] .ref-deal-row{display:grid;
-  grid-template-columns:78px 47px 89px minmax(0,1fr) 66px 96px;align-items:center;gap:5px}
+  grid-template-columns:78px 38px 64px minmax(0,1fr) 55px 84px;align-items:center;gap:5px}
 body[data-skin="modern"] .ref-deal-head{height:25px;min-height:25px;padding:0 5px;
   border:1px solid #8a9fe94a;border-radius:5px;background:#172747;
   font-size:11px;color:#b8cbea}
@@ -206,3 +207,25 @@ body[data-skin="modern"] .trend-panel h3{font-size:14px}
 body[data-skin="modern"] .trend-panel #trend{height:calc(100% - 20px)!important}
 @media(prefers-reduced-motion:reduce){body[data-skin="modern"] .rank-col,
   body[data-skin="modern"] .countdown{animation:none}}
+
+/* 成交表头固定，全部成交按排行榜相同速度连续上滚。 */
+body[data-skin="modern"] .ref-deal-scroll{flex:1;min-height:0;height:auto;mask-image:none}
+body[data-skin="modern"] .ref-deal-scroll .scrollbox-in{width:100%}
+body[data-skin="modern"] .ref-deal-head{flex:none}
+body[data-skin="modern"] #tkDots{font-size:10px;color:#9fb5d8;font-weight:400;letter-spacing:0}
+/* 红色倒计时是顶栏的视觉焦点，轻缓呼吸，避免强烈闪烁。 */
+body[data-skin="modern"] .countdown{--cd-accent:#ff5d72;border:2px solid #ff697b;
+  background:radial-gradient(ellipse at 50% 0,#b6244660,transparent 85%),linear-gradient(145deg,#361b35,#151329);
+  animation:deadlineGlow 2.8s ease-in-out infinite}
+body[data-skin="modern"] .countdown .cd-label{color:#ffabb6;text-shadow:0 0 10px #ff416f80;font-weight:900}
+body[data-skin="modern"] .countdown .cd-box,
+body[data-skin="modern"] .countdown.u-urgent .cd-box,
+body[data-skin="modern"] .countdown.u-critical .cd-box{background:linear-gradient(#5b2238,#2b1428);border-color:#ff718699;min-width:57px;padding:5px 4px}
+body[data-skin="modern"] .countdown .cd-box .n,
+body[data-skin="modern"] .countdown .cd-box.day .n,
+body[data-skin="modern"] .countdown.u-critical .n{color:#ff7088;font-size:36px;line-height:39px;text-shadow:0 0 12px #ff3d6880}
+body[data-skin="modern"] .countdown .cd-box .u{color:#ffc2cb}
+body[data-skin="modern"] .countdown .cd-sep{color:#ff92a2}
+body[data-skin="modern"] .countdown .cd-boxes{animation:none}
+@keyframes deadlineGlow{0%,100%{box-shadow:inset 0 0 18px #ff41691a,0 0 12px #ff416935}50%{box-shadow:inset 0 0 25px #ff416935,0 0 22px #ff416975}}
+@media(prefers-reduced-motion:reduce){body[data-skin="modern"] .countdown{animation:none}}
