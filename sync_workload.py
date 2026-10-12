@@ -6,11 +6,11 @@
 数据源：企业微信智能表格「202604启用日报数据汇总」
         ├─ 泳训日报数据（教练每日工作量）
         └─ 会籍日报数据（销售每日工作量）
-目标库：WorkBuddy 云数据库 worklogs 表（大屏每 4 秒轮询读取）
+目标库：Supabase worklogs 表（大屏每 4 秒轮询读取）
 
 策略：**只同步增量，历史不重写**
   - 默认只取「当天」及之后的记录；--days N 可回溯N 天做补跑
-  - 同一人同一天用「先删后插」覆盖写入，避免重复累加
+  - 同一人同一天用原子 UPSERT 覆盖写入，避免重复累加
   - 不碰 deals / staff / products 等其它表
   - 增量范围由 --since 显式指定，便于精确控制
 
@@ -18,19 +18,65 @@
     python3 sync_workload.py                # 只同步当天（推荐，21:00 定时跑这个）
     python3 sync_workload.py --days 3       # 回溯 3 天补跑
     python3 sync_workload.py --dry-run      # 只预览不写库
+    python3 sync_workload.py --days 2 --apply # 最近三天写入 Supabase，需服务端令牌
 """
 
 import argparse
 import json
 import re
+import os
+import shutil
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from zoneinfo import ZoneInfo
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 DOCID = "s3_AF0AVgZ8AE8CNm3O7T2a1SVu9jdh2"
-WORKSPACE = "/Users/Zhuanz/WorkBuddy/2026-10-08-22-23-28"
-APP_ID = "wbapp_m459mirI1Y8dz7onJmFeuV"
-API = "mcp__genie-baas__workbuddy_cloudservice_db_exec_sql"
+PROJECT_REF = 'usmedbudspjieioerwis'
+
+
+def cli_path():
+    configured = os.environ.get('WECOM_CLI') or shutil.which('wecom-cli')
+    if configured:
+        return configured
+    bundled = Path.home() / '.workbuddy/binaries/node/cli-connector-packages/lib/node_modules/@wecom/cli/node_modules'
+    for binary in bundled.glob('@wecom/cli-*/bin/wecom-cli'):
+        if os.access(binary, os.X_OK):
+            return str(binary)
+    raise RuntimeError('未找到 wecom-cli；请安装或设置 WECOM_CLI')
+
+
+def database_query(sql):
+    token = os.environ.get('SUPABASE_ACCESS_TOKEN')
+    if not token:
+        raise RuntimeError('--apply 需要服务端环境变量 SUPABASE_ACCESS_TOKEN；禁止放入前端代码')
+    req = Request('https://api.supabase.com/v1/projects/' + PROJECT_REF + '/database/query',
+                  data=json.dumps({'query': sql, 'read_only': False}).encode(),
+                  headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    try:
+        with urlopen(req, timeout=60) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        raise RuntimeError('Supabase SQL 错误：' + exc.read().decode()[:800]) from None
+
+
+def apply_records(records):
+    staff = database_query('SELECT id, name, role FROM public.staff')
+    roster = {s['name']: s for s in staff}
+    statements = ['BEGIN', 'CREATE UNIQUE INDEX IF NOT EXISTS worklogs_staff_date_unique ON public.worklogs (staff_name, log_date)']
+    for record in records:
+        member = roster.get(record['name'])
+        if not member or member['role'] != record['role']:
+            raise RuntimeError('员工或部门映射不匹配：' + record['name'] + '，未写库')
+        statements.append('INSERT INTO public.worklogs (staff_name, log_date, metrics, created_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (staff_name, log_date) DO UPDATE SET metrics=EXCLUDED.metrics' %
+                          (sql_quote(record['name']), sql_quote(record['date']), jsonb_literal(record['metrics'])))
+    statements.append('COMMIT')
+    database_query(';\n'.join(statements) + ';')
+    print('已原子写入 %d 条日报；同一员工同一天重复同步不会累加' % len(records))
+
 
 # ---------- 姓名清洗规则 ----------
 DEPT_PREFIXES = [
@@ -128,6 +174,7 @@ COACH_MAP = {
     "今日体验课": "体验课",
     "今日场地服务数": "场地服务",
     "今日场地开发": "场地开发",
+    "明天预约人数": "明日预约",
 }
 # 会籍（销售）指标
 SALES_MAP = {
@@ -147,29 +194,32 @@ def run_cli(sheet: str, cols: list, since_serial: int) -> list:
         " ORDER BY `日期` DESC LIMIT 1000"
     )
     cmd = [
-        "wecom-cli", "smartsheet", "records", "query",
+        cli_path(), "smartsheet", "records", "query",
         "--docid", DOCID, "--sql", sql,
     ]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
         print("  [!] CLI 失败:", (p.stderr or p.stdout)[:300], file=sys.stderr)
-        return []
+        raise RuntimeError("企业微信读取失败，终止同步，未写库")
     try:
         d = json.loads(p.stdout)
     except json.JSONDecodeError:
         print("  [!] 返回非 JSON:", p.stdout[:200], file=sys.stderr)
-        return []
+        raise RuntimeError("企业微信读取失败，终止同步，未写库")
     if d.get("errcode"):
         print("  [!] errcode=%s %s" % (d.get("errcode"), d.get("errmsg")), file=sys.stderr)
-        return []
+        raise RuntimeError("企业微信读取失败，终止同步，未写库")
     v = d["values"][0]
     if isinstance(v, str):
         v = json.loads(v)
-    return v.get("rows", [])
+    rows = v.get("rows", [])
+    if len(rows) >= 1000:
+        raise RuntimeError("查询达到1000行上限，请缩小日期范围后分批同步，避免截断")
+    return rows
 
 
 def extract_metrics(row: dict, mapping: dict) -> dict:
-    """从一行里按映射抽取非零指标。"""
+    """从一行里按映射抽取非负指标，保留已填报的零值。"""
     out = {}
     for src, dst in mapping.items():
         val = row.get(src)
@@ -179,7 +229,7 @@ def extract_metrics(row: dict, mapping: dict) -> dict:
             n = float(val)
         except (TypeError, ValueError):
             continue
-        if n != 0:
+        if n >= 0:
             out[dst] = n
     return out
 
@@ -193,33 +243,20 @@ def jsonb_literal(obj: dict) -> str:
     return "'" + json.dumps(obj, ensure_ascii=False).replace("'", "''") + "'::jsonb"
 
 
-def mcp_sql(sql: str, mode: str) -> str:
-    """调用云数据库 MCP 执行 SQL。返回原始文本。"""
-    payload = {
-        "applicationId": APP_ID,
-        "mode": mode,
-        "sql": sql,
-    }
-    p = subprocess.run(
-        ["/Users/Zhuanz/.workbuddy/binaries/python/versions/3.13.12/bin/python3", "-c",
-         "import sys,json;print(json.dumps(json.load(sys.stdin)))"],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=60,
-    )
-    # MCP 只能由模型层调用；这里返回 payload 供上层使用
-    return json.dumps(payload, ensure_ascii=False)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=0,
                     help="回溯天数：0=只同步当天（默认），1=含昨天，以此类推")
-    ap.add_argument("--dry-run", action="store_true", help="只打印不写库")
+    ap.add_argument("--dry-run", action="store_true", help="只预览不写库")
+    ap.add_argument('--apply', action='store_true', help='原子写入 Supabase worklogs')
     args = ap.parse_args()
+    if args.days < 0 or (args.apply and args.dry_run):
+        ap.error('--days 不能为负；--apply 与 --dry-run 不能同时使用')
 
     # Excel 序列号（1900 日期系统，1899-12-30 为 0）
-    since = (datetime.now(timezone.utc) - timedelta(days=args.days)).date()
+    since = (datetime.now(ZoneInfo('Asia/Shanghai')) - timedelta(days=args.days)).date()
     since_serial = int((since - datetime(1899, 12, 30).date()).days)
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(ZoneInfo('Asia/Shanghai')).date()
     if args.days == 0:
         print("增量模式：只同步 %s 当天记录（历史不动）" % today)
     else:
@@ -238,6 +275,7 @@ def main():
     print("      取到 %d 行" % len(sales_rows))
 
     # ---- 汇总待写入记录 ----
+    roles = {}
     records = {}   # (realname, date) -> metrics
     unknown = set()
 
@@ -255,7 +293,12 @@ def main():
             m = extract_metrics(r, mapping)
             if not m:
                 continue
+            if d > today.isoformat():
+                continue
             key = (real, d)
+            if key in roles and roles[key] != role_tag:
+                raise RuntimeError('同一员工出现在两个部门：' + real)
+            roles[key] = role_tag
             records.setdefault(key, {}).update(m)
 
     collect(coach_rows, COACH_MAP, "coach")
@@ -271,19 +314,12 @@ def main():
     if dates:
         print("涉及日期：%s ~ %s" % (dates[-1], dates[0]))
 
-    # ---- 输出 SQL（由上层调用 MCP 执行）----
+    # ---- 输出数据计划，可按 --apply 原子写入 Supabase ----
     sqls = []
     for (name, d), metrics in sorted(records.items(), key=lambda x: (x[0][1], x[0][0]), reverse=True):
-        # 删除当天旧记录（同一人同一天只留一条，避免重复叠加）
-        del_sql = ("DELETE FROM worklogs WHERE staff_name=%s AND log_date=%s"
-                   % (sql_quote(name), sql_quote(d)))
-        ins_sql = ("INSERT INTO worklogs (staff_id, staff_name, log_date, metrics, created_at) "
-                   "VALUES (NULL, %s, %s, %s, NOW())"
-                   % (sql_quote(name), sql_quote(d), jsonb_literal(metrics)))
-        sqls.append({"name": name, "date": d, "metrics": metrics,
-                     "del": del_sql, "ins": ins_sql})
+        sqls.append({"name": name, "date": d, "role": roles[(name,d)], "metrics": metrics})
 
-    out = {"mode": "write" if not args.dry_run else "dry-run",
+    out = {"mode": "apply" if args.apply else "dry-run",
            "count": len(sqls), "sqls": sqls,
            "people": people, "dates": dates,
            "unknown": sorted(unknown)}
@@ -291,10 +327,18 @@ def main():
         json.dump(out, f, ensure_ascii=False, indent=2)
 
     print("\n→ 已生成 %d 条写入计划：/tmp/sync_workload_plan.json" % len(sqls))
-    if args.dry_run:
-        print("（dry-run 模式，未写库）")
+    if args.apply:
+        if unknown:
+            raise RuntimeError("有无法识别的员工，未写库")
+        apply_records(sqls)
+    if not args.apply:
+        print("（预览模式，未写库；添加 --apply 才执行同步）")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print('同步失败：' + str(exc), file=sys.stderr)
+        sys.exit(1)

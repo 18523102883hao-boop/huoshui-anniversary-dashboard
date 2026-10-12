@@ -18,18 +18,17 @@ body[data-skin="modern"] .brand h1::first-letter{color:#f5f5ff}
 body[data-skin="modern"] .clock .time{font-size:30px;color:#93d9ff;text-shadow:0 0 14px #23a9ff6b}
 body[data-skin="modern"] .layout{
   grid-template-columns:repeat(3,minmax(0,1fr));
-  grid-template-rows:120px 198fr 210fr 145fr 136fr 96fr;
+  grid-template-rows:120px 165fr 200fr 265fr 190fr;
   grid-template-areas:
     "top top top"
     "left hero rankS"
     "left dept rankS"
     "left mix workBrief"
-    "left mix workBrief"
-    "left trend workRank";
+    "left workRank workRank";
   gap:10px;
 }
 body[data-skin="modern"] .layout>*{min-width:0;min-height:0}
-body[data-skin="modern"] .ref-top{grid-area:top;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+body[data-skin="modern"] .ref-top{grid-area:top;display:grid;grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(0,1fr));gap:9px}
 body[data-skin="modern"] .ref-top>.kpis{display:contents}
 body[data-skin="modern"] .ref-top>.kpis>.kpi{min-width:0;min-height:0}
 body[data-skin="modern"] .ref-hero{grid-area:hero;display:block}
@@ -229,3 +228,55 @@ body[data-skin="modern"] .countdown .cd-sep{color:#ff92a2}
 body[data-skin="modern"] .countdown .cd-boxes{animation:none}
 @keyframes deadlineGlow{0%,100%{box-shadow:inset 0 0 18px #ff41691a,0 0 12px #ff416935}50%{box-shadow:inset 0 0 25px #ff416935,0 0 22px #ff416975}}
 @media(prefers-reduced-motion:reduce){body[data-skin="modern"] .countdown{animation:none}}
+
+/* 标题行容纳倒计时；四项KPI按信息量分配宽度。 */
+body[data-skin="modern"] header{height:90px;flex:none;display:grid;
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.65fr);gap:24px}
+body[data-skin="modern"] header .brand{position:static;transform:none;justify-self:start}
+body[data-skin="modern"] header .clock{position:static;justify-self:end}
+body[data-skin="modern"] .ref-slogan{display:none}
+body[data-skin="modern"] header .countdown{flex-direction:row;justify-self:center;width:100%;height:78px;gap:15px;padding:9px 14px}
+body[data-skin="modern"] header .countdown .cd-label{font-size:17px;letter-spacing:1px}
+body[data-skin="modern"] header .countdown .cd-boxes{gap:6px}
+body[data-skin="modern"] header .countdown .cd-box{min-width:62px;padding:5px}
+body[data-skin="modern"] header .countdown .cd-box.day{min-width:75px}
+body[data-skin="modern"] header .countdown .cd-box .n{font-size:40px;line-height:43px}
+body[data-skin="modern"] .ref-top .kpi:not(.cyan):not(.green):not(.violet){padding-left:98px}
+body[data-skin="modern"] .ref-top .kpi .prog-body{width:100%;gap:14px;margin-top:7px}
+body[data-skin="modern"] .ref-top .kpi .ringwrap.lg{width:62px;height:62px}
+body[data-skin="modern"] .ref-top .kpi .ringwrap.lg .pv{font-size:17px}
+body[data-skin="modern"] .ref-top .kpi .prog-side{flex:1;gap:5px}
+body[data-skin="modern"] .ref-top .kpi .gap-line{font-size:12px;gap:7px}
+body[data-skin="modern"] .ref-top .kpi .gap-line b{font-size:18px}
+body[data-skin="modern"] .ref-top .kpi .dp-row{grid-template-columns:48px minmax(0,1fr) 84px;gap:8px}
+body[data-skin="modern"] .ref-top .kpi .dp-name{font-size:12px}
+body[data-skin="modern"] .ref-top .kpi .dp-val b{font-size:12px}
+body[data-skin="modern"] .ref-top .kpi .dp-val small{font-size:10px}
+body[data-skin="modern"] .trend-panel{display:none}
+/* 员工工作量占底部两列，明细有足够宽度，人数多时仍连续滚动。 */
+body[data-skin="modern"] .ref-work-rank{padding:12px 15px}
+body[data-skin="modern"] .ref-work-rank h3{font-size:18px;line-height:23px;margin-bottom:8px}
+body[data-skin="modern"] .ref-work-rank .scrollbox{height:calc(100% - 31px)}
+body[data-skin="modern"] .ref-work-rank .wl-row{min-height:47px;padding:7px 10px;margin-bottom:5px;
+  grid-template-columns:30px minmax(0,150px) minmax(0,1fr) 80px 70px;gap:12px}
+body[data-skin="modern"] .ref-work-rank .wl-row .det{font-size:13px;line-height:19px;white-space:normal;overflow:visible}
+body[data-skin="modern"] .ref-work-brief .wl-brief{gap:10px}
+body[data-skin="modern"] .ref-work-brief .wl-sec{padding:8px}
+body[data-skin="modern"] .ref-work-brief .wlb{height:20px;min-height:20px;font-size:12px}
+
+/* 同一指标并排比较最新日报和本月累计，减少四个窄子栏的拥挤。 */
+.wl-legacy-summary{display:contents}
+.wl-modern-summary{display:none}
+body[data-skin="modern"] .wl-legacy-summary{display:none}
+body[data-skin="modern"] .wl-modern-summary{display:contents}
+body[data-skin="modern"] .wl-modern-dept{min-height:0;padding:6px 9px;display:flex;flex-direction:column;
+  border:1px solid #718fec55;border-radius:9px;background:#131e4280}
+body[data-skin="modern"] .wl-modern-title{font-size:14px;font-weight:800;line-height:21px;color:#c7ddff;flex:none}
+body[data-skin="modern"] .wl-modern-rows{flex:1;min-height:0;display:grid;grid-auto-rows:minmax(19px,1fr)}
+body[data-skin="modern"] .wl-modern-row{display:grid;grid-template-columns:minmax(0,1fr) 64px 77px;gap:5px;
+  align-items:center;font-size:13px;line-height:17px;border-bottom:1px solid #6b96e522}
+body[data-skin="modern"] .wl-modern-row>b{text-align:right;color:#81dcff;font-size:15px;font-variant-numeric:tabular-nums}
+body[data-skin="modern"] .wl-modern-row>b:last-child{color:#dfc0ff}
+body[data-skin="modern"] .wl-modern-row small{font-size:10px;margin-left:2px;color:#a3b7d7;font-weight:400}
+body[data-skin="modern"] .wl-modern-head{height:21px;flex:none;font-size:11px;color:#9cb3d7}
+body[data-skin="modern"] .wl-modern-head>span:not(:first-child){text-align:right}

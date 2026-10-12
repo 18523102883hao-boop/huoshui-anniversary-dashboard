@@ -118,7 +118,8 @@
   function arrange(next) {
     if (next === 'modern') {
       layout.prepend(top,hero);
-      top.append(kpis,countdown);
+      top.append(kpis);
+      header.insertBefore(countdown,clock);
       hero.append(primary);
     } else {
       kpis.prepend(primary);

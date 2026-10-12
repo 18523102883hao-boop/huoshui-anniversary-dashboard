@@ -810,7 +810,7 @@
   </div></div>
 </div><!-- /#stage -->
 
-<script src="cloud.js"></script>
+<script src="cloud.js?v=20261012b"></script>
 <script>
 const $ = id => document.getElementById(id);
 
@@ -938,7 +938,7 @@ function renderWlRank(){
     return `<div class="wl-row ${i===0?'top1':''}"><div class="no">${i+1}</div>
       <div class="nm">${r.name}<span class="role ${r.role}">${ROLE_LABEL[r.role]||r.role}</span></div>
       <div class="det">${r.detail||'今日暂无上报'}</div>
-      <div class="tot">${fmtInt(r.total)}<small> 今日</small></div>${rateHtml}</div>`
+      <div class="tot">${fmtInt(r.total)}<small> 最新日报</small></div>${rateHtml}</div>`
   }).join(''):'<div class="muted-empty">等待员工上报…</div>';
   marquee('wlScroll');
 }
@@ -1277,7 +1277,8 @@ async function refresh(){
 /* ===== 工作量 ===== */
 async function renderWorkload(today,period,staff,targets){
   // R23：测试账号的工作量同样不计入任何统计
-  const {data:logsRaw}=await cloud.database.from('worklogs').select('staff_name,log_date,metrics');
+  const {data:logsRaw,error:worklogError}=await cloud.database.from('worklogs').select('staff_name,log_date,metrics');
+  if(worklogError)throw new Error('工作量读取失败：'+worklogError.message);
   const logs=(logsRaw||[]).filter(w=>!isTestStaff(w));
   const roleOf={}; (staff||[]).forEach(s=>roleOf[s.name]=s.role);
   const metricsOf=name=>WORKLOAD_METRICS[roleOf[name]]||WORKLOAD_METRICS.sales;
@@ -1287,17 +1288,19 @@ async function renderWorkload(today,period,staff,targets){
   let reportDate='';
   (logs||[]).forEach(w=>{const d=String(w.log_date||'').slice(0,10);if(d>reportDate)reportDate=d;});
   const monthStart=(reportDate||today).slice(0,8)+'01';
-  const ySum={},mSum={},perStaffM={};
+  const ySum={sales:{},coach:{}},mSum={sales:{},coach:{}},perStaffM={};
   (logs||[]).forEach(w=>{
     const name=w.staff_name||'未署名', m=w.metrics||{};
     // log_date 是 DATE 类型，返回值可能带时间戳，统一截成 YYYY-MM-DD 再比较
     const d=String(w.log_date||'').slice(0,10);
-    const isRep=d===reportDate, isMonth=d>=monthStart;
+    const isRep=d===reportDate, isMonth=d>=monthStart && d<=reportDate;
+    const role=roleOf[name];
+    if(!role || !ySum[role])return;
     perStaffM[name]=perStaffM[name]||{};
     Object.keys(m).forEach(k=>{
       const v=Number(m[k]||0); if(!v)return;
-      if(isRep)ySum[k]=(ySum[k]||0)+v;
-      if(isMonth){mSum[k]=(mSum[k]||0)+v;perStaffM[name][k]=(perStaffM[name][k]||0)+v;}
+      if(isRep)ySum[role][k]=(ySum[role][k]||0)+v;
+      if(isMonth){mSum[role][k]=(mSum[role][k]||0)+v;perStaffM[name][k]=(perStaffM[name][k]||0)+v;}
     });
   });
 
@@ -1328,14 +1331,20 @@ async function renderWorkload(today,period,staff,targets){
   const repD=new Date(reportDate+'T00:00:00');
   const wk=['日','一','二','三','四','五','六'][repD.getDay()];
   // 报表日 = 昨天显示"昨日工作量"；报表日 = 当天（晚间同步后）显示"最新报表"
-  const repTitle=reportDate&&reportDate<today?'昨日工作量':'最新报表';
+  const yesterday=new Date(today+'T12:00:00');yesterday.setDate(yesterday.getDate()-1);
+  const repTitle=reportDate===`${yesterday.getFullYear()}-${String(yesterday.getMonth()+1).padStart(2,'0')}-${String(yesterday.getDate()).padStart(2,'0')}`?'昨日工作量':'最新报表';
   $('wlBrief').innerHTML=`
-    <div class="wl-sec"><div class="wl-sec-hd y"><span class="dot"></span>${repTitle}
+    <div class="wl-legacy-summary"><div class="wl-sec"><div class="wl-sec-hd y"><span class="dot"></span>${repTitle}
       <span class="dt">${reportDate?`${reportDate.slice(5)} 周${wk}`:'--'}</span></div>
-      <div class="wl-sec-body">${wlCols.map(c=>deptCard(c,ySum)).join('')}</div></div>
+      <div class="wl-sec-body">${wlCols.map(c=>deptCard(c,ySum[c.role])).join('')}</div></div>
     <div class="wl-sec"><div class="wl-sec-hd m"><span class="dot"></span>本月累计
       <span class="dt">${monthStart.slice(5)} 起</span></div>
-      <div class="wl-sec-body">${wlCols.map(c=>deptCard(c,mSum)).join('')}</div></div>`;
+      <div class="wl-sec-body">${wlCols.map(c=>deptCard(c,mSum[c.role])).join('')}</div></div></div>
+    <div class="wl-modern-summary">${wlCols.map(c=>`<div class="wl-modern-dept">
+      <div class="wl-modern-title">${c.icon} ${c.name}</div>
+      <div class="wl-modern-row wl-modern-head"><span>指标</span><span>最新日报</span><span>本月累计</span></div>
+      <div class="wl-modern-rows">${c.metrics.map(m=>`<div class="wl-modern-row"><span>${m}</span><b>${fmtInt(ySum[c.role][m]||0)}<small>${WL_UNIT[m]||''}</small></b><b>${fmtInt(mSum[c.role][m]||0)}<small>${WL_UNIT[m]||''}</small></b></div>`).join('')}</div>
+    </div>`).join('')}</div>`;
 
   // 个人值：按 staff_name 过滤。
   // 排行口径与总览一致：总数/明细取最近一日报表，目标完成率取本月累计
@@ -1524,7 +1533,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261012a';
+const BUILD_VER='20261012b';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。

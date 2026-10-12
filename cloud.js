@@ -32,7 +32,7 @@ window.isTestStaff = function (row) {
 
 // 工作量指标定义（按角色）—— 上报页 / 大屏 / 后台 共用同一份口径
 const WORKLOAD_METRICS = {
-  coach: ['私教课', '培训班出勤', '资源', '电话', '体验课', '场地服务', '场地开发'],
+  coach: ['私教课', '培训班出勤', '资源', '电话', '体验课', '场地服务', '场地开发', '明日预约'],
   sales: ['资源', '电话', '体验课', '明日预约'],
 };
 const ALL_WORKLOAD_METRICS = [...new Set([...WORKLOAD_METRICS.coach, ...WORKLOAD_METRICS.sales])];
