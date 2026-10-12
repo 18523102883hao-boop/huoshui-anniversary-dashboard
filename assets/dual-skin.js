@@ -19,6 +19,8 @@
   const hero = document.createElement('section');
   hero.className = 'ref-hero panel';
   hero.innerHTML = '<h3>全馆总业绩（元） <span class="en">TOTAL SALES</span></h3>';
+  const workloadHub = document.createElement('section');
+  workloadHub.className = 'panel ref-work-hub';
   const slogan = document.createElement('div');
   slogan.className = 'ref-slogan';
   slogan.textContent = '健 康 生 活 · 从 2 8 度 开 始';
@@ -121,10 +123,14 @@
       top.append(kpis);
       header.insertBefore(countdown,clock);
       hero.append(primary);
+      if (!workloadHub.isConnected) sections[5].before(workloadHub);
+      workloadHub.append(sections[5],sections[6]);
     } else {
       kpis.prepend(primary);
       layout.prepend(kpis);
       header.insertBefore(countdown,clock);
+      workloadHub.before(sections[5],sections[6]);
+      workloadHub.remove();
       top.remove();
       hero.remove();
     }
