@@ -1533,7 +1533,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261012f';
+const BUILD_VER='20261012g';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。
@@ -1657,7 +1657,7 @@ async function loadDealPhoto(dealId){
     if(error)throw error;
     const row=data&&data[0];
     if(my!==popPhotoSeq)return;
-    const fallback=()=>{
+    const showPoster=()=>{
       if(my!==popPhotoSeq)return;
       stopDealMedia();
       if(!row?.photo){box.innerHTML=placeholderImg();return}
@@ -1667,25 +1667,38 @@ async function loadDealPhoto(dealId){
       const cap=document.createElement('div');cap.className='shot-cap';cap.textContent='📷 成交瞬间';
       box.append(img,cap);
     };
-    if(!row?.media_path||!['image','gif','video'].includes(row.media_type))return fallback();
+    // 图片直接显示小尺寸封面；动图和视频先显示封面，再加载原媒体。
+    if(row?.photo)showPoster();
+    else box.innerHTML=placeholderImg();
+    if(row?.media_type==='image'&&row.photo)return;
+    if(!row?.media_path||!['image','gif','video'].includes(row.media_type)){
+      if(!row?.photo)box.innerHTML=placeholderImg();
+      return;
+    }
     const {data:signed,error:signError}=await cloud.database.storage.from('deal-media')
       .createSignedUrl(row.media_path,120);
     if(my!==popPhotoSeq)return;
-    if(signError||!signed?.signedUrl)return fallback();
+    if(signError||!signed?.signedUrl)return;
     const media=document.createElement(row.media_type==='video'?'video':'img');
-    media.className='shot-ph';media.src=signed.signedUrl;
-    media.onerror=fallback;
+    media.className='shot-ph';
+    media.onerror=()=>{}; // 已显示的封面继续保留
     const cap=document.createElement('div');cap.className='shot-cap';
     cap.textContent=row.media_type==='video'?'🎬 成交短视频':row.media_type==='gif'?'🎞 成交动图':'📷 成交瞬间';
     if(row.media_type==='video'){
       media.muted=true;media.autoplay=true;media.loop=true;media.playsInline=true;
       media.preload='auto';
-      media.onloadedmetadata=()=>{if(my===popPhotoSeq&&media.duration>15)fallback()};
-    }else media.alt=row.media_type==='gif'?'成交动图':'成交照片';
-    box.replaceChildren(media,cap);
-    if(row.media_type==='video')media.play().catch(fallback);
+      media.onloadeddata=()=>{
+        if(my!==popPhotoSeq||media.duration>15)return;
+        box.replaceChildren(media,cap);
+        media.play().catch(showPoster);
+      };
+    }else{
+      media.alt=row.media_type==='gif'?'成交动图':'成交照片';
+      media.onload=()=>{if(my===popPhotoSeq)box.replaceChildren(media,cap)};
+    }
+    media.src=signed.signedUrl;
   }catch(e){
-    if(my===popPhotoSeq)box.innerHTML=placeholderImg();
+    if(my===popPhotoSeq&&!box.querySelector('img'))box.innerHTML=placeholderImg();
   }
 }
 function stopDealMedia(){

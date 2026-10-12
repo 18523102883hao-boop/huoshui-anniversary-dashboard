@@ -230,18 +230,23 @@ function renderStaff(){
     ? `${curDept.icon} ${curDept.name}共 ${list.length} 人，已全部录入`
     : `请在后台为${curDept.name}添加员工`;
 }
-// 各部门可见类目：会籍部员工可销售所有产品（含健身）；泳训教练仅显示泳训类产品（不显示会员卡/健身）
+// 各部门可见类目：会籍部不销售按节购买的私教课；包月私教课仍可上报。
 const ROLE_CATS={
   sales:['会籍卡','泳训课','健身','定金'],
   coach:['泳训课','定金']
 };
+function canReportProduct(product,role){
+  if(!product||!ROLE_CATS[role]?.includes(product.category))return false;
+  const name=product.name||'';
+  return role!=='sales'||!/私教/.test(name)||/包月/.test(name)||!/(节|按次)/.test(name);
+}
 // 类目展示先后顺序
 const CAT_ORDER=['会籍卡','泳训课','健身','定金'];
 function renderProducts(){
   let html='';
   CAT_ORDER.forEach(c=>{
     if(!ROLE_CATS[curDept.role].includes(c))return;
-    const list=products.filter(p=>p.category===c);
+    const list=products.filter(p=>p.category===c&&canReportProduct(p,curDept.role));
     if(!list.length)return;
     const shared=c==='定金';
     html+=`<div class="pg-title">${c}${shared?'<span class="pg-shared">两部门通用</span>':''}</div>`;
@@ -263,7 +268,7 @@ function renderProducts(){
     if(selProduct)$('dealAmt').value=selProduct.price;
   });
 }
-/* 所有媒体上传 Supabase Storage；photo 保留 JPEG 封面，以便旧大屏回滚后仍能展示。 */
+/* 媒体上传 Supabase Storage；静态照片上传压缩版，photo 同时保存封面供弹窗立即显示。 */
 const MEDIA_BUCKET='deal-media';
 const MEDIA_LIMIT=30*1024*1024;
 const MEDIA_TYPES={
@@ -339,8 +344,10 @@ $('dealPhoto').onchange=async e=>{
     const [kind,ext]=MEDIA_TYPES[f.type];
     const result=kind==='video'?await videoPoster(f):{poster:await compressPhoto(f,640),duration:null};
     if(result.poster.length>900000)throw new Error('无法生成合适的封面，请换一个文件');
+    const uploadFile=kind==='image'?await (await fetch(result.poster)).blob():f;
     clearMedia();
-    dealMedia={file:f,kind,ext,poster:result.poster,duration:result.duration,url:URL.createObjectURL(f)};
+    dealMedia={file:uploadFile,kind,ext:kind==='image'?'jpg':ext,
+      poster:result.poster,duration:result.duration,url:URL.createObjectURL(f)};
     $('photoPrev').hidden=kind==='video';$('videoPrev').hidden=kind!=='video';
     if(kind==='video'){$('videoPrev').src=dealMedia.url;$('videoPrev').play().catch(()=>{});}
     else $('photoPrev').src=dealMedia.url;
@@ -357,6 +364,7 @@ $('dealSubmit').onclick=async()=>{
   const amt=Number($('dealAmt').value||0);
   if(!s)return toast('请选择员工',1);
   if(!selProduct)return toast('请点选成交产品',1);
+  if(!canReportProduct(selProduct,curDept.role))return toast('当前部门不能上报该产品，请重新选择',1);
   if(!(amt>0))return toast('请填写成交金额',1);
   const btn=$('dealSubmit');btn.disabled=true;
   const label=btn.textContent;
