@@ -646,7 +646,7 @@
 
 <!-- 整屏舞台：固定 1920×1080，由 JS 按视口比例等比缩放 -->
 <div class="stage" id="stage">
-<button id="skinToggle" class="skin-switch" type="button" title="手动切换大屏皮肤；自动轮换仍按每小时进行">当前：新版</button>
+<button id="skinToggle" class="skin-switch" type="button" title="手动切换大屏皮肤；自动轮换每15分钟进行">当前：新版</button>
 
 <header>
   <div class="brand">
@@ -810,7 +810,7 @@
   </div></div>
 </div><!-- /#stage -->
 
-<script src="cloud.js?v=20261012e"></script>
+<script src="cloud.js?v=20261012f"></script>
 <script>
 const $ = id => document.getElementById(id);
 
@@ -1533,7 +1533,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261012e';
+const BUILD_VER='20261012f';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。

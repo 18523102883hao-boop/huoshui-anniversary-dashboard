@@ -1,8 +1,9 @@
-/* 双皮肤正式逻辑：共用经营 DOM、数据和成交庆祝，每小时交替。 */
+/* 双皮肤正式逻辑：共用经营 DOM、数据和成交庆祝，每 15 分钟交替。 */
 (() => {
   const theme = document.getElementById('modernTheme');
   const pop = document.getElementById('pop');
-  const ROTATION_MS = 60 * 60 * 1000;
+  const ROTATION_MS = 15 * 60 * 1000;
+  const STORAGE_KEY = 'huoshui-dashboard-skin-15m';
   let skin = 'legacy', auto = true, nextRotation = Date.now() + ROTATION_MS;
   const layout = document.querySelector('.layout');
   const header = document.querySelector('header');
@@ -12,6 +13,10 @@
   const primary = kpis.querySelector('.kpi.big');
   const countdown = document.getElementById('countdown');
   const sections = [...layout.querySelectorAll(':scope > section')];
+  const rankPair = sections[4].querySelector('.rank-2col');
+  const [membershipRank, swimRank] = rankPair.querySelectorAll('.rank-col');
+  membershipRank.classList.add('ref-rank-membership');
+  swimRank.classList.add('ref-rank-swim');
   [sections[1],sections[2],sections[3],sections[5],sections[6]].forEach((el,i) =>
     el.classList.add(['ref-dept','ref-mix','ref-ticker','ref-work-brief','ref-work-rank'][i]));
   const top = document.createElement('div');
@@ -21,6 +26,8 @@
   hero.innerHTML = '<h3>全馆总业绩（元） <span class="en">TOTAL SALES</span></h3>';
   const workloadHub = document.createElement('section');
   workloadHub.className = 'panel ref-work-hub';
+  const rightColumn = document.createElement('div');
+  rightColumn.className = 'ref-right-column';
   const slogan = document.createElement('div');
   slogan.className = 'ref-slogan';
   slogan.textContent = '健 康 生 活 · 从 2 8 度 开 始';
@@ -123,14 +130,17 @@
       top.append(kpis);
       header.insertBefore(countdown,clock);
       hero.append(primary);
-      if (!workloadHub.isConnected) sections[5].before(workloadHub);
+      layout.append(rightColumn);
+      rightColumn.append(swimRank,workloadHub);
       workloadHub.append(sections[5],sections[6]);
     } else {
       kpis.prepend(primary);
       layout.prepend(kpis);
       header.insertBefore(countdown,clock);
-      workloadHub.before(sections[5],sections[6]);
+      rankPair.append(swimRank);
+      sections[7].before(sections[5],sections[6]);
       workloadHub.remove();
+      rightColumn.remove();
       top.remove();
       hero.remove();
     }
@@ -149,7 +159,7 @@
     document.getElementById('ticker').removeAttribute('data-ref-sig');
     renderTicker();
     scheduleFlip();
-    try { localStorage.setItem('huoshui-dashboard-skin',JSON.stringify({skin,nextRotation})); } catch (_) {}
+    try { localStorage.setItem(STORAGE_KEY,JSON.stringify({skin,nextRotation})); } catch (_) {}
     window.DASHBOARD_SHADERS?.onSkin(next);
     requestAnimationFrame(() => {
       scrollers.forEach(id => delete document.getElementById(id).dataset.sig);
@@ -191,7 +201,7 @@
   },1000);
   window.DASHBOARD_SKINS = {setSkin, getSkin: () => skin, toggle: () => document.getElementById('skinToggle').click(), getNextRotation: () => nextRotation};
   let saved;
-  try { saved=JSON.parse(localStorage.getItem('huoshui-dashboard-skin')||'null'); } catch (_) {}
+  try { saved=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null'); } catch (_) {}
   if (saved && ['legacy','modern'].includes(saved.skin) && Number.isFinite(saved.nextRotation)) {
     const elapsed=Math.max(0,Math.floor((Date.now()-saved.nextRotation)/ROTATION_MS)+1);
     nextRotation=saved.nextRotation+elapsed*ROTATION_MS;

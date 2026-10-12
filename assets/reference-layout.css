@@ -138,13 +138,13 @@ body[data-skin="modern"] .rank-panel::before,
 body[data-skin="modern"] .rank-panel::after,
 body[data-skin="modern"] .rank-panel>h3{display:none}
 body[data-skin="modern"] .rank-col{height:auto!important;padding:11px 12px;overflow:hidden;display:flex;flex-direction:column}
-body[data-skin="modern"] .rank-col:first-child{grid-area:left;align-self:start;height:var(--sales-rank-height,313px)!important;border-color:#67baffab}
-body[data-skin="modern"] .rank-col:last-child{grid-area:rankS;border-color:#b484ffb8;
+body[data-skin="modern"] .ref-rank-membership{grid-area:left;align-self:start;height:var(--sales-rank-height,313px)!important;border-color:#67baffab}
+body[data-skin="modern"] .ref-rank-swim{border-color:#b484ffb8;
   box-shadow:inset 0 1px #d4e2ff30,inset 0 0 22px #9749d327,0 0 13px #8538d04a,0 9px 24px #0008}
 body[data-skin="modern"] .rank-col::before{content:"会籍部业绩排行榜";height:25px;flex:none;
   display:block;font-size:20px;font-weight:850;color:#eef8ff;text-shadow:0 0 9px #44b7ff;
   border-bottom:1px solid #83bdff5e;padding-bottom:2px}
-body[data-skin="modern"] .rank-col:last-child::before{content:"泳训部业绩排行榜";text-shadow:0 0 9px #ae76ff;
+body[data-skin="modern"] .ref-rank-swim::before{content:"泳训部业绩排行榜";text-shadow:0 0 9px #ae76ff;
   border-color:#b692fa6c}
 body[data-skin="modern"] .rank-col .rc-hd{height:25px;min-height:25px;margin:3px 0 4px;
   font-size:12px;color:#bdd8f4;border:0;padding:0}
@@ -153,7 +153,7 @@ body[data-skin="modern"] .rank-col .scrollbox{flex:1;min-height:0;height:auto;ma
 body[data-skin="modern"] .rank-col .rk{grid-template-columns:27px minmax(0,1fr) 137px;
   min-height:31px;height:31px;margin-bottom:2px;padding:2px 6px;gap:7px;
   background:linear-gradient(90deg,#5da4e623,#3d46891a);border-bottom:1px solid #90b5ff15}
-body[data-skin="modern"] .rank-col:last-child .rk{background:linear-gradient(90deg,#a277e621,#4d2e891a)}
+body[data-skin="modern"] .ref-rank-swim .rk{background:linear-gradient(90deg,#a277e621,#4d2e891a)}
 body[data-skin="modern"] .rank-col .rk .no{width:23px;height:23px;font-size:13px}
 body[data-skin="modern"] .rank-col .rk .nm{font-size:15px;line-height:17px}
 body[data-skin="modern"] .rank-col .rk .bar{height:4px;margin-top:1px}
@@ -233,9 +233,11 @@ body[data-skin="modern"] .countdown .cd-boxes{animation:none}
 body[data-skin="modern"] header{height:90px;flex:none;display:grid;
   grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.65fr);gap:24px}
 body[data-skin="modern"] header .brand{position:static;transform:none;justify-self:start}
-body[data-skin="modern"] header .clock{position:static;justify-self:end}
+body[data-skin="modern"] header .brand{grid-column:1}
+body[data-skin="modern"] header .clock{position:static;grid-column:3;justify-self:end}
 body[data-skin="modern"] .ref-slogan{display:none}
-body[data-skin="modern"] header .countdown{flex-direction:row;justify-self:center;width:100%;height:78px;gap:15px;padding:9px 14px}
+body[data-skin="modern"] header .countdown{position:absolute;left:50%;top:6px;transform:translateX(-50%);
+  flex-direction:row;width:640px;height:78px;gap:15px;padding:9px 14px}
 body[data-skin="modern"] header .countdown .cd-label{font-size:17px;letter-spacing:1px}
 body[data-skin="modern"] header .countdown .cd-boxes{gap:6px}
 body[data-skin="modern"] header .countdown .cd-box{min-width:62px;padding:5px}
@@ -284,23 +286,25 @@ body[data-skin="modern"] .wl-modern-head>span:not(:first-child){text-align:right
 /* 原竖向三列框架：左榜与成交，中间总业绩/部门/占比，右榜与工作量。 */
 .skin-switch,#wlFilter{display:none!important}
 body[data-skin="modern"] .layout{
-  grid-template-rows:120px 195fr 230fr 395fr;
-  grid-template-areas:"top top top" "left hero rankS" "left dept rankS" "left mix work";
+  grid-template-rows:120px 195fr 312.5fr 312.5fr;
+  grid-template-areas:"top top top" "left hero right" "left dept right" "left mix right";
 }
-body[data-skin="modern"] .ref-top{grid-template-columns:repeat(4,minmax(0,1fr))}
+body[data-skin="modern"] .ref-top{grid-template-columns:repeat(2,minmax(0,2fr)) repeat(2,minmax(0,1fr))}
 body[data-skin="modern"] .ref-top .kpi{padding:10px 16px!important;align-items:center;text-align:center;justify-content:center}
 body[data-skin="modern"] .ref-top .kpi::before{display:none}
 body[data-skin="modern"] .ref-top .kpi .label{width:100%;text-align:center;justify-content:center;font-size:14px}
 body[data-skin="modern"] .ref-top .kpi .value{font-size:40px;line-height:45px;margin:3px 0}
 body[data-skin="modern"] .ref-top .kpi .foot{font-size:13px;text-align:center}
 body[data-skin="modern"] .ref-top .kpi .prog-body{max-width:400px;justify-content:center;gap:12px;margin-top:4px}
+body[data-skin="modern"] .ref-top .kpi:first-child .prog-body{max-width:660px}
 body[data-skin="modern"] .ref-top .kpi .gap-line{justify-content:center;gap:5px;font-size:11px}
 body[data-skin="modern"] .ref-top .kpi .gap-line b{font-size:16px}
 body[data-skin="modern"] .ref-top .kpi .prog-side{gap:4px}
 body[data-skin="modern"] .ref-top .kpi .dp-row{grid-template-columns:45px minmax(0,1fr) 79px;gap:6px}
 body[data-skin="modern"] .ref-top .kpi .ringwrap.lg{width:58px;height:58px}
-body[data-skin="modern"] .rank-col:first-child{grid-area:left;align-self:start;height:var(--sales-rank-height,313px)!important}
-body[data-skin="modern"] .rank-col:last-child{grid-area:rankS}
+body[data-skin="modern"] .ref-rank-membership{grid-area:left;align-self:start;height:var(--sales-rank-height,313px)!important}
+body[data-skin="modern"] .ref-right-column{grid-area:right;display:grid;grid-template-rows:minmax(0,.9fr) minmax(0,1.1fr);gap:10px;min-width:0;min-height:0}
+body[data-skin="modern"] .ref-right-column>.ref-rank-swim{grid-area:auto;height:100%!important;min-height:0}
 body[data-skin="modern"] .rank-col::before{text-align:center}
 body[data-skin="modern"] .ref-ticker{grid-area:left;align-self:end;height:calc(100% - var(--sales-rank-height,313px) - 10px);margin:0}
 body[data-skin="modern"] .ref-dept h3,
@@ -314,9 +318,9 @@ body[data-skin="modern"] .ref-dept .dcard{padding:12px 9px;display:flex;flex-dir
 body[data-skin="modern"] .ref-dept .dc-amt .n{font-size:30px}
 body[data-skin="modern"] .ref-dept .dc-stats b{font-size:13px}
 body[data-skin="modern"] .ref-dept .dc-stats span{font-size:10px}
-body[data-skin="modern"] .ref-mix .mix-body>div[id^="donut"]{height:130px;width:130px;max-width:130px}
+body[data-skin="modern"] .ref-mix .mix-body>div[id^="donut"]{height:112px;width:112px;max-width:112px}
 body[data-skin="modern"] .ref-mix .mix-list{flex:1}
-body[data-skin="modern"] .ref-work-hub{grid-area:work;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.65fr) minmax(0,1fr);gap:12px;padding:10px 12px}
+body[data-skin="modern"] .ref-work-hub{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.1fr) minmax(0,1fr);gap:12px;padding:10px 12px}
 body[data-skin="modern"] .ref-work-hub>.panel{grid-area:auto;padding:0;border:0;box-shadow:none;background:none;height:100%}
 body[data-skin="modern"] .ref-work-hub>.panel::before,
 body[data-skin="modern"] .ref-work-hub>.panel::after{display:none}
