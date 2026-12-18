@@ -1,8 +1,8 @@
 // 共享云服务初始化（CDN 形式）。endpoint / publishableKey 来自激活时返回的 publicConfig。
 // eslint-disable-next-line no-undef
 const supa = supabase.createClient(
-  'https://usmedbudspjieioerwis.supabase.co',
-  'sb_publishable_gTe-oogQm0QlySDJHeceqA_QAVnZnut'
+  'https://example.invalid',
+  'ARCHIVE_CONFIG_REQUIRED'
 );
 window.cloud = { database: supa };
 
@@ -30,14 +30,63 @@ window.isTestStaff = function (row) {
   return window.TEST_STAFF_NAMES.indexOf(row.name || row.staff_name) !== -1;
 };
 
-// 工作量指标定义（按角色）—— 上报页 / 大屏 / 后台 共用同一份口径
+// 工作量指标定义（按角色）—— 上报页 / 大屏 / 后台 共用同一份口径（已剔除废弃的「场地服务」）
 const WORKLOAD_METRICS = {
-  coach: ['私教课', '培训班出勤', '资源', '电话', '体验课', '场地服务', '场地开发', '明日预约'],
-  sales: ['资源', '电话', '体验课', '明日预约'],
+  coach: ['资源', '体验课', '培训班出勤', '私教课', '电话', '场地开发', '明日预约'],
+  sales: ['资源', '电话', '到访'],
 };
 const ALL_WORKLOAD_METRICS = [...new Set([...WORKLOAD_METRICS.coach, ...WORKLOAD_METRICS.sales])];
 window.WORKLOAD_METRICS = WORKLOAD_METRICS;
 window.ALL_WORKLOAD_METRICS = ALL_WORKLOAD_METRICS;
+
+// 旧版同步曾把会籍「今日到访」存为「体验课」。有新字段时优先使用，包括零值。
+window.normalizeWorkloadMetrics = function (role, metrics) {
+  const values = metrics || {};
+  if (role !== 'sales' || !Object.hasOwn(values, '体验课')) return values;
+  const { 体验课: legacyVisits, ...current } = values;
+  if (!Object.hasOwn(current, '到访')) current['到访'] = legacyVisits;
+  return current;
+};
+
+// 统一按 Asia/Shanghai 时区获取当前自然月范围，避免客户端时区或跨日偏差
+window.getShanghaiDateKey = function (input) {
+  const dt = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(dt.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(dt);
+  const map = {};
+  parts.forEach(p => { map[p.type] = p.value; });
+  return `${map.year}-${map.month}-${map.day}`;
+};
+
+window.getShanghaiMonthContext = function (nowInput) {
+  const today = window.getShanghaiDateKey(nowInput || new Date());
+  const [yStr, mStr] = today.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const pad2 = n => String(n).padStart(2, '0');
+  const period = `${year}-${pad2(month)}`;
+  const monthStart = `${period}-01`;
+  const nextMonthStart = `${nextYear}-${pad2(nextMonth)}-01`;
+  return {
+    year,
+    month,
+    today,
+    period,
+    monthStart,
+    nextMonthStart,
+    monthStartIso: `${monthStart}T00:00:00+08:00`,
+    nextMonthStartIso: `${nextMonthStart}T00:00:00+08:00`,
+    monthEndDate: new Date(`${nextMonthStart}T00:00:00+08:00`),
+    monthLabel: `${year}年${month}月`,
+  };
+};
 
 // 指标是否金额类（决定后台展示是否带 ¥）
 window.isMoneyMetric = function (m) { return m === '业绩'; };

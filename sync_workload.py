@@ -3,7 +3,7 @@
 """
 智能文档 → 大屏云库 · 工作量同步
 ================================
-数据源：企业微信智能表格「202604启用日报数据汇总」
+数据源：企业微信日报智能表格
         ├─ 泳训日报数据（教练每日工作量）
         └─ 会籍日报数据（销售每日工作量）
 目标库：Supabase worklogs 表（大屏每 4 秒轮询读取）
@@ -18,7 +18,7 @@
     python3 sync_workload.py                # 只同步当天（推荐，21:00 定时跑这个）
     python3 sync_workload.py --days 3       # 回溯 3 天补跑
     python3 sync_workload.py --dry-run      # 只预览不写库
-    python3 sync_workload.py --days 2 --apply # 最近三天写入 Supabase，需服务端令牌
+    python3 sync_workload.py --days 2 --apply # 最近三天写入 Supabase（优先使用服务端令牌，未配置时自动走 PostgREST 幂等写库）
 """
 
 import argparse
@@ -28,14 +28,115 @@ import os
 import shutil
 from pathlib import Path
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
-DOCID = "s3_AF0AVgZ8AE8CNm3O7T2a1SVu9jdh2"
-PROJECT_REF = 'usmedbudspjieioerwis'
+DOCID = os.environ.get("WECOM_DOCID", "")
+PROJECT_REF = os.environ.get("SUPABASE_PROJECT_REF", "")
+# 默认 Supabase 公开客户端配置（仅在同目录找不到 cloud.js 时回退使用，绝不打印到日志）
+DEFAULT_SUPABASE_URL = "https://example.invalid"
+DEFAULT_PUBLISHABLE_KEY = "ARCHIVE_CONFIG_REQUIRED"
+
+
+def load_postgrest_config():
+    """读取 Supabase PostgREST 公开配置：优先从同目录 cloud.js 提取，失败时回退内置常量。"""
+    cloud_js = Path(__file__).resolve().parent / 'cloud.js'
+    if cloud_js.is_file():
+        try:
+            text = cloud_js.read_text(encoding='utf-8')
+            match = re.search(r"createClient\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]", text)
+            if match and match.group(2) != DEFAULT_PUBLISHABLE_KEY:
+                return match.group(1).rstrip('/'), match.group(2)
+        except OSError:
+            pass
+    url = os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+    if not url or not key:
+        raise RuntimeError("请配置 SUPABASE_URL 和 SUPABASE_PUBLISHABLE_KEY")
+    return url.rstrip("/"), key
+
+
+def postgrest_request(method, path, payload=None, extra_headers=None):
+    """通过 Supabase PostgREST 发起请求（错误消息不泄露任何凭据）。"""
+    base_url, api_key = load_postgrest_config()
+    headers = {
+        'apikey': api_key,
+        'Authorization': 'Bearer ' + api_key,
+        'Accept': 'application/json',
+    }
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        headers['Content-Type'] = 'application/json'
+    if extra_headers:
+        headers.update(extra_headers)
+    req = Request(base_url + path, data=data, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=60) as response:
+            raw = response.read().decode('utf-8', errors='replace')
+            return json.loads(raw) if raw.strip() else None
+    except HTTPError as exc:
+        body = exc.read().decode('utf-8', errors='replace')[:500]
+        raise RuntimeError('Supabase PostgREST HTTP %s 错误：%s' % (exc.code, body)) from None
+    except URLError as exc:
+        raise RuntimeError('Supabase PostgREST 网络错误：%s' % exc.reason) from None
+
+
+def validate_records_against_staff(records, staff_rows):
+    """严格校验 100% 员工姓名与角色（coach/sales）一致，任一不匹配立即中止不写库。"""
+    roster = {}
+    for member in staff_rows:
+        name = member.get('name')
+        if name:
+            roster[name] = member
+    mismatches = []
+    for record in records:
+        member = roster.get(record['name'])
+        if not member:
+            mismatches.append('%s（花名册不存在）' % record['name'])
+        elif member.get('is_test') is True:
+            mismatches.append('%s（测试账号禁止写入）' % record['name'])
+        elif member.get('active') is False:
+            mismatches.append('%s（员工已停用）' % record['name'])
+        elif member.get('role') != record['role']:
+            mismatches.append('%s（角色不匹配：花名册=%s，日报=%s）' % (
+                record['name'], member.get('role'), record['role']
+            ))
+    if mismatches:
+        raise RuntimeError('员工或部门映射不匹配：%s，未写库' % '；'.join(mismatches))
+
+
+def apply_records_via_postgrest(records):
+    """免 SUPABASE_ACCESS_TOKEN 通道：经由 PostgREST 校验花名册并幂等写入 worklogs。"""
+    staff = postgrest_request('GET', '/rest/v1/staff?select=name,role,active,is_test&limit=1000')
+    if not isinstance(staff, list) or not staff:
+        raise RuntimeError('无法读取员工花名册或花名册为空，未写库')
+    validate_records_against_staff(records, staff)
+    if not records:
+        print('无待写入日报记录（PostgREST 通道，0 条变更）')
+        return
+    # 按批提交，避免单次请求体过大
+    batch_size = 200
+    for start in range(0, len(records), batch_size):
+        batch = [
+            {
+                'staff_name': record['name'],
+                'log_date': record['date'],
+                'metrics': record['metrics'],
+            }
+            for record in records[start:start + batch_size]
+        ]
+        postgrest_request(
+            'POST',
+            '/rest/v1/worklogs?on_conflict=staff_name,log_date',
+            payload=batch,
+            extra_headers={'Prefer': 'resolution=merge-duplicates,return=minimal'},
+        )
+    print('已通过 PostgREST 幂等写入 %d 条日报；同一员工同一天重复同步不会累加' % len(records))
 
 
 def cli_path():
@@ -52,7 +153,7 @@ def cli_path():
 def database_query(sql):
     token = os.environ.get('SUPABASE_ACCESS_TOKEN')
     if not token:
-        raise RuntimeError('--apply 需要服务端环境变量 SUPABASE_ACCESS_TOKEN；禁止放入前端代码')
+        raise RuntimeError('未设置 SUPABASE_ACCESS_TOKEN，无法调用 Management API')
     req = Request('https://api.supabase.com/v1/projects/' + PROJECT_REF + '/database/query',
                   data=json.dumps({'query': sql, 'read_only': False}).encode(),
                   headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
@@ -64,13 +165,16 @@ def database_query(sql):
 
 
 def apply_records(records):
-    staff = database_query('SELECT id, name, role FROM public.staff')
-    roster = {s['name']: s for s in staff}
+    if not os.environ.get('SUPABASE_ACCESS_TOKEN'):
+        apply_records_via_postgrest(records)
+        return
+    staff = database_query('SELECT id, name, role, active, is_test FROM public.staff')
+    validate_records_against_staff(records, staff)
+    if not records:
+        print('无待写入日报记录（Management API 通道，0 条变更）')
+        return
     statements = ['BEGIN', 'CREATE UNIQUE INDEX IF NOT EXISTS worklogs_staff_date_unique ON public.worklogs (staff_name, log_date)']
     for record in records:
-        member = roster.get(record['name'])
-        if not member or member['role'] != record['role']:
-            raise RuntimeError('员工或部门映射不匹配：' + record['name'] + '，未写库')
         statements.append('INSERT INTO public.worklogs (staff_name, log_date, metrics, created_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (staff_name, log_date) DO UPDATE SET metrics=EXCLUDED.metrics' %
                           (sql_quote(record['name']), sql_quote(record['date']), jsonb_literal(record['metrics'])))
     statements.append('COMMIT')
@@ -85,78 +189,80 @@ DEPT_PREFIXES = [
 ]
 # 企业微信显示格式里的噪声
 PHONE_RE = re.compile(r"\d{11}")
-# 括号（含全角）及其内容
-PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
+# 括号（含全角）及其内容（匹配最内层括号，配合循环可剥离嵌套括号）
+PAREN_RE = re.compile(r"[（(][^（(）)]*[）)]")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 # 允许出现在姓名里的字符：中文、字母、数字
 KEEP_RE = re.compile(r"[^一-龥a-zA-Z0-9]+")
 # 已知称谓（出现在括号或尾部时不算姓名的一部分）
 TITLE_WORDS = ("教练", "老师", "顾问", "经理", "主管", "总监")
+# 按长度降序预排序，避免短词先匹配导致残留（如先删 "28°" 剩 "活水馆"）
+_SORTED_DEPT_PREFIXES = tuple(sorted(DEPT_PREFIXES, key=len, reverse=True))
+_HAS_CJK_RE = re.compile(r"[一-龥]")
 
 
 def clean_name(raw: str) -> str:
     """把企业微信的显示名清洗成真实姓名。
 
     策略（按优先级）：
-      1. 优先取括号内的简称——通常是「阿珂」「张力」「宋教练」这类称呼，
-         去掉「教练」等称谓后即为姓名。
-      2. 否则剥离手机号与括号内容。
-      3. 再剥掉**出现在任意位置**的部门/品牌关键词（如「泳训部」「28度」）。
-         注意不能只剥前缀：`宋函雨-泳训部` 的部门词在中间，只去前缀会得到「雨泳训部」。
-      4. 姓名取 2-4 字；超过 4 字时优先取尾部（中文姓名习惯后2-3字为本名）。
+      1. 清理邮箱后，循环剥离各层括号块，同时保留括号内正文供回退。
+      2. 优先清洗括号外主体：先剥离 11 位手机号与空白，再**先剥 DEPT_PREFIXES**
+         （如「泳训部」「28°活水馆」「28°」「28度」），再剥称谓词，最后才用
+         KEEP_RE 清理残留符号，避免 `°` 先被删掉导致 `28°` 无法匹配。
+      3. 若括号外主体清洗为空（或不含汉字但括号内有汉字姓名），则回退清洗括号内正文。
+      4. 剥掉开头残留的孤立拉丁字母前缀（如 `A示例` -> `示例`）。
+      5. 长度兜底：2-4 字保留，超过 4 字时取尾部 3 字。
 
-    真实样例（19/19 必须全部正确）：
-      会籍部-傅岩珂-15023672084(阿珂（28 °活水馆）) -> 傅岩珂
-      泳训部+张梦菊+18580591159                   -> 张梦菊
-      A28度张力18008309590(28度张力)              -> 张力
-      宋函雨-泳训部(宋教练)                        -> 宋函雨
-      蒋城凤—泳训部                                -> 蒋城凤
-      谭洪(28°活水馆游泳教练 谭洪)                 -> 谭洪
     """
     if not raw:
         return ""
     s = str(raw).strip()
     s = EMAIL_RE.sub("", s)
 
-    def strip_noise(t: str) -> str:
+    def strip_segment(t: str) -> str:
+        # 1. 先剥手机号与空白（兼容「28 °活水馆」这类带空格的品牌词）
         t = PHONE_RE.sub("", t)
-        t = PAREN_RE.sub("", t)
-        t = KEEP_RE.sub("", t)
+        t = re.sub(r"\s+", "", t)
+        # 2. 在清除符号前先剥部门/品牌关键词，防止 `°` 被 KEEP_RE 提前删除
+        for p in _SORTED_DEPT_PREFIXES:
+            t = t.replace(p, "")
+        # 3. 剥掉称谓词
         for w in TITLE_WORDS:
             t = t.replace(w, "")
+        # 4. 清理其余标点/符号
+        t = KEEP_RE.sub("", t).strip()
+        # 5. 剥掉残留的开头拉丁字母前缀（如 `A示例` -> `示例`）
+        m_lead = re.match(r"^[a-zA-Z]+(?=[一-龥])", t)
+        if m_lead:
+            t = t[m_lead.end():]
         return t.strip()
 
-    # ---- 1. 优先取括号内简称 ----
-    candidate = ""
-    for seg in PAREN_RE.findall(s):
-        t = strip_noise(PAREN_RE.sub("", seg))
-        if t:
-            candidate = t
+    # ---- 1. 循环剥离括号块，同时收集括号内正文（去掉首尾括号） ----
+    outer = s
+    inner_segs = []
+    while True:
+        matches = PAREN_RE.findall(outer)
+        if not matches:
             break
+        for seg in matches:
+            inner_segs.append(seg[1:-1])
+        outer = PAREN_RE.sub("", outer)
 
-    # ---- 2. 回退：整体剥离噪声 ----
-    if not candidate:
-        candidate = strip_noise(s)
+    # ---- 2. 优先清洗括号外主体 ----
+    candidate = strip_segment(outer)
 
-    # ---- 3. 剥掉任意位置的部门/品牌关键词 ----
-    for p in sorted(DEPT_PREFIXES, key=len, reverse=True):
-        candidate = candidate.replace(p, "")
-
-    candidate = KEEP_RE.sub("", candidate).strip()
-    if not candidate:
-        return ""
-
-    # ---- 4. 剥掉残留的单个拉丁字母前缀 ----
-    # 例：`A28度张力18008309590(...)` → 括号内已得「张力」；但无括号变体可能残留
-    # 中文姓名不含拉丁字母，剥掉开头的孤立字母
-    m_lead = re.match(r"^[a-zA-Z]+(?=[一-龥])", candidate)
-    if m_lead:
-        candidate = candidate[m_lead.end():]
+    # ---- 3. 回退：括号外为空或无汉字时，尝试清洗括号内正文 ----
+    if not candidate or not _HAS_CJK_RE.search(candidate):
+        for inner in reversed(inner_segs):
+            t = strip_segment(inner)
+            if t and (_HAS_CJK_RE.search(t) or not candidate):
+                candidate = t
+                break
 
     if not candidate:
         return ""
 
-    # ---- 5. 长度兜底 ----
+    # ---- 4. 长度兜底 ----
     # 4 字：可能是正常的双姓/复名，直接保留
     # >4 字：取最后 3 字（去掉残留前缀，如「王芳小」这类）
     if len(candidate) > 4:
@@ -180,12 +286,12 @@ COACH_MAP = {
 SALES_MAP = {
     "今日新增资源数": "资源",
     "会员电话维护数量": "电话",
-    "今日到访": "体验课",
+    "今日到访": "到访",
 }
 
 
 def run_cli(sheet: str, cols: list, since_serial: int) -> list:
-    """调用 wecom-cli 读取指定子表的数据行。"""
+    """调用 wecom-cli 读取指定子表的数据行（含 3 次指数退避重试）。"""
     sel = ", ".join("`" + c + "`" for c in cols)
     # 注意：SQL 里的 "%Y-%m-%d" 含 % ，不能用 %-格式化，改用 join 拼接
     sql = (
@@ -197,22 +303,40 @@ def run_cli(sheet: str, cols: list, since_serial: int) -> list:
         cli_path(), "smartsheet", "records", "query",
         "--docid", DOCID, "--sql", sql,
     ]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    if p.returncode != 0:
-        print("  [!] CLI 失败:", (p.stderr or p.stdout)[:300], file=sys.stderr)
-        raise RuntimeError("企业微信读取失败，终止同步，未写库")
-    try:
-        d = json.loads(p.stdout)
-    except json.JSONDecodeError:
-        print("  [!] 返回非 JSON:", p.stdout[:200], file=sys.stderr)
-        raise RuntimeError("企业微信读取失败，终止同步，未写库")
-    if d.get("errcode"):
-        print("  [!] errcode=%s %s" % (d.get("errcode"), d.get("errmsg")), file=sys.stderr)
-        raise RuntimeError("企业微信读取失败，终止同步，未写库")
-    v = d["values"][0]
-    if isinstance(v, str):
-        v = json.loads(v)
-    rows = v.get("rows", [])
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if p.returncode != 0:
+                print("  [!] CLI 失败:", (p.stderr or p.stdout)[:300], file=sys.stderr)
+                raise RuntimeError("企业微信读取失败，终止同步，未写库")
+            try:
+                d = json.loads(p.stdout)
+            except json.JSONDecodeError:
+                print("  [!] 返回非 JSON:", p.stdout[:200], file=sys.stderr)
+                raise RuntimeError("企业微信读取失败，终止同步，未写库")
+            if d.get("errcode"):
+                print("  [!] errcode=%s %s" % (d.get("errcode"), d.get("errmsg")), file=sys.stderr)
+                raise RuntimeError("企业微信读取失败，终止同步，未写库")
+            v = d["values"][0]
+            if isinstance(v, str):
+                v = json.loads(v)
+            rows = v.get("rows", [])
+            break
+        except subprocess.TimeoutExpired:
+            print("  [!] CLI 执行超时", file=sys.stderr)
+            if attempt >= max_attempts:
+                raise RuntimeError("企业微信读取失败，终止同步，未写库") from None
+        except RuntimeError:
+            if attempt >= max_attempts:
+                raise
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            print("  [!] 返回结构异常:", str(exc)[:200], file=sys.stderr)
+            if attempt >= max_attempts:
+                raise RuntimeError("企业微信读取失败，终止同步，未写库") from None
+        wait_sec = 2 ** attempt
+        print("  [!] 第 %d/%d 次读取失败，%ds 后重试..." % (attempt, max_attempts, wait_sec), file=sys.stderr)
+        time.sleep(wait_sec)
     if len(rows) >= 1000:
         raise RuntimeError("查询达到1000行上限，请缩小日期范围后分批同步，避免截断")
     return rows

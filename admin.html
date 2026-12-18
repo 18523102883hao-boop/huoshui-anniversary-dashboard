@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>管理后台 · 周年庆大屏</title>
+<title>管理后台 · 28度活水馆实时业绩大屏</title>
 <script src="assets/vendor/supabase.min.js"></script>
 <style>
   :root{--bg:#0b1220;--card:#151d31;--line:#26314e;--cyan:#22d3ee;--gold:#fbbf24;--green:#34d399;--red:#f87171;--txt:#eef3ff;--dim:#9aa8c7}
@@ -58,12 +58,12 @@
   <div class="sub">请输入管理密码</div>
   <input id="pass" type="password" placeholder="管理密码" inputmode="numeric">
   <button class="btn" id="enter" style="width:100%">进入</button>
-  <div class="sub" style="margin-top:12px">默认密码 888888（可在 admin.html 中修改）</div>
+  <div class="sub" style="margin-top:12px">归档版需配置管理密码</div>
 </div>
 
 <div class="wrap hidden" id="app">
-  <h1 id="actName">周年庆大屏 · 管理后台</h1>
-  <div class="sub">员工 / 产品 / 目标 / 成交管理</div>
+  <h1 id="actName">28度活水馆 · 月度业绩大屏管理后台</h1>
+  <div class="sub">员工 / 产品 / 月度目标 / 成交管理</div>
 
   <div class="tabs">
     <button data-t="staff" class="on">👥 员工</button>
@@ -97,13 +97,22 @@
 
   <!-- 目标 -->
   <div class="card hidden" id="pane-target">
-    <label>部门业绩目标（会籍部 / 泳训部）</label>
-    <table><thead><tr><th>部门</th><th>目标（元）</th><th>操作</th></tr></thead><tbody id="deptTargetBody"></tbody></table>
+    <div class="row" style="margin-bottom:14px">
+      <div>
+        <label>当前编辑月份（YYYY-MM，仅影响所选月份，不改动历史月份数据）</label>
+        <input id="targetPeriod" type="month">
+      </div>
+      <div style="align-self:end">
+        <div class="sub" id="periodHint" style="padding:10px 0">正在读取当前月度目标…</div>
+      </div>
+    </div>
+    <label>部门业绩目标（会籍部 / 泳训部 · 按月独立维护）</label>
+    <table><thead><tr><th>部门</th><th>月份</th><th>目标（元）</th><th>操作</th></tr></thead><tbody id="deptTargetBody"></tbody></table>
     <div style="height:16px"></div>
-    <label>总目标 & 活动截止</label>
+    <label>总目标 & 本月收官截止</label>
     <div class="row">
       <div><label>总目标（元）</label><input id="totalTarget" type="number"></div>
-      <div><label>活动截止</label><input id="actEnd" type="date"></div>
+      <div><label>收官截止日期（如次月 1 日）</label><input id="actEnd" type="date"></div>
       <div><button class="btn" id="saveSettings">保存</button></div>
     </div>
     <div class="row" style="margin-top:10px">
@@ -115,22 +124,22 @@
       </div>
     </div>
     <div style="height:16px"></div>
-    <label>个人业绩目标（按员工，可选）</label>
+    <label>个人业绩目标（按员工 & 当前月份，可选）</label>
     <div class="row">
       <div><label>员工</label><select id="ptStaff"></select></div>
       <div><label>目标（元）</label><input id="ptValue" type="number" placeholder="0"></div>
       <div><button class="btn" id="ptAdd">保存个人目标</button></div>
     </div>
-    <table><thead><tr><th>员工</th><th>指标</th><th>目标</th><th>操作</th></tr></thead><tbody id="personTargetBody"></tbody></table>
+    <table><thead><tr><th>员工</th><th>月份</th><th>指标</th><th>目标</th><th>操作</th></tr></thead><tbody id="personTargetBody"></tbody></table>
     <div style="height:16px"></div>
-    <label>个人工作量目标（用于大屏工作量达标率，不填则不计算达标率）</label>
+    <label>个人工作量目标（按当前月份，用于大屏工作量达标率）</label>
     <div class="row">
       <div><label>员工</label><select id="wtStaff"></select></div>
       <div><label>工作量指标</label><select id="wtMetric"></select></div>
       <div><label>目标（次/人/通）</label><input id="wtValue" type="number" placeholder="0" step="1"></div>
       <div><button class="btn" id="wtAdd">保存工作量目标</button></div>
     </div>
-    <table><thead><tr><th>员工</th><th>工作量指标</th><th>月目标</th><th>操作</th></tr></thead><tbody id="wlTargetBody"></tbody></table>
+    <table><thead><tr><th>员工</th><th>月份</th><th>工作量指标</th><th>月目标</th><th>操作</th></tr></thead><tbody id="wlTargetBody"></tbody></table>
   </div>
 
   <!-- 工作量日报改错 -->
@@ -148,14 +157,19 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="cloud.js"></script>
+<script src="cloud.js?v=20261217a"></script>
 <script>
 const $=id=>document.getElementById(id);
-const ADMIN_PASS='888888'; // 可修改管理密码
-let staff=[],products=[];
+const ADMIN_PASS=window.DASHBOARD_ADMIN_PASS;
+const DEPT_NAMES=['会籍部','泳训部'];
+let staff=[],products=[],deptTargetMap={};
+
+function currentPeriod(){
+  return ($('targetPeriod')&&$('targetPeriod').value)||getShanghaiMonthContext().period;
+}
 
 function toast(m,e){const t=$('toast');t.textContent=m;t.className='toast show'+(e?' err':'');setTimeout(()=>t.className='toast',2000)}
-$('enter').onclick=()=>{if($('pass').value===ADMIN_PASS){$('gate').classList.add('hidden');$('app').classList.remove('hidden');init()}else toast('密码错误',1)};
+$('enter').onclick=()=>{if(ADMIN_PASS&&$('pass').value===ADMIN_PASS){$('gate').classList.add('hidden');$('app').classList.remove('hidden');init()}else toast('密码错误',1)};
 $('pass').addEventListener('keydown',e=>{if(e.key==='Enter')$('enter').click()});
 
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
@@ -164,8 +178,16 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
 });
 
 async function init(){
+  const ctx=getShanghaiMonthContext();
   const {data:sn}=await cloud.database.from('settings').select('key,value').eq('key','activity_name');
-  if(sn&&sn[0])$('actName').textContent=sn[0].value+' · 管理后台';
+  const customAct=(sn&&sn[0]&&sn[0].value||'').trim();
+  const title=(customAct && !customAct.includes('六周年'))
+    ? customAct+' · 管理后台'
+    : `28度活水馆 · ${ctx.monthLabel}实时业绩大屏管理后台`;
+  $('actName').textContent=title;
+  document.title=title;
+  $('targetPeriod').value=ctx.period;
+  $('targetPeriod').onchange=()=>loadTargets();
   $('wtMetric').innerHTML=ALL_WORKLOAD_METRICS.map(m=>`<option value="${m}">${m}</option>`).join('');
   // 成交改错页的员工下拉依赖员工名单，需先加载 staff
   await loadStaff();
@@ -198,22 +220,32 @@ async function loadProducts(){
     <button class="btn danger sm" onclick="delProd(${p.id})">删除</button></td></tr>`).join('')||'<tr><td colspan="5" class="muted">暂无产品</td></tr>';
 }
 async function loadTargets(){
-  const {data}=await cloud.database.from('targets').select('*');
+  const period=currentPeriod();
+  const {data,error}=await cloud.database.from('targets').select('*').eq('period',period).order('id',{ascending:true});
+  if(error)return toast('读取目标失败：'+error.message,1);
   const rows=data||[];
-  const dept=rows.filter(r=>r.scope==='dept');
-  $('deptTargetBody').innerHTML=dept.map(t=>`<tr><td>${t.dept}</td>
-    <td><input type="number" value="${t.target_value}" id="dt-${t.id}" style="width:140px"></td>
-    <td><button class="btn sm" onclick="saveDeptTarget(${t.id})">保存</button></td></tr>`).join('')||'<tr><td colspan="3" class="muted">暂无</td></tr>';
-  const person=rows.filter(r=>r.scope==='person');
-  $('personTargetBody').innerHTML=person.map(t=>{
+  const deptRows=rows.filter(r=>r.scope==='dept'&&r.metric==='业绩');
+  deptTargetMap={};
+  deptRows.forEach(r=>{deptTargetMap[r.dept]=r;});
+  const deptSum=DEPT_NAMES.reduce((s,d)=>s+Number((deptTargetMap[d]&&deptTargetMap[d].target_value)||0),0);
+  $('periodHint').textContent=`当前月份：${period}（已配置 ${rows.length} 条，部门目标合计 ¥${fmtExact(deptSum)}；历史月份记录已安全隔离）`;
+  $('deptTargetBody').innerHTML=DEPT_NAMES.map((deptName,idx)=>{
+    const t=deptTargetMap[deptName];
+    const val=t?t.target_value:'';
+    return `<tr><td>${deptName}</td><td>${period}</td>
+      <td><input type="number" value="${val}" id="dt-${idx}" placeholder="输入目标" style="width:140px"></td>
+      <td><button class="btn sm" onclick="saveDeptTarget('${deptName}',${idx})">${t?'保存':'新建'}</button></td></tr>`;
+  }).join('');
+  const personSales=rows.filter(r=>r.scope==='person'&&isMoneyMetric(r.metric));
+  $('personTargetBody').innerHTML=personSales.map(t=>{
     const s=staff.find(x=>x.id==t.staff_id);
-    return `<tr><td>${s?s.name:('ID '+t.staff_id)}</td><td>${t.metric}</td><td>${isMoneyMetric(t.metric)?'¥':''}${fmtInt(t.target_value)}</td>
-    <td><button class="btn danger sm" onclick="delTarget(${t.id})">删除</button></td></tr>`}).join('')||'<tr><td colspan="4" class="muted">未设置个人目标</td></tr>';
-  const wl=person.filter(t=>!isMoneyMetric(t.metric));
+    return `<tr><td>${s?escHtml(s.name):('ID '+t.staff_id)}</td><td>${escHtml(t.period||period)}</td><td>${escHtml(t.metric)}</td><td>¥${fmtExact(t.target_value)}</td>
+    <td><button class="btn danger sm" onclick="delTarget(${t.id})">删除</button></td></tr>`}).join('')||'<tr><td colspan="5" class="muted">该月未设置个人业绩目标</td></tr>';
+  const wl=rows.filter(r=>r.scope==='person'&&!isMoneyMetric(r.metric));
   $('wlTargetBody').innerHTML=wl.map(t=>{
-    const s=staff.find(x=>x.id===t.staff_id);
-    return `<tr><td>${s?s.name:('ID '+t.staff_id)}</td><td>${t.metric}</td><td>${fmtInt(t.target_value)}</td>
-    <td><button class="btn danger sm" onclick="delTarget(${t.id})">删除</button></td></tr>`}).join('')||'<tr><td colspan="4" class="muted">未设置工作量目标（大屏不显示达标率）</td></tr>';
+    const s=staff.find(x=>x.id==t.staff_id);
+    return `<tr><td>${s?escHtml(s.name):('ID '+t.staff_id)}</td><td>${escHtml(t.period||period)}</td><td>${escHtml(t.metric)}</td><td>${fmtInt(t.target_value)}</td>
+    <td><button class="btn danger sm" onclick="delTarget(${t.id})">删除</button></td></tr>`}).join('')||'<tr><td colspan="5" class="muted">该月未设置工作量目标（大屏不显示达标率）</td></tr>';
 }
 async function loadWorklogs(){
   const {data}=await cloud.database.from('worklogs').select('*')
@@ -342,35 +374,55 @@ $('pdAdd').onclick=async()=>{
 };
 window.toggleProd=async(id,active)=>{await cloud.database.from('products').update({active}).eq('id',id);loadProducts()};
 window.delProd=async(id)=>{if(!confirm('确定删除该产品？'))return;await cloud.database.from('products').delete().eq('id',id);toast('已删除');loadProducts()};
-// 目标操作
-window.saveDeptTarget=async(id)=>{const v=Number($('dt-'+id).value||0);await cloud.database.from('targets').update({target_value:v}).eq('id',id);toast('已保存')};
+// 目标操作（严格按当前选中的 period 月份读写，绝不修改/删除历史月份）
+window.saveDeptTarget=async(deptName,idx)=>{
+  const period=currentPeriod();
+  const v=Number($('dt-'+idx).value||0);
+  if(!(v>0))return toast('请输入大于 0 的目标',1);
+  const existing=deptTargetMap[deptName];
+  let error;
+  if(existing&&existing.id){
+    ({error}=await cloud.database.from('targets').update({target_value:v}).eq('id',existing.id).eq('period',period));
+  }else{
+    ({error}=await cloud.database.from('targets').insert({scope:'dept',dept:deptName,metric:'业绩',period,target_value:v}));
+  }
+  if(error)return toast('保存失败：'+error.message,1);
+  toast(`已保存 ${period} ${deptName}目标`);
+  loadTargets();
+};
 $('saveSettings').onclick=async()=>{
   await cloud.database.from('settings').upsert({key:'total_target',value:$('totalTarget').value});
   await cloud.database.from('settings').upsert({key:'activity_end',value:$('actEnd').value});
   await cloud.database.from('settings').upsert({key:'show_deposit',value:$('showDeposit').checked?'1':'0'});
-  toast('已保存');
+  toast('已保存全局配置');
 };
 $('ptAdd').onclick=async()=>{
-  const sid=$('ptStaff').value;const v=Number($('ptValue').value||0);
+  const period=currentPeriod();
+  const sid=Number($('ptStaff').value);const v=Number($('ptValue').value||0);
   if(!sid)return toast('请选择员工',1);if(!(v>0))return toast('请输入目标',1);
-  // 先删旧的个人业绩目标
-  const {data:old}=await cloud.database.from('targets').select('id').eq('scope','person').eq('staff_id',sid).eq('metric','业绩');
-  if(old&&old.length)await cloud.database.from('targets').delete().in('id',old.map(o=>o.id));
-  const {error}=await cloud.database.from('targets').insert({scope:'person',staff_id:sid,metric:'业绩',period:'2026-10',target_value:v});
-  if(error)return toast('失败:'+error.message,1);toast('已保存');$('ptValue').value='';loadTargets();
+  // 仅更新当前选中月份的个人业绩目标，绝不触碰 2026-10 等历史月份
+  const {data:old}=await cloud.database.from('targets').select('id')
+    .eq('scope','person').eq('staff_id',sid).eq('metric','业绩').eq('period',period);
+  if(old&&old.length)await cloud.database.from('targets').delete().in('id',old.map(o=>o.id)).eq('period',period);
+  const {error}=await cloud.database.from('targets').insert({scope:'person',staff_id:sid,metric:'业绩',period,target_value:v});
+  if(error)return toast('失败:'+error.message,1);toast(`已保存 ${period} 个人业绩目标`);$('ptValue').value='';loadTargets();
 };
-window.delTarget=async(id)=>{await cloud.database.from('targets').delete().eq('id',id);loadTargets()};
-// 工作量目标
+window.delTarget=async(id)=>{
+  const period=currentPeriod();
+  if(!confirm(`确定删除 ${period} 的这条目标记录？`))return;
+  await cloud.database.from('targets').delete().eq('id',id).eq('period',period);
+  toast('已删除');loadTargets();
+};
+// 工作量目标（严格按当前选中月份读写）
 $('wtAdd').onclick=async()=>{
-  const sid=$('wtStaff').value;const metric=$('wtMetric').value;const v=Number($('wtValue').value||0);
+  const period=currentPeriod();
+  const sid=Number($('wtStaff').value);const metric=$('wtMetric').value;const v=Number($('wtValue').value||0);
   if(!sid)return toast('请选择员工',1);if(!(v>0))return toast('请输入目标',1);
   const {data:old}=await cloud.database.from('targets').select('id')
-    .eq('scope','person').eq('staff_id',sid).eq('metric',metric);
-  if(old&&old.length)await cloud.database.from('targets').delete().in('id',old.map(o=>o.id));
-  const pn=new Date(),pp=x=>String(x).padStart(2,'0');
-  const period=`${pn.getFullYear()}-${pp(pn.getMonth()+1)}`;
+    .eq('scope','person').eq('staff_id',sid).eq('metric',metric).eq('period',period);
+  if(old&&old.length)await cloud.database.from('targets').delete().in('id',old.map(o=>o.id)).eq('period',period);
   const {error}=await cloud.database.from('targets').insert({scope:'person',staff_id:sid,metric,period,target_value:v});
-  if(error)return toast('失败:'+error.message,1);toast('已保存');$('wtValue').value='';loadTargets();
+  if(error)return toast('失败:'+error.message,1);toast(`已保存 ${period} 工作量目标`);$('wtValue').value='';loadTargets();
 };
 // 工作量日报删除
 window.delWorklog=async(id)=>{

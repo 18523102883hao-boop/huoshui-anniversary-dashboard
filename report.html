@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-<title>业绩上报 · 28度活水馆六周年庆</title>
+<title>业绩上报 · 28度活水馆实时业绩大屏</title>
 <script src="assets/vendor/supabase.min.js"></script>
 <style>
   :root{--bg:#0b1220;--card:#151d31;--line:#26314e;--cyan:#22d3ee;--gold:#fbbf24;--green:#34d399;--txt:#eef3ff;--dim:#9aa8c7}
@@ -81,7 +81,7 @@
 <body>
 <div class="wrap">
   <div class="top">
-    <h1 id="actName">28度活水馆 · 六周年庆</h1>
+    <h1 id="actName">28度活水馆 · 月度业绩上报</h1>
     <p>成交上报</p>
   </div>
 
@@ -168,7 +168,7 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="cloud.js"></script>
+<script src="cloud.js?v=20261217a"></script>
 <script>
 const $=id=>document.getElementById(id);
 // 工作量已全面迁移到企业微信智能文档，本页只保留成交上报
@@ -205,9 +205,13 @@ $('dealType').querySelectorAll('button').forEach(b=>b.onclick=()=>{
 });
 
 async function init(){
-  // 活动名
+  // 动态按当前自然月显示标题
+  const ctx=getShanghaiMonthContext();
   const {data:st}=await cloud.database.from('settings').select('key,value').eq('key','activity_name');
-  if(st&&st[0])$('actName').textContent=st[0].value;
+  const customAct=(st&&st[0]&&st[0].value||'').trim();
+  const title=(customAct && !customAct.includes('六周年')) ? customAct : `28度活水馆 · ${ctx.monthLabel}业绩上报`;
+  $('actName').textContent=title;
+  document.title=title;
   // 员工 + 产品一次取回
   const [rs,rp]=await Promise.all([
     cloud.database.from('staff').select('*').eq('active',true).order('sort',{ascending:true}),
@@ -255,7 +259,7 @@ function renderProducts(){
     list.forEach(p=>{
       const g=p.name.includes('·')?p.name.split('·')[0]:null;
       if(g!==lastGroup){
-        if(g||c!=='定金')html+=`<div class="pg-sub">${g?g+'系列':'周年庆产品'}</div>`;
+        if(g||c!=='定金')html+=`<div class="pg-sub">${g?g+'系列':'常规产品'}</div>`;
         lastGroup=g;
       }
       html+=`<div class="prod" data-id="${p.id}"><span class="pn">${p.name}</span><span class="pp">¥${fmtInt(p.price)}</span></div>`;

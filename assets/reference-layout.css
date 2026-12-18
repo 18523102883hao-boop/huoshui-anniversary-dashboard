@@ -13,7 +13,7 @@ body[data-skin="modern"] header{height:76px;margin-bottom:8px}
 body[data-skin="modern"] header .clock{position:absolute;right:0;top:13px;text-align:right}
 body[data-skin="modern"] .ref-slogan{display:block;position:absolute;left:12px;top:24px;
   color:#a4badf;font-size:12px;letter-spacing:2px;text-shadow:0 0 14px #3982df5e}
-body[data-skin="modern"] .brand h1{font-size:32px;color:#f2f3ff;text-shadow:0 0 18px #618dfa92}
+body[data-skin="modern"] .brand h1{font-size:24px;color:#f2f3ff;text-shadow:0 0 18px #618dfa92;letter-spacing:.5px}
 body[data-skin="modern"] .brand h1::first-letter{color:#f5f5ff}
 body[data-skin="modern"] .clock .time{font-size:30px;color:#93d9ff;text-shadow:0 0 14px #23a9ff6b}
 body[data-skin="modern"] .layout{
@@ -333,10 +333,12 @@ body[data-skin="modern"] .ref-work-hub .wl-modern-rows{grid-auto-rows:minmax(17p
 body[data-skin="modern"] .ref-work-hub .wl-modern-row{font-size:12px;grid-template-columns:minmax(0,1fr) 60px 70px;gap:4px}
 body[data-skin="modern"] .ref-work-hub .wl-modern-row b{font-size:14px}
 body[data-skin="modern"] .ref-work-hub .wl-modern-head{font-size:12px}
-body[data-skin="modern"] .ref-work-hub .wl-row{grid-template-columns:24px 78px minmax(0,1fr) 46px 30px;gap:6px;min-height:43px;padding:4px 5px}
+body[data-skin="modern"] .ref-work-hub .wl-row{grid-template-columns:24px 86px minmax(0,1fr) 56px 32px;gap:6px;min-height:40px;padding:4px 5px}
 body[data-skin="modern"] .ref-work-hub .wl-row .det{font-size:11px;line-height:16px}
-body[data-skin="modern"] .ref-work-hub .wl-row .tot small{font-size:10px}
-body[data-skin="modern"] .ref-work-hub .wl-row .nm{font-size:15px}
+body[data-skin="modern"] .ref-work-hub .wl-row .tot{font-size:14px;line-height:1.15}
+body[data-skin="modern"] .ref-work-hub .wl-row .tot small{display:block;font-size:9.5px}
+body[data-skin="modern"] .ref-work-hub .wl-row .nm{font-size:14px}
 
 body[data-skin="modern"] .ref-work-hub .wl-modern-dept{padding:4px 7px}
-body[data-skin="modern"] .ref-work-hub .ref-work-rank .scrollbox{height:calc(100% - 26px)}
+body[data-skin="modern"] .ref-work-hub .ref-work-rank .scrollbox{height:calc(100% - 52px)}
+body[data-skin="modern"] .ref-work-hub .wl-pager{height:22px;margin-bottom:4px}

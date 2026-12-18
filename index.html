@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>28度活水馆 · 六周年庆实时业绩大屏</title>
+<title>28度活水馆 · 实时业绩大屏</title>
 <script src="assets/vendor/echarts.min.js"></script>
 <script src="assets/vendor/confetti.browser.min.js"></script>
 <script src="assets/vendor/supabase.min.js"></script>
@@ -357,9 +357,29 @@
   .wlb .v small{font-size:9px;color:var(--dim);font-weight:500;margin-left:1px}
   .wlb.zero .v{color:#64748b;text-shadow:none}
 
+  /* 工作量分组自动轮播：页眉条 + 指标胶囊 + 总览高亮 */
+  .wl-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;height:22px;margin-bottom:4px;
+    padding:0 6px;border-radius:6px;background:rgba(56,150,255,.10);border:1px solid rgba(56,150,255,.18);flex:none}
+  .wl-pager-title{font-size:11px;font-weight:700;color:#cfe6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wl-pager-title b{color:var(--cyan);margin-right:4px}
+  .wl-pager-title.coach b{color:var(--c-s)}
+  .wl-pager-dots{display:inline-flex;align-items:center;gap:5px;flex:none}
+  .wl-pager-dots button{width:7px;height:7px;padding:0;border:0;border-radius:50%;cursor:pointer;
+    background:rgba(126,156,201,.38);transition:transform .2s,background .2s}
+  .wl-pager-dots button.on{background:var(--cyan);box-shadow:0 0 8px var(--cyan);transform:scale(1.25)}
+  .wl-pager-dots span{font-size:10px;color:var(--dim);font-variant-numeric:tabular-nums;margin-left:2px}
+  .wl-chips{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+  .wl-chip{display:inline-flex;align-items:baseline;gap:3px;padding:1px 6px;border-radius:5px;
+    background:rgba(56,150,255,.10);border:1px solid rgba(56,150,255,.18);font-size:10.5px;color:#b8d4f4;white-space:nowrap}
+  .wl-chip b{color:#e6f5ff;font-weight:900;font-size:12px;font-variant-numeric:tabular-nums}
+  .wl-chip small{color:var(--dim);font-size:9.5px;font-variant-numeric:tabular-nums}
+  .wl-chip.zero{opacity:.55}
+  .wl-modern-row.wl-active-metric,.wlb.wl-active-metric{background:rgba(34,211,238,.14);border-radius:5px;
+    box-shadow:inset 2px 0 0 var(--cyan)}
   /* 工作量排行：每人一行、紧凑排版，一屏可读约 10-12 人，超出自动轮播 */
+  #wlScroll{height:calc(100% - 54px)}
   #wlTable{height:100%;display:flex;flex-direction:column;justify-content:flex-start}
-  .wl-row{display:grid;grid-template-columns:20px minmax(0,1.55fr) minmax(0,1fr) 50px 46px;align-items:center;gap:6px;
+  .wl-row{display:grid;grid-template-columns:20px minmax(0,1.25fr) minmax(0,2fr) 68px 46px;align-items:center;gap:6px;
     padding:2px 7px;border-radius:6px;margin-bottom:2px;
     background:linear-gradient(90deg,rgba(56,150,255,.09),rgba(56,150,255,.01));
     border:1px solid rgba(56,150,255,.10)}
@@ -632,10 +652,10 @@
   .skin-switch:hover,.skin-switch:focus-visible{opacity:1}
 
 </style>
-<link id="modernTheme" rel="stylesheet" href="assets/modern-theme.css">
-<link rel="stylesheet" href="assets/countdown-motion.css">
-<link rel="stylesheet" href="assets/reference-layout.css">
-<link rel="stylesheet" href="assets/shader-effects.css">
+<link id="modernTheme" rel="stylesheet" href="assets/modern-theme.css?v=20261209a">
+<link rel="stylesheet" href="assets/countdown-motion.css?v=20261209a">
+<link rel="stylesheet" href="assets/reference-layout.css?v=20261209a">
+<link rel="stylesheet" href="assets/shader-effects.css?v=20261209a">
 </head>
 <body>
 <canvas id="stars"></canvas>
@@ -652,13 +672,13 @@
   <div class="brand">
     <div class="logo-wrap"><img src="logo.jpg" alt="28度活水馆" /></div>
     <div>
-      <h1 id="actName">28度活水馆 · 六周年庆</h1>
-      <div class="sub"><span id="themeTitle">实时业绩大屏</span><span class="live"><i></i>LIVE</span></div>
+      <h1 id="actName">28度活水馆 · 实时业绩大屏</h1>
+      <div class="sub"><span id="themeTitle">月度业绩与工作量实时监控</span><span class="live"><i></i>LIVE</span></div>
     </div>
   </div>
 
   <div class="countdown" id="countdown">
-    <div class="cd-label">距活动截止</div>
+    <div class="cd-label" id="cdLabel">距本月收官</div>
     <div class="cd-boxes">
       <div class="cd-box day"><div class="n" id="cdD">--</div><div class="u">天</div></div>
       <div class="cd-sep">:</div>
@@ -683,7 +703,7 @@
       <div class="label">全馆总业绩（元） TOTAL SALES</div>
       <div class="value" id="totalSales">0</div>
       <div class="tbar"><i id="totalBar"></i></div>
-      <div class="foot" id="totalFoot">目标 199万</div>
+      <div class="foot" id="totalFoot">目标 --</div>
     </div>
     <div class="panel kpi">
       <div class="label">总完成率 PROGRESS</div>
@@ -774,6 +794,10 @@
   </section>
   <section class="panel">
     <h3>员工工作量排行 <span class="cnt" id="wlDate"></span><span class="dfilter" id="wlFilter"><button data-d="" class="on">全部</button><button data-d="sales">会籍</button><button data-d="coach">泳训</button></span><span class="cnt" id="wlCnt"></span><span class="en">WORKLOAD RANK</span></h3>
+    <div class="wl-pager" id="wlPager">
+      <div class="wl-pager-title" id="wlPageTitle">加载中…</div>
+      <div class="wl-pager-dots" id="wlPageDots"></div>
+    </div>
     <div class="scrollbox" id="wlScroll"><div class="scrollbox-in" id="wlTable"><div class="muted-empty">等待员工上报…</div></div></div>
   </section>
 
@@ -810,7 +834,7 @@
   </div></div>
 </div><!-- /#stage -->
 
-<script src="cloud.js?v=20261012f"></script>
+<script src="cloud.js?v=20261217a"></script>
 <script>
 const $ = id => document.getElementById(id);
 
@@ -829,10 +853,11 @@ function fitStage(){
 }
 addEventListener('resize',fitStage); fitStage();
 let lastDealId = 0;
+let dealsInitialized = false;
 /* 注意：photo（成交照片）刻意不放进主查询——refresh 每 4 秒拉全表，
    带照片会严重拖慢轮询；改为开单弹窗触发时按单条 id 单独取（见 loadDealPhoto） */
 const DEALS_SELECT = 'id,staff_id,staff_name,product_name,category,amount,deal_type,quantity,customer_name,created_at,voided';
-const CD_TARGET = new Date('2026-11-01T00:00:00'); // 活动截止 2026-10-31 24:00
+let CD_TARGET = getShanghaiMonthContext().monthEndDate; // 默认指向当前自然月末（本月收官）
 const RING_C = 2 * Math.PI * 42;
 const DEPT_META = [
   {key:'会籍部',cls:'m',label:'MEMBERSHIP',c0:'#22d3ee',c1:'#a5f3fc'},
@@ -850,9 +875,9 @@ const TK_PER_PAGE=2;   // R12：每屏仅 2 条大卡，左右并排循环播放
 
 function marquee(boxId){
   const box=document.getElementById(boxId);
-  if(!box)return;
+  if(!box)return 0;
   const inner=box.firstElementChild;
-  if(!inner)return;
+  if(!inner)return 0;
   // 关键：数据每 4 秒刷新一次都会重写 innerHTML（单份内容）。
   // 若内容与上次完全相同，说明数据没变——此时绝不能重置动画，
   // 否则每 4 秒滚动就被拉回顶部，看起来像"播完一遍闪烁着从头再来"。
@@ -861,7 +886,7 @@ function marquee(boxId){
     // 数据没变且动画正在跑：只把被刷新重写掉的第二份补回去，绝不重置动画，
     // 滚动位置原样保留，画面连续（此前每 4 秒被拉回顶部闪烁的根因）
     inner.innerHTML=sig+sig;
-    return;
+    return Number(box.dataset.scrollDurMs||0);
   }
   box.dataset.sig=sig;
   inner.style.animation='none';
@@ -869,14 +894,17 @@ function marquee(boxId){
   const h=box.clientHeight;
   if(need<=h+2){ // 装得下就不滚
     inner.style.transform='';
-    return;
+    box.dataset.scrollDurMs='0';
+    return 0;
   }
   // 复制一份实现头尾相接：滚完第一份的最后一排，紧接着就是第二份的第一排，
   // 循环点（-50%）画面与起点完全一致，肉眼零跳变
   inner.innerHTML=inner.innerHTML+inner.innerHTML;
   const dur=Math.max(18,need/13); // 约 13px/s：放慢速度，第一名停留时间足够看清
+  box.dataset.scrollDurMs=String(Math.round(dur*1000));
   void inner.offsetWidth;
   inner.style.animation=`marquee ${dur}s linear infinite`;
+  return Math.round(dur*1000);
 }
 
 function bindFilter(id,cb){
@@ -927,20 +955,123 @@ function renderRank(){
   setCnt('rankCnt',shown,RANK_ALL.length,'人');
 }
 
-/* 员工工作量排行：全部展示 + 部门筛选 + 超量轮播 */
-function renderWlRank(){
-  const list=wlFilter?WL_ALL.filter(r=>r.role===wlFilter):WL_ALL;
-  setCnt('wlCnt',list.length,WL_ALL.length,'人');
-  $('wlTable').innerHTML=list.length?list.map((r,i)=>{
+/* ===== 工作量分组自动轮播定义（已跳过废弃的「场地服务」） ===== */
+const WL_UNIT={'私教课':'节','培训班出勤':'次','资源':'个','电话':'通','体验课':'人','到访':'人','场地开发':'个','明日预约':'人'};
+const WL_METRIC_LABEL={
+  coach:{'资源':'新增资源','体验课':'体验课','培训班出勤':'培训班出勤','私教课':'私教课','电话':'电话','场地开发':'场地开发','明日预约':'明日预约'},
+  sales:{'资源':'新增资源','电话':'电话','到访':'到访'},
+};
+const WL_GROUPS=[
+  {
+    id:'coach-1',role:'coach',dept:'泳训部',
+    title:'泳训 · 新增资源 / 体验课 / 培训班出勤',
+    metrics:['资源','体验课','培训班出勤'],
+  },
+  {
+    id:'coach-2',role:'coach',dept:'泳训部',
+    title:'泳训 · 私教课 / 电话 / 场地开发',
+    metrics:['私教课','电话','场地开发'],
+  },
+  {
+    id:'coach-3',role:'coach',dept:'泳训部',
+    title:'泳训 · 明日预约',
+    metrics:['明日预约'],
+  },
+  {
+    id:'sales-1',role:'sales',dept:'会籍部',
+    title:'会籍 · 新增资源 / 电话 / 到访',
+    metrics:['资源','电话','到访'],
+  },
+];
+const WL_PAGE_MIN_MS = 30000; // 每页停留至少 30 秒，且等榜内完整滚完一遍后再翻页
+let wlPageIdx = 0;
+let wlPageTimer = 0;
+let wlCurrentPageId = '';
+let WL_REPORT_DATE = '';
+
+function activeWlGroups(){
+  return wlFilter ? WL_GROUPS.filter(g=>g.role===wlFilter) : WL_GROUPS;
+}
+
+function highlightWlBriefGroup(group){
+  document.querySelectorAll('#wlBrief [data-wl-role][data-wl-metric]').forEach(el=>{
+    const hit=group && el.dataset.wlRole===group.role && group.metrics.includes(el.dataset.wlMetric);
+    el.classList.toggle('wl-active-metric',!!hit);
+  });
+}
+
+function scheduleWlNext(scrollCycleMs, forceReschedule){
+  const groups=activeWlGroups();
+  if(groups.length<=1){
+    clearTimeout(wlPageTimer);
+    wlPageTimer=0;
+    return;
+  }
+  const page=groups[wlPageIdx%groups.length];
+  if(!forceReschedule && wlPageTimer && wlCurrentPageId===page.id)return;
+  clearTimeout(wlPageTimer);
+  wlCurrentPageId=page.id;
+  // 每页停留 ≥30 秒且等待榜内滚完一轮（加 1 秒收尾缓冲）再翻页
+  const holdMs=Math.max(WL_PAGE_MIN_MS,(scrollCycleMs||0)>0 ? scrollCycleMs+1000 : WL_PAGE_MIN_MS);
+  wlPageTimer=setTimeout(()=>{
+    const curGroups=activeWlGroups();
+    if(curGroups.length<=1)return;
+    wlPageIdx=(wlPageIdx+1)%curGroups.length;
+    renderWlRank(true);
+  },holdMs);
+}
+
+/* 员工工作量排行：按指标分组自动轮播 + 榜内无缝滚完再翻页 */
+function renderWlRank(forceReschedule){
+  const groups=activeWlGroups();
+  if(wlPageIdx>=groups.length)wlPageIdx=0;
+  const page=groups[wlPageIdx]||WL_GROUPS[0];
+  const labels=WL_METRIC_LABEL[page.role]||{};
+  const roleRows=WL_ALL.filter(r=>r.role===page.role);
+  const scored=roleRows.map(r=>{
+    const repSum=page.metrics.reduce((s,m)=>s+Number((r.rep&&r.rep[m])||0),0);
+    const monSum=page.metrics.reduce((s,m)=>s+Number((r.mon&&r.mon[m])||0),0);
+    return {...r,pageRepSum:repSum,pageMonSum:monSum};
+  }).sort((a,b)=>b.pageRepSum-a.pageRepSum || b.pageMonSum-a.pageMonSum || a.name.localeCompare(b.name,'zh-CN'));
+
+  setCnt('wlCnt',scored.length,WL_ALL.length,'人');
+  const titleEl=$('wlPageTitle');
+  if(titleEl){
+    titleEl.className='wl-pager-title '+page.role;
+    titleEl.innerHTML=`<b>[${wlPageIdx+1}/${groups.length}]</b>${escHtml(page.title)}`;
+  }
+  const dotsEl=$('wlPageDots');
+  if(dotsEl){
+    dotsEl.innerHTML=groups.map((g,idx)=>
+      `<button type="button" class="${idx===wlPageIdx?'on':''}" title="${escHtml(g.title)}" data-wl-idx="${idx}"></button>`
+    ).join('')+`<span>${WL_REPORT_DATE?('截止 '+WL_REPORT_DATE.slice(5)):'暂无日报'}</span>`;
+    dotsEl.querySelectorAll('button').forEach(btn=>{
+      btn.onclick=()=>{
+        wlPageIdx=Number(btn.dataset.wlIdx||0);
+        renderWlRank(true);
+      };
+    });
+  }
+  highlightWlBriefGroup(page);
+
+  $('wlTable').innerHTML=scored.length?scored.map((r,i)=>{
     let rateHtml='<div class="rate r-lo">—</div>';
     if(r.rate!=null){const c=r.rate>=80?'r-hi':r.rate>=40?'r-mid':'r-lo';
       rateHtml=`<div class="rate ${c}">${r.rate.toFixed(0)}%<div class="bar"><i style="width:${Math.min(100,r.rate)}%"></i></div></div>`;}
-    return `<div class="wl-row ${i===0?'top1':''}"><div class="no">${i+1}</div>
-      <div class="nm">${r.name}<span class="role ${r.role}">${ROLE_LABEL[r.role]||r.role}</span></div>
-      <div class="det">${r.detail||'今日暂无上报'}</div>
-      <div class="tot">${fmtInt(r.total)}<small> 最新日报</small></div>${rateHtml}</div>`
-  }).join(''):'<div class="muted-empty">等待员工上报…</div>';
-  marquee('wlScroll');
+    const chips=page.metrics.map(m=>{
+      const rv=Number((r.rep&&r.rep[m])||0);
+      const mv=Number((r.mon&&r.mon[m])||0);
+      const unit=WL_UNIT[m]||'';
+      return `<span class="wl-chip${rv===0&&mv===0?' zero':''}">${escHtml(labels[m]||m)} <b>${fmtInt(rv)}</b><small>${unit} · 月${fmtInt(mv)}</small></span>`;
+    }).join('');
+    return `<div class="wl-row ${i===0&&r.pageRepSum>0?'top1':''}"><div class="no">${i+1}</div>
+      <div class="nm">${escHtml(r.name)}<span class="role ${r.role}">${r.role==='coach'?'泳训':'会籍'}</span></div>
+      <div class="det"><div class="wl-chips">${chips}</div></div>
+      <div class="tot">${fmtInt(r.pageRepSum)}<small> 月${fmtInt(r.pageMonSum)}</small></div>${rateHtml}</div>`;
+  }).join(''):'<div class="muted-empty">本月暂无该部门工作量日报…</div>';
+
+  const scrollCycleMs=marquee('wlScroll');
+  scheduleWlNext(scrollCycleMs,forceReschedule);
 }
 
 /* 成交流：每屏仅 2 条大卡（左右并排），循环播放全部历史成交
@@ -1087,27 +1218,89 @@ function renderMixList(id,items,colors){
   }).join('')||'<div class="muted-empty">暂无数据</div>';
 }
 
-function dayKey(s){return (s||'').slice(0,10)}
-function todayKey(){const n=new Date(),p=x=>String(x).padStart(2,'0');return `${n.getFullYear()}-${p(n.getMonth()+1)}-${p(n.getDate())}`}
+function dayKey(s){return getShanghaiDateKey(s)}
+function todayKey(){return getShanghaiMonthContext().today}
 
-async function loadSettings(){
+// 按 1000 行分页拉取，避免 Supabase PostgREST 默认 1000 行截断
+async function fetchAllRows(buildQuery){
+  const pageSize=1000;
+  let all=[], from=0;
+  while(true){
+    const {data,error}=await buildQuery().range(from, from+pageSize-1);
+    if(error)throw error;
+    const chunk=data||[];
+    all=all.concat(chunk);
+    if(chunk.length<pageSize)break;
+    from+=pageSize;
+  }
+  return all;
+}
+
+function resolveCountdownTarget(settings, ctx){
+  const raw=(settings&&settings.activity_end||'').trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(raw)){
+    const parsed=new Date(raw+'T00:00:00+08:00');
+    if(!Number.isNaN(parsed.getTime()) && parsed.getTime()>=new Date(ctx.monthStartIso).getTime()){
+      return parsed;
+    }
+  }
+  return ctx.monthEndDate;
+}
+
+function applyDynamicHeader(settings, ctx){
+  const defaultTitle=`28度活水馆 · ${ctx.monthLabel}实时业绩大屏`;
+  const customAct=(settings&&settings.activity_name||'').trim();
+  const title=(customAct && !customAct.includes('六周年')) ? customAct : defaultTitle;
+  $('actName').textContent=title;
+  document.title=title;
+  const customTheme=(settings&&settings.theme_title||'').trim();
+  $('themeTitle').textContent=(customTheme && !customTheme.includes('六周年'))
+    ? customTheme : `${ctx.monthLabel}业绩与工作量实时监控`;
+  CD_TARGET=resolveCountdownTarget(settings, ctx);
+  tickClock();
+}
+
+async function loadSettings(ctx){
   const {data}=await cloud.database.from('settings').select('key,value');
   const m={}; (data||[]).forEach(r=>m[r.key]=r.value);
-  if(m.activity_name)$('actName').textContent=m.activity_name;
-  if(m.theme_title)$('themeTitle').textContent=m.theme_title;
+  applyDynamicHeader(m, ctx||getShanghaiMonthContext());
   SHOW_DEPOSIT = m.show_deposit==='1';
   return m;
 }
+// 页面加载即刻按当前自然月初始化标题与倒计时，避免首屏闪现旧文案
+applyDynamicHeader({}, getShanghaiMonthContext());
 
 async function refresh(){
   try{
-    const settings=await loadSettings();
-    const totalTarget=Number(settings.total_target||1990000);
-    const [{data:deals},{data:targets},{data:staff}] = await Promise.all([
-      cloud.database.from('deals').select(DEALS_SELECT).eq('voided',false).order('created_at',{ascending:true}),
-      cloud.database.from('targets').select('*'),
+    const monthCtx=getShanghaiMonthContext();
+    const settings=await loadSettings(monthCtx);
+    const period=monthCtx.period;
+    const [deals, targetsPeriod, staffRes] = await Promise.all([
+      // 成交严格按 Asia/Shanghai 当前自然月过滤，彻底隔离历史月份并防 1000 行截断
+      fetchAllRows(()=>cloud.database.from('deals').select(DEALS_SELECT)
+        .eq('voided',false)
+        .gte('created_at',monthCtx.monthStartIso)
+        .lt('created_at',monthCtx.nextMonthStartIso)
+        .order('created_at',{ascending:true})),
+      // 目标优先按当前自然月 period (YYYY-MM) 读取
+      fetchAllRows(()=>cloud.database.from('targets').select('*').eq('period',period)),
       cloud.database.from('staff').select('id,name,role,active,sort,avatar,is_test').eq('active',true).order('sort',{ascending:true}),
     ]);
+    if(staffRes.error)throw staffRes.error;
+    const staff=staffRes.data||[];
+    // 兜底：若当月尚未配置目标，仅读取 period 为空的通用目标，绝不回退读历史旧月份
+    let targets=targetsPeriod||[];
+    if(!targets.length){
+      const {data:fallbackTargets}=await cloud.database.from('targets').select('*').is('period',null);
+      targets=fallbackTargets||[];
+    }
+
+    const deptTgt={};
+    targets.forEach(t=>{
+      if(t.scope==='dept'&&t.metric==='业绩')deptTgt[t.dept]=Number(t.target_value||0);
+    });
+    const deptTgtSum=Object.values(deptTgt).reduce((s,v)=>s+v,0);
+    const totalTarget=Number(settings.total_target||deptTgtSum||0);
 
     const rowsRaw=deals||[];
     /* R23：测试账号数据全站剔除。
@@ -1122,7 +1315,7 @@ async function refresh(){
        含定金）都能触发庆祝动画+音乐。滚动成交流仍只走 salesRows（真实成交、不含测试）。 */
     const liveRows=rowsRaw;
     const total=salesRows.reduce((s,r)=>s+Number(r.amount||0),0);
-    const today=todayKey();
+    const today=monthCtx.today;
     const todayRows=salesRows.filter(r=>dayKey(r.created_at)===today);
     const todayAmt=todayRows.reduce((s,r)=>s+Number(r.amount||0),0);
 
@@ -1146,9 +1339,7 @@ async function refresh(){
     // R14：姓名 -> 头像 dataURL（无头像为 undefined，弹窗回退首字占位）
     const avaOf={};realStaff.forEach(s=>{if(s.avatar)avaOf[s.name]=s.avatar});
     TK_AVA=avaOf;
-    const _n=new Date(),_p=x=>String(x).padStart(2,'0');
-    const period=`${_n.getFullYear()}-${_p(_n.getMonth()+1)}`;
-    const personTgt={};(targets||[]).forEach(t=>{
+    const personTgt={};targets.forEach(t=>{
       if(t.scope!=='person'||t.metric!=='业绩')return;
       if(t.period&&t.period!==period)return;
       personTgt[t.staff_id]=Number(t.target_value||0);
@@ -1161,7 +1352,6 @@ async function refresh(){
 
     // ---- 部门聚合（含今日/剩余天数/日均需完成，用于进度研判） ----
     const daysLeft=Math.max(0,Math.ceil((CD_TARGET-new Date())/864e5));
-    const deptTgt={};(targets||[]).forEach(t=>{if(t.scope==='dept'&&t.metric==='业绩')deptTgt[t.dept]=Number(t.target_value||0)});
     const dept=DEPT_META.map(d=>{
       const rs=salesRows.filter(r=>CATEGORY_DEPT[r.category]===d.key);
       const amt=rs.reduce((s,r)=>s+Number(r.amount||0),0);
@@ -1250,12 +1440,11 @@ async function refresh(){
     });
     rank.sort((a,b)=>b.amt-a.amt);
     const max=rank.length?rank[0].amt:1;
-    const RC={coach:'泳训',sales:'会籍'};
     RANK_ALL=rank; RANK_MAX=max; RANK_SUM=total;
     renderRank();
 
-    // 工作量
-    await renderWorkload(today,period,realStaff,targets);
+    // 工作量（严格按当前自然月过滤）
+    await renderWorkload(monthCtx,realStaff,targets);
 
     // 成交流：最新成交在前，每屏 2 条大卡循环播放。
     // 按用户要求：滚动流只展示真实成交，测试单不进滚动流（仅保留开单弹窗验证用）。
@@ -1267,39 +1456,51 @@ async function refresh(){
 
     // 新单动画（含测试单：测试账号也能触发开单弹窗+音乐，用于验证效果）
     const latest=liveRows.length?liveRows[liveRows.length-1]:null;
-    if(latest&&latest.id>lastDealId){
-      const isFirst=lastDealId===0; lastDealId=latest.id;
-      if(!isFirst)popDeal(latest);
+    if(!dealsInitialized){
+      dealsInitialized=true;
+      lastDealId=latest?latest.id:0;
+    }else if(latest&&latest.id>lastDealId){
+      lastDealId=latest.id;
+      popDeal(latest);
     }
   }catch(e){console.error('refresh error',e)}
 }
 
-/* ===== 工作量 ===== */
-async function renderWorkload(today,period,staff,targets){
-  // R23：测试账号的工作量同样不计入任何统计
-  const {data:logsRaw,error:worklogError}=await cloud.database.from('worklogs').select('staff_name,log_date,metrics');
-  if(worklogError)throw new Error('工作量读取失败：'+worklogError.message);
+/* ===== 工作量（当月过滤 + 跳过废弃「场地服务」 + 明确标注日报截止日期） ===== */
+async function renderWorkload(monthCtx,staff,targets){
+  const today=monthCtx.today;
+  const period=monthCtx.period;
+  const monthStart=monthCtx.monthStart;
+  // R23：测试账号的工作量同样不计入任何统计；严格按当前自然月过滤并防 1000 行截断
+  const logsRaw=await fetchAllRows(()=>cloud.database.from('worklogs')
+    .select('staff_name,log_date,metrics')
+    .gte('log_date',monthStart)
+    .lt('log_date',monthCtx.nextMonthStart)
+    .order('log_date',{ascending:true}));
   const logs=(logsRaw||[]).filter(w=>!isTestStaff(w));
   const roleOf={}; (staff||[]).forEach(s=>roleOf[s.name]=s.role);
   const metricsOf=name=>WORKLOAD_METRICS[roleOf[name]]||WORKLOAD_METRICS.sales;
 
-  // 报表口径：员工每晚提交日报、21:00 同步入库，白天看板上的最新数据永远是"前一天"的。
-  // 因此展示口径 = 最近一日报表（reportDate）+ 本月累计（monthStart 起），不再叫"今日"。
+  // 日报截止日期：取本月工作量记录的 max(log_date)
   let reportDate='';
-  (logs||[]).forEach(w=>{const d=String(w.log_date||'').slice(0,10);if(d>reportDate)reportDate=d;});
-  const monthStart=(reportDate||today).slice(0,8)+'01';
-  const ySum={sales:{},coach:{}},mSum={sales:{},coach:{}},perStaffM={};
-  (logs||[]).forEach(w=>{
-    const name=w.staff_name||'未署名', m=w.metrics||{};
-    // log_date 是 DATE 类型，返回值可能带时间戳，统一截成 YYYY-MM-DD 再比较
+  logs.forEach(w=>{const d=String(w.log_date||'').slice(0,10);if(d>reportDate)reportDate=d;});
+  WL_REPORT_DATE=reportDate;
+
+  const ySum={sales:{},coach:{}},mSum={sales:{},coach:{}},perStaffR={},perStaffM={};
+  logs.forEach(w=>{
+    const name=w.staff_name||'未署名', m=normalizeWorkloadMetrics(roleOf[name],w.metrics);
     const d=String(w.log_date||'').slice(0,10);
-    const isRep=d===reportDate, isMonth=d>=monthStart && d<=reportDate;
+    const isRep=Boolean(reportDate && d===reportDate);
+    const isMonth=d>=monthStart && (!reportDate || d<=reportDate);
     const role=roleOf[name];
     if(!role || !ySum[role])return;
+    const allow=WORKLOAD_METRICS[role]||[];
+    perStaffR[name]=perStaffR[name]||{};
     perStaffM[name]=perStaffM[name]||{};
-    Object.keys(m).forEach(k=>{
-      const v=Number(m[k]||0); if(!v)return;
-      if(isRep)ySum[role][k]=(ySum[role][k]||0)+v;
+    allow.forEach(k=>{
+      const v=Number(m[k]||0);
+      if(!v)return;
+      if(isRep){ySum[role][k]=(ySum[role][k]||0)+v;perStaffR[name][k]=(perStaffR[name][k]||0)+v;}
       if(isMonth){mSum[role][k]=(mSum[role][k]||0)+v;perStaffM[name][k]=(perStaffM[name][k]||0)+v;}
     });
   });
@@ -1312,68 +1513,64 @@ async function renderWorkload(today,period,staff,targets){
     tgt[nm.name]=tgt[nm.name]||{}; tgt[nm.name][t.metric]=Number(t.target_value||0);
   });
 
-  // 按角色分组：泳训部 7 项 / 会籍部 4 项，各自只显示本部门该填的项
+  // 按角色分组：泳训部 7 项（已跳过废弃「场地服务」） / 会籍部 3 项（资源、电话、到访）
   const wlCols=[
     {role:'coach',icon:'🏊',name:'泳训部',metrics:WORKLOAD_METRICS.coach},
     {role:'sales',icon:'🎫',name:'会籍部',metrics:WORKLOAD_METRICS.sales},
   ];
-  // 指标单位：让数字自带量纲，避免看板上的数字含义不明
-  const WL_UNIT={'私教课':'节','培训班出勤':'次','资源':'个','电话':'通','体验课':'人','场地服务':'次','场地开发':'个','明日预约':'人'};
-  // 部门迷你卡：一行一指标（名称 + 数值），sum 传对应口径的汇总
+  const labelOf=(role,m)=>(WL_METRIC_LABEL[role]&&WL_METRIC_LABEL[role][m])||m;
   const deptCard=(c,sum)=>`<div class="wlb-col"><div class="hd"><span class="ic">${c.icon}</span>${c.name}</div>
     <div class="wlb-list">${c.metrics.map(m=>{
       const v=sum[m]||0;
-      return `<div class="wlb${v?'':' zero'}"><div class="m">${m}</div>
+      return `<div class="wlb${v?'':' zero'}" data-wl-role="${c.role}" data-wl-metric="${m}"><div class="m">${labelOf(c.role,m)}</div>
         <div class="v">${fmtInt(v)}<small>${WL_UNIT[m]||''}</small></div></div>`;
     }).join('')}</div></div>`;
-  // 标题徽标：显示数据来自哪天的报表，消除"今日怎么是 0"的困惑
-  $('wlbCnt').textContent=reportDate?`${reportDate.slice(5)} 报表`:'暂无报表';
-  const repD=new Date(reportDate+'T00:00:00');
-  const wk=['日','一','二','三','四','五','六'][repD.getDay()];
-  // 报表日 = 昨天显示"昨日工作量"；报表日 = 当天（晚间同步后）显示"最新报表"
-  const yesterday=new Date(today+'T12:00:00');yesterday.setDate(yesterday.getDate()-1);
-  const repTitle=reportDate===`${yesterday.getFullYear()}-${String(yesterday.getMonth()+1).padStart(2,'0')}-${String(yesterday.getDate()).padStart(2,'0')}`?'昨日工作量':'最新报表';
+
+  // 明确标出日报截止日期（max(log_date)）
+  $('wlbCnt').textContent=reportDate?`日报截止 ${reportDate}`:'本月暂无日报';
+  let wk='--';
+  if(reportDate){
+    const repD=new Date(reportDate+'T12:00:00+08:00');
+    wk='日一二三四五六'[repD.getDay()];
+  }
+  const yesterdayDt=new Date(today+'T12:00:00+08:00');
+  yesterdayDt.setDate(yesterdayDt.getDate()-1);
+  const repTitle=reportDate&&reportDate===getShanghaiDateKey(yesterdayDt)?'昨日日报':'最新日报';
+
   $('wlBrief').innerHTML=`
     <div class="wl-legacy-summary"><div class="wl-sec"><div class="wl-sec-hd y"><span class="dot"></span>${repTitle}
-      <span class="dt">${reportDate?`${reportDate.slice(5)} 周${wk}`:'--'}</span></div>
+      <span class="dt">${reportDate?`截止 ${reportDate} 周${wk}`:'--'}</span></div>
       <div class="wl-sec-body">${wlCols.map(c=>deptCard(c,ySum[c.role])).join('')}</div></div>
     <div class="wl-sec"><div class="wl-sec-hd m"><span class="dot"></span>本月累计
-      <span class="dt">${monthStart.slice(5)} 起</span></div>
+      <span class="dt">${monthStart.slice(5)} ~ ${reportDate?reportDate.slice(5):'--'}</span></div>
       <div class="wl-sec-body">${wlCols.map(c=>deptCard(c,mSum[c.role])).join('')}</div></div></div>
     <div class="wl-modern-summary">${wlCols.map(c=>`<div class="wl-modern-dept">
       <div class="wl-modern-title">${c.icon} ${c.name}</div>
-      <div class="wl-modern-row wl-modern-head"><span>指标</span><span>最新日报</span><span>本月累计</span></div>
-      <div class="wl-modern-rows">${c.metrics.map(m=>`<div class="wl-modern-row"><span>${m}</span><b>${fmtInt(ySum[c.role][m]||0)}<small>${WL_UNIT[m]||''}</small></b><b>${fmtInt(mSum[c.role][m]||0)}<small>${WL_UNIT[m]||''}</small></b></div>`).join('')}</div>
+      <div class="wl-modern-row wl-modern-head"><span>指标</span><span>${reportDate?reportDate.slice(5):'最新'}</span><span>本月累计</span></div>
+      <div class="wl-modern-rows">${c.metrics.map(m=>`<div class="wl-modern-row" data-wl-role="${c.role}" data-wl-metric="${m}"><span>${labelOf(c.role,m)}</span><b>${fmtInt(ySum[c.role][m]||0)}<small>${WL_UNIT[m]||''}</small></b><b>${fmtInt(mSum[c.role][m]||0)}<small>${WL_UNIT[m]||''}</small></b></div>`).join('')}</div>
     </div>`).join('')}</div>`;
 
-  // 个人值：按 staff_name 过滤。
-  // 排行口径与总览一致：总数/明细取最近一日报表，目标完成率取本月累计
-  // （注意：不能用全馆汇总，否则同角色员工的 total/detail 完全相同，排行失去区分度）
-  const sumOf=(name,cond)=>{
-    const o={};
-    (logs||[]).forEach(w=>{
-      if(!cond(String(w.log_date||'').slice(0,10)))return;
-      if((w.staff_name||'未署名')!==name)return;
-      const m=w.metrics||{};
-      metricsOf(name).forEach(k=>{o[k]=(o[k]||0)+Number(m[k]||0)});
-    });
-    return o;
-  };
-  const repOf=name=>sumOf(name,d=>d===reportDate);
-  const monOf=name=>sumOf(name,d=>d>=monthStart);
-  $('wlDate').textContent=reportDate?`${reportDate.slice(5)} 报表`:'';
+  $('wlDate').textContent=reportDate?`截止 ${reportDate}`:'暂无日报';
 
-  const rowsM=(staff||[]).map(s=>({
-    name:s.name, role:s.role,
-    total:metricsOf(s.name).reduce((a,m)=>a+(repOf(s.name)[m]||0),0),
-    detail:metricsOf(s.name).map(m=>`${m} ${repOf(s.name)[m]||0}`).join(' · '),
-    rate:(()=>{const t=tgt[s.name]||{};const ks=Object.keys(t);
-      if(!ks.length)return null;
-      return ks.reduce((a,k)=>a+Math.min(100,((perStaffM[s.name]||{})[k]||0)/t[k]*100),0)/ks.length;})(),
-  })).filter(r=>r.total>0||(perStaffM[r.name]&&Object.keys(perStaffM[r.name]).length))
-    .sort((a,b)=>b.total-a.total);
+  const rowsM=(staff||[]).map(s=>{
+    const rep=perStaffR[s.name]||{};
+    const mon=perStaffM[s.name]||{};
+    const ms=metricsOf(s.name);
+    const totalRep=ms.reduce((a,m)=>a+Number(rep[m]||0),0);
+    const totalMon=ms.reduce((a,m)=>a+Number(mon[m]||0),0);
+    return {
+      name:s.name, role:s.role,
+      rep, mon,
+      total:totalRep,
+      totalMon,
+      rate:(()=>{const t=tgt[s.name]||{};const ks=Object.keys(t);
+        if(!ks.length)return null;
+        return ks.reduce((a,k)=>a+Math.min(100,(Number(mon[k]||0))/t[k]*100),0)/ks.length;})(),
+    };
+  }).filter(r=>r.total>0||r.totalMon>0);
 
-WL_ALL=rowsM; renderWlRank();
+  WL_ALL=rowsM;
+  renderWlRank(false);
 }
 
 /* ========== 成交庆祝动效：多版本随机播放（R27，与 BGM 随机同一思路） ==========
@@ -1533,7 +1730,7 @@ function fireCelebration(grand){
 
 /* 每次部署递增 BUILD_VER：音频 src 带 ?v= 防浏览器缓存旧 mp3，
    同时作为大屏自动更新检测用的版本号（见底部 autoUpdate）。 */
-const BUILD_VER='20261012g';
+const BUILD_VER='20261217a';
 /* 开单音效：8 首 BGM 循环随机播放（assets/bgm-0/1/3/4/5/6/7/8.mp3）
    浏览器自动播放策略：音频需用户与页面交互过一次才能出声，
    页面加载后任意点一下/碰一下屏幕即解锁；未解锁时静默跳过，不影响画面。
@@ -1760,7 +1957,7 @@ function tkInterval(){
   return 5000;
 }
 
-bindFilter('wlFilter',d=>{wlFilter=d;renderWlRank()});
+bindFilter('wlFilter',d=>{wlFilter=d;wlPageIdx=0;renderWlRank(true)});
 
 // 成交流自动翻页（停留时长随单量自动伸缩；仅多页时启动）
 let tkTimer=0;
@@ -1796,14 +1993,17 @@ setInterval(refresh,4000);
    注册后 SW 接管已打开页面(clients.claim)会触发 controllerchange → 自动刷新一次，
    此后同源资源全部走 cache:'reload'，再不会出现"还在播旧版"。 */
 if('serviceWorker' in navigator){
+  const hadController=Boolean(navigator.serviceWorker.controller);
   window.addEventListener('load',()=>{
     navigator.serviceWorker.register('sw.js').catch(()=>{});
   });
-  navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload());
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if(hadController)location.reload();
+  });
 }
 </script>
-<script src="assets/dual-skin.js"></script>
-<script src="assets/countdown-motion.js"></script>
-<script type="module" src="assets/dashboard-shaders.js"></script>
+<script src="assets/dual-skin.js?v=20261209a"></script>
+<script src="assets/countdown-motion.js?v=20261209a"></script>
+<script type="module" src="assets/dashboard-shaders.js?v=20261209a"></script>
 </body>
 </html>

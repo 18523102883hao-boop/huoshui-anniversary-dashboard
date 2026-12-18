@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#071321">
+  <title>28度活水馆 · 私人管理大屏</title>
+  <link rel="icon" href="logo.jpg">
+  <link rel="stylesheet" href="assets/boss-m.css">
+  <script defer src="assets/vendor/supabase.min.js"></script>
+  <script defer src="cloud.js?v=20261217a"></script>
+  <script defer src="assets/boss-m.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <div class="brand">
+        <h1>28度活水馆 · 私人管理大屏</h1>
+        <button id="refresh" type="button" class="refresh">
+          <span aria-hidden="true">↻</span> 刷新
+        </button>
+      </div>
+      <p class="masthead-meta">
+        <span>内部管理口径 · 未经财务核验</span>
+        <span>数据源：企微智能表格</span>
+        <span class="sync">最后同步时间 <time id="last-sync">加载中</time></span>
+      </p>
+    </div>
+  </header>
+
+  <main class="frame">
+    <div id="views" class="switch" role="group" aria-label="统计周期">
+      <button type="button" data-view="month" aria-pressed="true">2026-12 测试月</button>
+      <button type="button" data-view="year" aria-pressed="false">2027 全年</button>
+    </div>
+    <p id="status" class="status" role="status">正在读取数据…</p>
+    <noscript><p class="status">请启用 JavaScript 读取经营数据。</p></noscript>
+
+    <div id="dashboard" hidden>
+      <section class="panel overview" aria-labelledby="overview-title">
+        <div class="row overview-heading">
+          <h2 id="overview-title">经营总览</h2>
+          <p id="period" class="muted"></p>
+        </div>
+        <dl class="kpis">
+          <div class="hero">
+            <dt>双部门实绩 <span>（元）</span></dt>
+            <dd id="actual"></dd>
+          </div>
+          <div>
+            <dt>目标 <span>（元）</span></dt>
+            <dd id="goal"></dd>
+          </div>
+          <div class="completion">
+            <dt>完成率</dt>
+            <dd id="completion"></dd>
+          </div>
+          <div>
+            <dt>缺口 <span>（元）</span></dt>
+            <dd id="gap"></dd>
+          </div>
+        </dl>
+        <p id="pace" class="pace"></p>
+      </section>
+
+      <section class="section" aria-labelledby="compare-title">
+        <div class="row section-heading">
+          <h2 id="compare-title">双部门业绩</h2>
+          <p id="deal-count" class="muted"></p>
+        </div>
+        <div id="departments" class="card-list"></div>
+      </section>
+
+      <section id="annual" class="section" aria-labelledby="annual-title" hidden>
+        <h2 id="annual-title" class="section-heading">年度目标五档</h2>
+        <p id="next-tier" class="next-tier"></p>
+        <div id="tiers" class="card-list"></div>
+      </section>
+
+      <section class="section" aria-labelledby="trend-title">
+        <h2 id="trend-title" class="section-heading">逐日业绩趋势</h2>
+        <div id="trend" class="panel trend"></div>
+      </section>
+
+      <section class="section" aria-labelledby="mix-title">
+        <h2 id="mix-title" class="section-heading">成交结构</h2>
+        <div id="mix" class="card-list"></div>
+      </section>
+
+      <section class="section" aria-labelledby="staff-title">
+        <div class="row section-heading">
+          <h2 id="staff-title">员工业绩榜</h2>
+          <p id="staff-count" class="muted"></p>
+        </div>
+        <div id="filters" class="switch filters" role="group" aria-label="员工部门">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="coach" aria-pressed="false">泳训</button>
+          <button type="button" data-filter="sales" aria-pressed="false">会籍</button>
+        </div>
+        <div class="panel staff-panel">
+          <div id="ranking" aria-live="polite"></div>
+          <button id="expand-ranking" class="toggle-ranking" type="button" aria-expanded="false" aria-controls="ranking" hidden></button>
+        </div>
+        <details class="disclosure workload">
+          <summary>过程工作量</summary>
+          <div id="workload" class="disclosure-body"></div>
+        </details>
+      </section>
+
+      <section class="section" aria-labelledby="audit-title">
+        <h2 id="audit-title" class="section-heading">数据体检</h2>
+        <div id="audit" class="card-list"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

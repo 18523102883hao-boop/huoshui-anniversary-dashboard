@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>28度活水馆 · 私人管理大屏</title>
+<link rel="icon" href="logo.jpg">
+<script defer src="assets/vendor/supabase.min.js"></script>
+<script defer src="assets/vendor/echarts.min.js"></script>
+<script defer src="cloud.js?v=20261217a"></script>
+<style>
+  :root{
+    color-scheme:dark;
+    --bg:#020617; --panel:#0b1732; --line:#23446a;
+    --text:#e6f2ff; --muted:#9bb2d4; --cyan:#22d3ee; --violet:#a78bfa;
+    --gold:#fbbf24; --green:#34d399; --red:#ff8d9c;
+    --surface:rgba(30,54,91,.34);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-width:320px; color:var(--text); font:14px/1.55 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    background:
+      radial-gradient(ellipse at 16% 0,#102a58 0,transparent 52%),
+      radial-gradient(ellipse at 96% 38%,#142042 0,transparent 46%),
+      linear-gradient(#2a5a8c16 1px,transparent 1px) 0 0/40px 40px,
+      linear-gradient(90deg,#2a5a8c16 1px,transparent 1px) 0 0/40px 40px,
+      var(--bg);
+    font-variant-numeric:tabular-nums;
+  }
+  [hidden]{display:none!important}
+  h1,h2,h3,h4,p,dl,dd{margin:0}
+  h1{font-size:25px;line-height:1.2;letter-spacing:.04em}
+  h2{font-size:19px;line-height:1.35}
+  h3{font-size:15px}
+  h4{font-size:13px}
+  button{font:inherit;color:var(--text);cursor:pointer}
+  button:focus-visible,.table-scroll:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+  .stage{width:min(100%,1640px);margin-inline:auto;padding-inline:clamp(16px,3.5vw,54px)}
+  .masthead{position:sticky;top:0;z-index:5;background:#061229f5;border-bottom:1px solid var(--line);backdrop-filter:blur(14px)}
+  .masthead .stage,.row,.section-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .masthead .stage{flex-wrap:wrap;padding-block:15px;row-gap:10px}
+  .brand{display:flex;align-items:center;gap:13px}
+  .brand img{width:46px;height:46px;object-fit:contain;border-radius:8px;border:1px solid #47d8ee99;box-shadow:0 0 19px #22d3ee22}
+  .brand p{margin-top:3px;color:#b7cced;font-size:12px}
+  .actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+  .switch{display:inline-flex;padding:3px;gap:3px;border:1px solid var(--line);border-radius:9px;background:#040e23}
+  .switch button,.refresh{padding:6px 11px;border:1px solid transparent;border-radius:6px;background:transparent;white-space:nowrap}
+  .switch button{color:#acc1e3}
+  .switch button[aria-pressed=true]{border-color:#397f9c;background:#123653;color:#d9faff;font-weight:700}
+  .refresh{background:#11223f;border-color:var(--line)}
+  .refresh:disabled{cursor:wait;opacity:.55}
+  .status:not(:empty){margin-top:14px;padding:12px 16px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+  .status[data-error=true]{color:var(--red)}
+  main{padding-block:20px 32px}
+  .dashboard{display:grid;gap:18px}
+  .panel{
+    min-width:0;padding:17px 19px;border:1px solid var(--line);border-radius:12px;
+    background:
+      linear-gradient(90deg,var(--cyan),transparent) left top/68px 1px no-repeat,
+      linear-gradient(145deg,#102344,#08132af5);
+    box-shadow:0 9px 28px #0003;
+  }
+  .section-head{margin-bottom:11px;flex-wrap:wrap}
+  .section-head h2{display:flex;align-items:center;gap:9px}
+  .section-head h2::before{content:"";display:block;width:3px;height:16px;background:var(--cyan);box-shadow:0 0 10px #22d3ee80;border-radius:2px}
+  .muted,.subtle{color:var(--muted)}
+  .subtle{font-size:12px}
+  .kpis{display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr;gap:9px}
+  .kpis>div,.dept,.tier{min-width:0;border:1px solid #29486d;border-radius:8px;background:var(--surface)}
+  .kpis>div{padding:10px 13px}
+  .kpis dd{font-size:clamp(21px,2.55vw,39px);font-weight:750;line-height:1.3;overflow-wrap:anywhere}
+  .kpis dt{font-size:12px;color:#a7bfdf}
+  .kpis .hero dd{color:#ffe18a;text-shadow:0 0 20px #fbbf2425}
+  .kpis .completion dd{color:var(--cyan)}
+  .pace{display:grid;grid-template-columns:minmax(240px,.8fr) 1fr;align-items:center;gap:14px;margin-top:10px;padding:8px 10px;border:1px solid #285673;border-radius:8px;background:#102b46}
+  .pace.warning{border-color:#e365789a;background:#50253a;color:#ffd7df}
+  .pace strong{font-size:13px}
+  .pace .pace-label{display:flex;flex-wrap:wrap;gap:4px 9px;align-items:baseline}
+  .pace-progress{position:relative}
+  .track{height:7px;border-radius:4px;background:#30456b;overflow:hidden}
+  .track i{display:block;height:100%;width:var(--width);background:var(--tone,var(--cyan));border-radius:inherit}
+  .marker{position:absolute;width:2px;height:15px;top:-4px;left:clamp(0px,var(--width),calc(100% - 2px));background:#f1c8f9}
+  .pace-text{margin-left:auto}
+  .annual{margin-top:13px}
+  .annual .row{flex-wrap:wrap;margin-bottom:6px}
+  .tiers{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+  .tier{padding:8px 10px}
+  .tier.next{border-color:#63cbe3;background:#12304a}
+  .tier strong{color:var(--cyan)}
+  .tier .track{margin-top:6px;height:4px}
+  .compare-top,.mix-grid,.bottom{display:grid;gap:13px}
+  .compare-top{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
+  .trend-wrap{min-width:0;border:1px solid #29486d;border-radius:8px;padding:9px 10px 0;background:#071b34}
+  .trend-wrap .row{flex-wrap:wrap;gap:6px}
+  .legend{display:flex;gap:12px;color:#c8daee;font-size:12px;flex-wrap:wrap}
+  .legend span,.staff-dept{display:inline-flex;align-items:center;gap:5px}
+  .legend span::before,.staff-dept::before,.dot{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--tone);display:inline-block}
+  #trend{height:174px}
+  .coach{--tone:var(--violet)}
+  .sales{--tone:var(--cyan)}
+  .departments{display:grid;gap:8px;align-content:stretch}
+  .dept{padding:9px 12px}
+  .dept h3,.mix h3{color:var(--tone)}
+  .dept .row strong{font-size:17px}
+  .dept .subtle{margin-top:2px}
+  .dept .track{margin-top:5px}
+  .mix-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:10px}
+  .mix{padding:9px 12px;border-top:1px solid #304b6d;background:#09213c91;border-radius:5px}
+  .mix .row{align-items:baseline;gap:7px}
+  .mix-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:10px;margin-top:5px}
+  .segments{display:flex;height:7px;overflow:hidden;border-radius:4px;background:#30456b;margin:5px 0}
+  .segments i{background:var(--tone);width:var(--width)}
+  .categories,.products{list-style:none;padding:0;margin:0}
+  .categories li,.products li{display:flex;align-items:center;justify-content:space-between;gap:7px;font-size:12px}
+  .categories li+li,.products li+li{margin-top:2px}
+  .categories li span:first-child{display:inline-flex;gap:5px;align-items:center}
+  .products li span:first-child{min-width:0;overflow-wrap:anywhere}
+  .products li span:last-child{flex:none;color:#e1edff}
+  .products li{position:relative;isolation:isolate;padding-inline:5px}
+  .products li::before{content:"";position:absolute;inset:1px auto 1px 0;width:var(--width);z-index:-1;
+    background:color-mix(in srgb,var(--tone) 17%,transparent);border-radius:3px}
+  .bottom{grid-template-columns:minmax(0,2.05fr) minmax(0,1fr);align-items:start}
+  .rank-panel .section-head{margin-bottom:7px}
+  .rank-panel .switch button{padding:3px 8px;font-size:12px}
+  .table-scroll{overflow:auto;max-height:460px;margin-top:7px;scrollbar-color:#385a84 #091a36}
+  table{width:100%;border-collapse:separate;border-spacing:0;text-align:right}
+  th,td{padding:7px 6px;border-bottom:1px solid #274260;white-space:nowrap}
+  thead th{position:sticky;top:0;background:#102441;z-index:1;font-size:12px;color:#c6daf1}
+  tbody tr:nth-child(even){background:#172c4c60}
+  th:nth-child(2),td:nth-child(2),th:last-child,td:last-child{text-align:left}
+  tbody td:last-child{min-width:155px;white-space:normal;font-size:11px;color:#b9ccec}
+  tbody td:nth-child(4){font-weight:750;color:#ffdd87}
+  .staff-dept{display:flex;font-size:10px;color:var(--muted)}
+  .staff-dept::before{width:5px;height:5px}
+  .metrics{display:flex;flex-wrap:wrap;gap:1px 7px}
+  .metrics span{white-space:nowrap}
+  .audit-grid{display:grid;gap:7px}
+  .audit-item{padding:8px 10px;border-left:2px solid #3b6b95;background:#1832556e;border-radius:0 6px 6px 0}
+  .audit-item h3{font-size:13px;margin-bottom:3px}
+  .audit-item p{overflow-wrap:anywhere}
+  .audit-item .warning{color:var(--red)}
+  .audit-item ul{padding:0;margin:2px 0 0;list-style:none;font-size:12px;color:#c0d0e7}
+  .audit-item li+li{margin-top:4px}
+  .audit-item b{color:#f8d4d9}
+  .missing-group+.missing-group{margin-top:3px}
+  .missing-group span:first-child{margin-right:4px;color:#cfddf0;font-weight:650}
+  @media(max-width:1120px){
+    .bottom{grid-template-columns:1fr}
+    .audit-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  @media(max-width:740px){
+    .kpis,.pace,.compare-top,.mix-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .pace,.compare-top,.mix-grid,.audit-grid{grid-template-columns:1fr}
+    .panel{padding:13px}
+    .pace{gap:8px}
+    .tiers{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .brand p{max-width:70vw}
+    .section-head{gap:6px}
+  }
+  @media(max-width:400px){
+    .actions{gap:5px}
+    .mix-body{grid-template-columns:1fr}
+    h1{font-size:21px}
+  }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="stage">
+    <div class="brand">
+      <img src="logo.jpg" alt="">
+      <div>
+        <h1>28度活水馆 · 私人管理大屏</h1>
+        <p>内部管理口径 · 未经财务核验 · 数据源：企微智能表格 · 最后同步时间：<span id="last-sync">加载中</span></p>
+      </div>
+    </div>
+    <div class="actions">
+      <div id="views" class="switch" role="group" aria-label="统计周期">
+        <button type="button" data-view="month" aria-pressed="true">2026-12 测试月</button>
+        <button type="button" data-view="year" aria-pressed="false">2027 全年</button>
+      </div>
+      <button id="refresh" class="refresh" type="button">刷新</button>
+    </div>
+  </div>
+</header>
+<main class="stage">
+  <p id="status" class="status" role="status" aria-live="polite">正在读取数据…</p>
+  <div id="dashboard" class="dashboard" hidden>
+    <section class="panel" aria-labelledby="overview-title">
+      <div class="section-head">
+        <h2 id="overview-title">经营总览</h2>
+        <p id="period" class="subtle"></p>
+      </div>
+      <dl class="kpis">
+        <div class="hero"><dt>双部门实绩（元）</dt><dd id="actual"></dd></div>
+        <div><dt>双部门目标（元）</dt><dd id="goal"></dd></div>
+        <div class="completion"><dt>目标完成率</dt><dd id="completion"></dd></div>
+        <div><dt>目标缺口（元）</dt><dd id="gap"></dd></div>
+      </dl>
+      <div id="pace" class="pace"></div>
+      <div id="annual" class="annual" hidden></div>
+    </section>
+
+    <section class="panel" aria-labelledby="compare-title">
+      <div class="section-head">
+        <h2 id="compare-title">双部门对比</h2>
+        <p id="deal-count" class="subtle"></p>
+      </div>
+      <div class="compare-top">
+        <div class="trend-wrap">
+          <div class="row">
+            <h3>逐日业绩趋势（元）</h3>
+            <div class="legend"><span class="coach">泳训部</span><span class="sales">会籍部</span></div>
+          </div>
+          <div id="trend" role="img" aria-label="泳训部和会籍部逐日业绩趋势图"></div>
+        </div>
+        <div id="departments" class="departments"></div>
+      </div>
+      <div id="mix" class="mix-grid"></div>
+    </section>
+
+    <div class="bottom">
+      <section class="panel rank-panel" aria-labelledby="staff-title">
+        <div class="section-head">
+          <h2 id="staff-title">员工全景进度榜</h2>
+          <div id="filters" class="switch" role="group" aria-label="员工部门">
+            <button type="button" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-filter="coach" aria-pressed="false">泳训</button>
+            <button type="button" data-filter="sales" aria-pressed="false">会籍</button>
+          </div>
+        </div>
+        <p id="staff-period" class="subtle"></p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="员工进度与过程工作量">
+          <table>
+            <thead><tr>
+              <th scope="col">排名</th><th scope="col">员工</th><th scope="col">目标（元）</th>
+              <th scope="col">实绩（元）</th><th scope="col">完成率</th><th scope="col">缺口（元）</th>
+              <th scope="col">已填报</th><th scope="col">过程工作量</th>
+            </tr></thead>
+            <tbody id="ranking"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="audit-title">
+        <div class="section-head"><h2 id="audit-title">数据体检与异常</h2></div>
+        <div id="audit" class="audit-grid"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+  'use strict';
+
+  const DEPARTMENTS = [
+    { name: '泳训部', role: 'coach', color: '#a78bfa', product: '产品' },
+    { name: '会籍部', role: 'sales', color: '#22d3ee', product: '卡型' },
+  ];
+  const TIERS = [100, 110, 120, 130, 140];
+  const ANNUAL_TARGETS = {
+    '泳训部': [0, 0, 0, 0, 0],
+    '会籍部': [0, 0, 0, 0, 0],
+    // 市场部为半年目标；140% 档 H1 350,000 元、H2 1,050,000 元。
+    '市场部': [0, 0, 0, 0, 0],
+    '健身部': [0, 0, 0, 0, 0],
+  };
+  const ANNUAL_PERSONAL_TARGETS = {};
+  const VIEWS = {
+    month: { start: '2026-12-01', end: '2027-01-01', targetPeriod: '2026-12' },
+    year: { start: '2027-01-01', end: '2028-01-01' },
+  };
+  const $ = id => document.getElementById(id);
+  const formatInt = new Intl.NumberFormat('zh-CN');
+  const formatSyncTime = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+  const dayMs = 86400000;
+  const asDate = key => new Date(key + 'T00:00:00Z');
+  const dayDistance = (start, end) => (asDate(end) - asDate(start)) / dayMs;
+  const shiftDay = (day, distance) => new Date(+asDate(day) + distance * dayMs).toISOString().slice(0, 10);
+  const nextMonth = key => {
+    const day = asDate(key);
+    day.setUTCMonth(day.getUTCMonth() + 1);
+    return day.toISOString().slice(0, 10);
+  };
+  const absolute = value => value < 0n ? -value : value;
+  const missing = (actual, goal) => goal == null ? null : goal > actual ? goal - actual : 0n;
+  const rate = (actual, goal) => goal > 0n ? Number(actual) / Number(goal) : null;
+  const percent = value => value == null ? '—' : (value * 100).toFixed(1) + '%';
+  const width = value => Math.min(100, Math.max(0, (value || 0) * 100)) + '%';
+  const countFormat = value => formatInt.format(value);
+  let currentView = 'month';
+  let currentFilter = 'all';
+  let requestId = 0;
+  let model;
+  let trend;
+
+  // PostgREST 将金额转为十进制文本。先对齐小数位，再以整数累加和求差。
+  function moneyFormat(values) {
+    const decimals = value => (String(value).split('.')[1] || '').length;
+    const scale = values.reduce((max, value) => Math.max(max, decimals(value)), 0);
+    const factor = 10n ** BigInt(scale);
+    const parse = value => {
+      const [whole, fraction = ''] = String(value).split('.');
+      const digits = whole + fraction.padEnd(scale, '0');
+      return BigInt(digits);
+    };
+    const text = value => {
+      if (value == null) return '—';
+      const digits = absolute(value);
+      const fraction = (digits % factor).toString().padStart(scale, '0').replace(/0+$/, '');
+      const whole = formatInt.format(digits / factor);
+      return (value < 0n ? '−' : '') + whole + (fraction ? '.' + fraction : '');
+    };
+    return { parse, text, chart: value => Number(value) / Number(factor) };
+  }
+
+  function progress(value) {
+    return `<div class="track" aria-hidden="true"><i style="--width:${width(value)}"></i></div>`;
+  }
+
+  async function readPages(query) {
+    const rows = [];
+    const size = 500;
+    while (true) {
+      const { data, error } = await query().range(rows.length, rows.length + size - 1);
+      if (error) throw new Error(error.message);
+      rows.push(...data);
+      if (data.length < size) return rows;
+    }
+  }
+
+  async function load(view, today) {
+    const db = window.cloud.database;
+    const period = VIEWS[view];
+    const todayInView = today < period.start ? period.start : today >= period.end ? shiftDay(period.end, -1) : today;
+    const workMonth = todayInView.slice(0, 7) + '-01';
+    const yesterday = shiftDay(today, -1);
+    const [deals, staff, targets, logs, yesterdayLogs, metaRows] = await Promise.all([
+      readPages(() => db.from('wecom_deals').select('dept,staff_name,deal_date,product,card_type,attribute,amount::text')
+        .gte('deal_date', period.start).lt('deal_date', period.end).order('id')),
+      readPages(() => db.from('staff').select('id,name,role,active,is_test').order('id')),
+      period.targetPeriod ? readPages(() => db.from('targets').select('scope,staff_id,dept,target_value::text')
+        .eq('period', period.targetPeriod).eq('metric', '业绩').order('id')) : [],
+      readPages(() => db.from('worklogs').select('staff_name,log_date,metrics')
+        .gte('log_date', workMonth).lt('log_date', nextMonth(workMonth)).order('id')),
+      readPages(() => db.from('worklogs').select('staff_name').eq('log_date', yesterday).order('id')),
+      readPages(() => db.from('wecom_sync_meta').select('value').eq('key', 'deals_last_sync').order('key')),
+    ]);
+    const meta = metaRows[0]?.value;
+    const anomalies = meta?.anomalies || {};
+    const decimal = moneyFormat([
+      ...deals.map(deal => deal.amount), ...targets.map(target => target.target_value),
+      ...Object.values(ANNUAL_PERSONAL_TARGETS),
+      ...(anomalies.daily_variance || []).flatMap(entry => [entry.daily_amount, entry.reported_amount, entry.difference]),
+    ]);
+    const deptGoals = new Map(targets.filter(row => row.scope === 'dept' && row.target_value != null)
+      .map(row => [row.dept, decimal.parse(row.target_value)]));
+    const personGoals = new Map(targets.filter(row => row.scope === 'person' && row.target_value != null)
+      .map(row => [row.staff_id, decimal.parse(row.target_value)]));
+    const active = staff.filter(person => person.active === true && person.is_test === false && !window.isTestStaff(person));
+    const tests = new Set(staff.filter(window.isTestStaff).map(person => person.name));
+    const eligibleDeals = deals.filter(deal => !tests.has(deal.staff_name) && !window.isTestStaff(deal));
+    const summaries = DEPARTMENTS.map(dept => ({
+      ...dept,
+      goal: view === 'year' ? decimal.parse(ANNUAL_TARGETS[dept.name][0]) : deptGoals.get(dept.name),
+      actual: 0n, count: 0, days: new Map(), employees: new Map(), products: new Map(),
+      types: new Map([['新客', 0], ['老客', 0], ['未标注', 0]]),
+    }));
+    const byDepartment = new Map(summaries.map(dept => [dept.name, dept]));
+    for (const deal of eligibleDeals) {
+      const dept = byDepartment.get(deal.dept);
+      if (!dept) continue;
+      const amount = decimal.parse(deal.amount);
+      dept.actual += amount;
+      dept.count++;
+      increment(dept.days, deal.deal_date, amount);
+      increment(dept.employees, deal.staff_name, amount);
+      increment(dept.products, deal.product?.trim() || deal.card_type?.trim() || '未标注', amount);
+      const label = deal.attribute?.trim() || '未标注';
+      dept.types.set(label, (dept.types.get(label) || 0) + 1);
+    }
+    const workByStaff = summarizeWork(logs, new Map(staff.map(person => [person.name, person.role])));
+    const byRole = new Map(summaries.map(dept => [dept.role, dept]));
+    const ranking = staff.filter(person => {
+      const dept = byRole.get(person.role);
+      return dept && !window.isTestStaff(person) && (person.active || dept.employees.has(person.name));
+    }).map(person => {
+      const dept = byRole.get(person.role);
+      const annualGoal = ANNUAL_PERSONAL_TARGETS[person.name];
+      const goal = view === 'year' ? (annualGoal == null ? null : decimal.parse(annualGoal)) : personGoals.get(person.id);
+      const actual = dept.employees.get(person.name) ?? 0n;
+      return { ...person, dept, goal, actual, work: workByStaff.get(person.name) };
+    }).sort((a, b) => compareMoney(b.actual, a.actual) || a.name.localeCompare(b.name, 'zh-CN'));
+    const filedYesterday = new Set(yesterdayLogs.map(log => log.staff_name));
+    return {
+      view, period, today, yesterday, workMonth, decimal, summaries, ranking, meta, anomalies,
+      missed: active.filter(person => !filedYesterday.has(person.name)),
+    };
+  }
+
+  function increment(map, key, value) {
+    map.set(key, (map.get(key) ?? 0n) + value);
+  }
+
+  function compareMoney(a, b) {
+    return a === b ? 0 : a > b ? 1 : -1;
+  }
+
+  function summarizeWork(logs, roles) {
+    const latest = new Map();
+    // 按主键升序读取。同一员工同日若有多行，使用最后一行。
+    for (const log of logs) latest.set(JSON.stringify([log.staff_name, log.log_date]), log);
+    const staff = new Map();
+    for (const { staff_name, metrics } of latest.values()) {
+      if (!staff.has(staff_name)) staff.set(staff_name, { days: 0, metrics: new Map() });
+      const work = staff.get(staff_name);
+      work.days++;
+      for (const [key, value] of Object.entries(window.normalizeWorkloadMetrics(roles.get(staff_name), metrics))) {
+        if (value != null && value !== '' && Number.isFinite(Number(value))) {
+          work.metrics.set(key, (work.metrics.get(key) || 0) + Number(value));
+        }
+      }
+    }
+    return staff;
+  }
+
+  function renderOverview(data) {
+    const { view, period, today, summaries, decimal } = data;
+    const beforeStart = today < period.start;
+    const actual = summaries.reduce((total, dept) => total + dept.actual, 0n);
+    const goal = summaries.every(dept => dept.goal != null)
+      ? summaries.reduce((total, dept) => total + dept.goal, 0n) : null;
+    const completion = rate(actual, goal);
+    const totalDays = dayDistance(period.start, period.end);
+    const elapsedDays = Math.max(0, Math.min(totalDays, dayDistance(period.start, today)));
+    const timeProgress = elapsedDays / totalDays;
+    const lagging = completion != null && completion < timeProgress;
+    $('period').textContent = `${period.start} 至 ${shiftDay(period.end, -1)}`;
+    $('actual').textContent = decimal.text(actual);
+    $('goal').textContent = goal == null ? '待配置' : decimal.text(goal);
+    $('completion').textContent = percent(completion);
+    $('gap').textContent = decimal.text(missing(actual, goal));
+    $('pace').classList.toggle('warning', lagging);
+    let paceLabel = '当前达到时间进度';
+    if (beforeStart) paceLabel = view === 'year' ? '2027 年度未开始' : '测试月未开始';
+    else if (completion == null) paceLabel = '当前目标待配置';
+    else if (lagging) paceLabel = `落后时间进度 ${((timeProgress - completion) * 100).toFixed(1)} 个百分点`;
+    $('pace').innerHTML = `
+      <div class="pace-label"><strong>${paceLabel}</strong><span class="subtle">上海时间已过 ${elapsedDays} / ${totalDays} 天</span></div>
+      <div class="pace-label">
+        <span>业绩 ${percent(completion)}</span><span class="pace-text">时间 ${percent(timeProgress)}</span>
+        <div class="pace-progress" style="width:100%">
+          ${progress(completion)}<i class="marker" aria-hidden="true" style="--width:${width(timeProgress)}"></i>
+        </div>
+      </div>`;
+    $('annual').hidden = view !== 'year';
+    if (view !== 'year') return;
+    const levels = TIERS.map((tier, index) => {
+      const goals = summaries.map(dept => decimal.parse(ANNUAL_TARGETS[dept.name][index]));
+      return { tier, goals, total: goals.reduce((sum, value) => sum + value, 0n) };
+    });
+    const next = levels.find(level => actual < level.total);
+    $('annual').innerHTML = `
+      <div class="row"><h3>年度目标五档</h3><span class="subtle">${next
+        ? `距下一档 ${next.tier}% 还差 ${decimal.text(next.total - actual)} 元` : '已达到最高档 140%'} </span></div>
+      <div class="tiers">${levels.map(level => `
+        <article class="tier ${level === next ? 'next' : ''}">
+          <div class="row"><strong>${level.tier}%</strong><span class="subtle">完成 ${percent(rate(actual, level.total))}</span></div>
+          <div>${decimal.text(level.total)} 元</div>
+          <p class="subtle">泳训 ${decimal.text(level.goals[0])} · 会籍 ${decimal.text(level.goals[1])}</p>
+          ${progress(rate(actual, level.total))}
+        </article>`).join('')}</div>`;
+  }
+
+  function renderComparison(data) {
+    const { summaries, period, today, decimal } = data;
+    const count = summaries.reduce((total, dept) => total + dept.count, 0);
+    $('deal-count').textContent = '逐单记录 ' + countFormat(count) + ' 条';
+    $('departments').innerHTML = summaries.map(dept => `
+      <article class="dept ${dept.role}">
+        <div class="row"><h3>${dept.name}</h3><strong>${percent(rate(dept.actual, dept.goal))}</strong></div>
+        <p><strong>${decimal.text(dept.actual)}</strong> <span class="subtle">/ ${decimal.text(dept.goal)} 元</span></p>
+        ${progress(rate(dept.actual, dept.goal))}
+        <p class="subtle">缺口 ${decimal.text(missing(dept.actual, dept.goal))} · ${countFormat(dept.count)} 单</p>
+      </article>`).join('');
+    $('mix').innerHTML = summaries.map(dept => renderMix(dept, decimal)).join('');
+
+    const days = Array.from({ length: dayDistance(period.start, period.end) }, (_, index) => shiftDay(period.start, index));
+    if (!trend) trend = echarts.init($('trend'), null, { renderer: 'canvas' });
+    trend.resize();
+    trend.setOption({
+      animation: false,
+      grid: { left: 60, right: 16, top: 18, bottom: 26 },
+      tooltip: {
+        trigger: 'axis', renderMode: 'richText',
+        formatter: items => {
+          const day = days[items[0]?.dataIndex];
+          if (!day) return '';
+          return [day, ...summaries.map(dept => `${dept.name}  ${decimal.text(dept.days.get(day) ?? 0n)} 元`)].join('\n');
+        },
+      },
+      xAxis: {
+        type: 'category', data: days, boundaryGap: false,
+        axisLabel: { color: '#9bb2d4', formatter: value => value.slice(5) },
+        axisLine: { lineStyle: { color: '#365579' } },
+      },
+      yAxis: {
+        type: 'value', minInterval: 1,
+        axisLabel: { color: '#9bb2d4', formatter: value => countFormat(value) },
+        splitLine: { lineStyle: { color: '#274367', type: 'dashed' } },
+      },
+      series: summaries.map(dept => ({
+        name: dept.name, type: 'line', symbolSize: 5, showSymbol: days.length < 60, itemStyle: { color: dept.color },
+        lineStyle: { width: 2.4 }, areaStyle: { opacity: .06 },
+        data: days.map(day => dept.days.has(day) || day <= today ? decimal.chart(dept.days.get(day) ?? 0n) : null),
+      })),
+    }, true);
+  }
+
+  function renderMix(dept, decimal) {
+    const types = [...dept.types];
+    const colors = ['#4adea9', '#68b9ff', '#899bbe', '#ba9ff1'];
+    const color = index => colors[Math.min(index, colors.length - 1)];
+    const products = [...dept.products].sort((a, b) => compareMoney(b[1], a[1]) || a[0].localeCompare(b[0], 'zh-CN'));
+    const top = products.slice(0, 4);
+    if (products.length > 4) {
+      top.push(['其他（合计）', products.slice(4).reduce((total, [, amount]) => total + amount, 0n)]);
+    }
+    const largest = top.reduce((max, [, amount]) => absolute(amount) > max ? absolute(amount) : max, 0n);
+    return `
+      <article class="mix ${dept.role}">
+        <div class="row"><h3>${dept.name}</h3><span class="subtle">${countFormat(dept.count)} 条逐单记录</span></div>
+        <div class="mix-body">
+          <div>
+            <h4>成交占比（按单数）</h4>
+            <div class="segments" aria-hidden="true">${types.map(([, count], index) =>
+              `<i style="--tone:${color(index)};--width:${width(count / dept.count)}"></i>`).join('')}</div>
+            <ul class="categories">${types.map(([name, count], index) =>
+              `<li><span><i class="dot" style="--tone:${color(index)}"></i>${escHtml(name)}</span>
+                <span>${countFormat(count)} 单 · ${percent(dept.count ? count / dept.count : 0)}</span></li>`).join('')}</ul>
+          </div>
+          <div>
+            <h4>${dept.product}结构（元）</h4>
+            ${top.length ? `<ul class="products">${top.map(([name, amount]) =>
+              `<li style="--width:${width(rate(absolute(amount), largest))}"><span>${escHtml(name)}</span><span>${decimal.text(amount)}</span></li>`).join('')}</ul>`
+              : '<p class="subtle">暂无成交</p>'}
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function renderRanking(data) {
+    const { ranking, workMonth, decimal } = data;
+    const rows = ranking.filter(person => currentFilter === 'all' || person.role === currentFilter);
+    $('staff-period').textContent = `${rows.length} 人 · 填报与过程工作量统计月 ${workMonth.slice(0, 7)}`;
+    $('ranking').innerHTML = rows.map((person, index) => {
+      const { name, role, dept, goal, actual, work } = person;
+      const metrics = (window.WORKLOAD_METRICS[role] || []).filter(key => work?.metrics.has(key));
+      return `
+        <tr>
+          <td>${index + 1}</td>
+          <td><strong>${escHtml(name)}</strong><span class="staff-dept ${role}">${dept.name}</span></td>
+          <td>${goal == null ? '待配置' : decimal.text(goal)}</td>
+          <td>${decimal.text(actual)}</td>
+          <td>${percent(rate(actual, goal))}</td>
+          <td>${decimal.text(missing(actual, goal))}</td>
+          <td>${work?.days || 0} 天</td>
+          <td>${metrics.length ? `<div class="metrics">${metrics.map(key =>
+            `<span>${key} <strong>${countFormat(work.metrics.get(key))}</strong></span>`).join('')}</div>` : '—'}</td>
+        </tr>`;
+    }).join('') || '<tr><td colspan="8">暂无员工</td></tr>';
+  }
+
+  function renderAudit(data) {
+    const { meta, anomalies, missed, yesterday, decimal } = data;
+    const groups = new Map();
+    for (const person of missed) {
+      const group = DEPARTMENTS.find(dept => dept.role === person.role)?.name || '其他';
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(person.name);
+    }
+    const missedHtml = [...groups].map(([dept, names]) =>
+      `<p class="missing-group subtle"><span>${dept}</span><span>${names.map(escHtml).join('、')}</span></p>`).join('');
+    const merged = anomalies.merged_accounts || [];
+    const aliases = anomalies.account_checks || [];
+    const variances = [...(anomalies.daily_variance || [])].sort((a, b) =>
+      compareMoney(absolute(decimal.parse(b.difference)), absolute(decimal.parse(a.difference))));
+    const unknown = anomalies.unknown_staff || [];
+    $('audit').innerHTML = `
+      <article class="audit-item">
+        <h3 class="${missed.length ? 'warning' : ''}">昨日漏填 ${missed.length} 人 <span class="subtle">· ${yesterday}</span></h3>
+        ${missedHtml || '<p class="subtle">在职员工均已填报</p>'}
+      </article>
+      <article class="audit-item">
+        <h3>过滤的无人员空白行 ${meta ? countFormat(anomalies.blank_rows ?? 0) + ' 行' : '—'}</h3>
+        <p class="subtle">${meta ? `最近同步区间 ${escHtml(meta.range_start)} 至 ${escHtml(meta.range_end)}` : '暂无同步记录'}</p>
+        ${unknown.length ? `<p class="warning">花名册异常 ${unknown.length} 行</p>` : ''}
+      </article>
+      <article class="audit-item">
+        <h3>账号归并 ${meta ? '· 实际检测 ' + merged.length + ' 组多账号' : ''}</h3>
+        <ul>${aliases.map(entry => `<li>${escHtml(entry.staff_name)} · ${(entry.accounts || []).map(account =>
+          escHtml(account.name) + (account.reports ? ' ' + countFormat(account.reports) + ' 份日报' : ' 本次未出现')).join('，')}</li>`).join('')}
+        ${merged.map(entry => `<li>${escHtml(entry.staff_name)} · ${(entry.accounts || []).map(account =>
+          escHtml(account.name) + ' ' + countFormat(account.reports) + ' 份日报').join('，')}</li>`).join('')}
+        ${!aliases.length && !merged.length ? '<li>暂无归并记录</li>' : ''}</ul>
+      </article>
+      <article class="audit-item">
+        <h3>日报核验差额 ${meta ? variances.length + ' 行' : '—'}</h3>
+        <ul>${variances.length ? variances.slice(0, 5).map(entry => `
+          <li>${escHtml(entry.date)} · ${escHtml(entry.staff_name)} · ${escHtml(entry.dept)}
+            <b>${decimal.text(decimal.parse(entry.difference))} 元</b><br>
+            逐单 ${decimal.text(decimal.parse(entry.daily_amount))} · 日报 ${decimal.text(decimal.parse(entry.reported_amount))}</li>
+          `).join('') : `<li>${meta ? '逐单金额与原表日报合计一致' : '暂无核验记录'}</li>`}</ul>
+        ${variances.length > 5 ? '<p class="subtle">按绝对差额显示前 5 行</p>' : ''}
+      </article>`;
+  }
+
+  async function refresh() {
+    const id = ++requestId;
+    const status = $('status');
+    $('refresh').disabled = true;
+    status.dataset.error = 'false';
+    status.textContent = '正在读取数据…';
+    $('dashboard').hidden = true;
+    try {
+      const data = await load(currentView, window.getShanghaiDateKey(new Date()));
+      if (id !== requestId) return;
+      model = data;
+      const synced = data.meta?.synced_at;
+      $('last-sync').textContent = synced ? formatSyncTime.format(new Date(synced)) + '（北京时间）' : '暂无记录';
+      $('dashboard').hidden = false;
+      renderOverview(data);
+      renderComparison(data);
+      renderRanking(data);
+      renderAudit(data);
+      status.textContent = '';
+    } catch (error) {
+      if (id !== requestId) return;
+      $('dashboard').hidden = true;
+      $('last-sync').textContent = '读取失败';
+      status.dataset.error = 'true';
+      status.textContent = '读取数据失败，请刷新重试。' + error.message;
+    } finally {
+      if (id === requestId) $('refresh').disabled = false;
+    }
+  }
+
+  function bindSwitch(group, key, change) {
+    for (const button of $(group).querySelectorAll('button')) {
+      button.addEventListener('click', () => {
+        if (button.getAttribute('aria-pressed') === 'true') return;
+        $(group).querySelector('[aria-pressed=true]').setAttribute('aria-pressed', 'false');
+        button.setAttribute('aria-pressed', 'true');
+        change(button.dataset[key]);
+      });
+    }
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    bindSwitch('views', 'view', view => { currentView = view; refresh(); });
+    bindSwitch('filters', 'filter', filter => { currentFilter = filter; if (model) renderRanking(model); });
+    $('refresh').addEventListener('click', refresh);
+    new ResizeObserver(() => { if (trend && !$('dashboard').hidden) trend.resize(); }).observe($('trend'));
+    refresh();
+  });
+</script>
+</body>
+</html>
