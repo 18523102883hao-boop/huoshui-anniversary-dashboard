@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>28度活水馆 · 实时业绩大屏</title>
+<link rel="stylesheet" href="assets/tv-base.css?v=20261219tv4">
+<link id="modernTheme" rel="stylesheet" href="assets/modern-theme.css?v=20261219tv4">
+<link rel="stylesheet" href="assets/countdown-motion.css?v=20261219tv4">
+<link rel="stylesheet" href="assets/reference-layout.css?v=20261219tv4">
+<link rel="stylesheet" href="assets/shader-effects.css?v=20261219tv4">
+</head>
+<body>
+<div class="tv-viewport" id="tvViewport">
+  <canvas id="stars"></canvas>
+  <div class="bg-grid"></div>
+
+  <!-- 整屏舞台：默认 100% 原生满屏渲染（无 transform 缩放模糊），按 rem 精锐排版 -->
+  <div class="stage" id="stage">
+    <!-- 轻量自诊断角标：数据正常加载时完全隐藏，连续超时或接口报错时提示原因 -->
+    <div id="tvDiagBadge" class="tv-diag-badge" role="status" aria-live="polite" hidden></div>
+
+    <!-- 遥控器友好底部控制条（支持方向键切换聚焦 + 确认键/点击触发） -->
+    <div class="tv-controls" id="tvControls" role="toolbar" aria-label="大屏控制条">
+      <button id="skinToggle" class="tv-ctrl-btn" type="button" title="手动切换大屏皮肤；自动轮换每15分钟进行">🎨 换肤：经典版</button>
+      <button id="shaderToggle" class="tv-ctrl-btn" type="button" aria-pressed="true" title="开关轻量化背景动效（低配电视可关）">✨ 动效：开</button>
+      <button id="fullscreenToggle" class="tv-ctrl-btn" type="button" aria-pressed="false" title="进入或退出全屏显示（隐藏浏览器顶栏）">⛶ 全屏</button>
+      <button id="testCelebBtn" class="tv-ctrl-btn" type="button" title="本机演示喜报动效与音效（测试单，不计入正式业绩）">🎉 测试</button>
+    </div>
+
+    <!-- 浏览器拦截自动播放时的轻量提示条（仅在喜报弹出且被拦截时显示，点击后补播当前喜报音效） -->
+    <button id="audioPrompt" class="tv-audio-prompt" type="button">🔊 按遥控器确定键或点击屏幕启用喜报音效（仅在喜报弹出时响起）</button>
+
+    <header>
+      <div class="brand">
+        <div class="logo-wrap"><img src="logo.jpg" alt="28度活水馆" /></div>
+        <div>
+          <h1 id="actName">28度活水馆 · 实时业绩大屏</h1>
+          <div class="sub">
+            <span id="themeTitle">月度业绩与工作量实时监控</span>
+            <span class="sprint-badge" id="sprintBadge">业绩目标 344,680</span>
+            <span class="live"><i></i>LIVE</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="countdown" id="countdown">
+        <div class="cd-label" id="cdLabel">距本月收官</div>
+        <div class="cd-boxes">
+          <div class="cd-box day"><div class="n" id="cdD">--</div><div class="u">天</div></div>
+          <div class="cd-sep">:</div>
+          <div class="cd-box"><div class="n" id="cdH">--</div><div class="u">时</div></div>
+          <div class="cd-sep">:</div>
+          <div class="cd-box"><div class="n" id="cdM">--</div><div class="u">分</div></div>
+          <div class="cd-sep">:</div>
+          <div class="cd-box"><div class="n" id="cdS">--</div><div class="u">秒</div></div>
+        </div>
+      </div>
+
+      <div class="clock">
+        <div class="time" id="clock">--:--:--</div>
+        <div class="date" id="dateLine">----年--月--日</div>
+      </div>
+    </header>
+
+    <div class="layout">
+      <!-- KPI -->
+      <section class="kpis">
+        <div class="panel kpi big">
+          <div class="label">全馆总业绩（元） TOTAL SALES</div>
+          <div class="value" id="totalSales">0</div>
+          <div class="tbar"><i id="totalBar"></i></div>
+          <div class="foot" id="totalFoot">业绩目标 344,680</div>
+        </div>
+        <div class="panel kpi">
+          <div class="label">总完成率 PROGRESS</div>
+          <div class="prog-body">
+            <div class="ringwrap lg">
+              <svg viewBox="0 0 100 100">
+                <defs><linearGradient id="gTotal" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#a5f3fc"/></linearGradient></defs>
+                <circle class="bg" cx="50" cy="50" r="42"/>
+                <circle class="fg" id="ring" cx="50" cy="50" r="42" stroke="url(#gTotal)"/>
+              </svg>
+              <div class="pv" id="totalPct">0%</div>
+            </div>
+            <div class="prog-side">
+              <div class="gap-line">距目标还差 <b id="gap">--</b><span>·</span>剩 <span class="dl" id="daysLeft">--</span> 天</div>
+              <div class="dp-row m">
+                <span class="dp-name">会籍部</span>
+                <div class="dp-bar"><i id="dpBarM"></i></div>
+                <div class="dp-val"><b id="dpPctM">--</b><small id="dpGapM">--</small></div>
+              </div>
+              <div class="dp-row s">
+                <span class="dp-name">泳训部</span>
+                <div class="dp-bar"><i id="dpBarS"></i></div>
+                <div class="dp-val"><b id="dpPctS">--</b><small id="dpGapS">--</small></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel kpi cyan">
+          <div class="label">今日业绩（元） TODAY</div>
+          <div class="value" id="todaySales">0</div>
+          <div class="foot">今日成交 <span id="todayCount">0</span> 单<span id="todayReportStatus" hidden> · 待核对</span></div>
+        </div>
+        <div class="panel kpi green">
+          <div class="label">人均业绩（元） PER CAPITA</div>
+          <div class="value" id="avgSales">0</div>
+          <div class="foot">按 <span id="avgBase">0</span> 位有成交员工</div>
+        </div>
+        <div class="panel kpi violet">
+          <div class="label">累计成交（单） DEALS</div>
+          <div class="value" id="dealCount">0</div>
+          <div class="foot" id="dealFoot">会籍 -- · 泳训 --</div>
+        </div>
+      </section>
+
+      <!-- 部门对比（主视觉） -->
+      <section class="panel">
+        <h3>部门业绩对比 <span class="en">DEPARTMENT VS DEPARTMENT</span></h3>
+        <div class="dept-hero" id="deptHero"></div>
+      </section>
+
+      <!-- 占比：按部门分开 -->
+      <section class="panel">
+        <h3>卡种 / 课种销售占比 <span class="en">PRODUCT MIX</span></h3>
+        <div class="mix-wrap" id="mixWrap">
+          <div class="mix-cell"><div class="mix-hd"><span class="ic m"></span>会籍部 · 卡种</div>
+            <div class="mix-body"><div id="donutM"></div><div class="mix-list" id="listM"></div></div></div>
+          <div class="mix-cell"><div class="mix-hd"><span class="ic s"></span>泳训部 · 课种</div>
+            <div class="mix-body"><div id="donutS"></div><div class="mix-list" id="listS"></div></div></div>
+        </div>
+      </section>
+
+      <!-- 成交流 -->
+      <section class="panel ticker-panel">
+        <h3>实时成交流 <span class="tk-dots" id="tkDots"></span><span class="cnt" id="tkCnt"></span><span class="en">LIVE DEALS</span></h3>
+        <div id="ticker"><div class="muted-empty">还没有成交，第一单马上来！</div></div>
+      </section>
+
+      <!-- 业绩排行：双栏 -->
+      <section class="panel rank-panel">
+        <h3>业绩排行榜 <span class="cnt" id="rankCnt"></span><span class="en">TOP SALES</span></h3>
+        <div class="rank-2col">
+          <div class="rank-col">
+            <div class="rc-hd"><span class="ic m"></span>会籍部<span class="pg" id="rcM">--</span></div>
+            <div class="scrollbox" id="rankScrollM"><div class="scrollbox-in" id="rankListM"></div></div>
+          </div>
+          <div class="rank-col">
+            <div class="rc-hd"><span class="ic s"></span>泳训部<span class="pg" id="rcS">--</span></div>
+            <div class="scrollbox" id="rankScrollS"><div class="scrollbox-in" id="rankListS"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 工作量总览 -->
+      <section class="panel">
+        <h3>工作量总览 <span class="cnt" id="wlbCnt"></span><span class="sync-badge" id="wlSyncBadge">工作量同步于 --</span><span class="en">WORKLOAD</span></h3>
+        <div class="wl-brief" id="wlBrief"><div class="muted-empty">等待员工上报…</div></div>
+      </section>
+
+      <!-- 员工工作量排行 -->
+      <section class="panel">
+        <h3>员工工作量排行 <span class="cnt" id="wlDate"></span><span class="dfilter" id="wlFilter"><button type="button" data-d="" class="on">全部</button><button type="button" data-d="sales">会籍</button><button type="button" data-d="coach">泳训</button></span><span class="cnt" id="wlCnt"></span><span class="en">WORKLOAD RANK</span></h3>
+        <div class="wl-pager" id="wlPager">
+          <div class="wl-pager-title" id="wlPageTitle">加载中…</div>
+          <div class="wl-pager-dots" id="wlPageDots"></div>
+        </div>
+        <div class="scrollbox" id="wlScroll"><div class="scrollbox-in" id="wlTable"><div class="muted-empty">等待员工上报…</div></div></div>
+      </section>
+
+      <!-- 累计趋势：全宽窄带收尾 -->
+      <section class="panel trend-panel">
+        <h3>累计趋势 <span class="en">CUMULATIVE TREND</span><span class="trend-now" id="trendNow">--</span></h3>
+        <div id="trend" class="trend-canvas"></div>
+      </section>
+    </div>
+
+    <!-- 新单弹出：画面正中巨型捷报（直接位于舞台内，全屏居中零裁切） -->
+    <div id="pop" aria-live="polite">
+      <div class="fx fx-beam"></div>
+      <div class="fx fx-tube"></div>
+      <div class="fx fx-ball"></div>
+      <div class="fx fx-strobe"></div>
+      <div class="fx fx-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="card">
+        <div class="tag">🎉 新成交捷报<span class="tst" id="popTest">测试单 · 不计入统计</span></div>
+        <div class="body">
+          <div class="ava-col" id="popAva"></div>
+          <div class="info">
+            <div class="name-row"><span class="ava-name" id="popWho">--</span></div>
+            <div class="what" id="popWhat">--</div>
+            <div class="meta">
+              <div class="mi"><span class="k">属 性</span><b id="popAttr">—</b></div>
+              <div class="mi"><span class="k">时 间</span><span id="popTime">--</span></div>
+            </div>
+            <div class="amt" id="popAmt">¥0</div>
+          </div>
+          <div class="shot-col" id="popShot"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="assets/vendor/echarts.min.js?v=20261219tv4"></script>
+<script src="assets/vendor/confetti.browser.min.js?v=20261219tv4"></script>
+<script src="assets/tv-app.js?v=20261219tv4"></script>
+<script src="assets/dual-skin.js?v=20261219tv4"></script>
+<script src="assets/countdown-motion.js?v=20261219tv4"></script>
+<script src="assets/dashboard-shaders.js?v=20261219tv4"></script>
+</body>
+</html>

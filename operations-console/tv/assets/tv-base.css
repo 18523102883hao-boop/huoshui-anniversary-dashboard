@@ -1,0 +1,630 @@
+:root{
+    --bg:#040b1d; --panel:rgba(12,26,56,.92); --line:rgba(68,162,255,.36);
+    --cyan:#22d3ee; --sky:#38bdf8; --blue:#3b82f6; --gold:#fde047; --green:#34d399;
+    --txt:#f2f8ff; --dim:#a8c5e8;
+    --c-m:#38d9f5;      /* 会籍部主色 */
+    --c-s:#b89cff;      /* 泳训部主色 */
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{font-size:16px;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden}
+  body{
+    background:var(--bg); color:var(--txt);
+    font-family:"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+    width:100vw; height:100vh; overflow:hidden; padding:0; user-select:none; -webkit-user-select:none; position:relative;
+  }
+  .tv-viewport{
+    position:fixed; top:0; right:0; bottom:0; left:0;
+    width:100vw; height:100vh; overflow:hidden;
+    background:
+      radial-gradient(ellipse 65% 55% at 14% 0%,rgba(14,74,142,.42),transparent 70%),
+      radial-gradient(ellipse 55% 50% at 88% 92%,rgba(34,54,126,.36),transparent 70%),
+      var(--bg);
+  }
+  /* 默认 100% 原生满屏渲染（无 transform scale 模糊与左右黑边），通过 html font-size (rem) 精锐缩放。
+     若极端老浏览器强制 12px 最小字号，则由 JS 自动切到 .stage-scaled 宽幅铺满模式。 */
+  .stage{position:relative;width:100%;height:100%;overflow:hidden;
+    display:flex;flex-direction:column;box-sizing:border-box;padding:0.625rem 0.875rem}
+  .stage.stage-scaled{position:absolute;left:0;top:0;height:67.5rem;
+    -webkit-transform-origin:0 0;transform-origin:0 0}
+
+  /* ===== 轻量化背景层（零大面积 blur/scan 重绘） ===== */
+  #stars{position:fixed;top:0;right:0;bottom:0;left:0;z-index:0;pointer-events:none}
+  .bg-grid{position:fixed;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:0;opacity:.34;
+    background-image:
+      linear-gradient(rgba(56,189,248,.07) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(56,189,248,.07) 1px,transparent 1px);
+    background-size:2.75rem 2.75rem}
+
+  /* ===== 顶栏（显式 margin 兼容老版 Android TV WebView 无 flex gap） ===== */
+  header{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;height:4.5rem;margin-bottom:0.45rem;flex:none}
+  .brand{display:flex;align-items:center;min-width:0}
+  .brand>*+*{margin-left:0.9rem}
+  .logo-wrap{position:relative;width:3.35rem;height:3.35rem;flex:none;border-radius:0.5rem;padding:2px;
+    background:linear-gradient(135deg,var(--cyan),rgba(251,191,36,.85))}
+  .logo-wrap img{position:relative;z-index:1;width:100%;height:100%;border-radius:0.375rem;
+    object-fit:contain;background:#fff;display:block}
+  .brand h1{font-size:1.75rem;letter-spacing:1.5px;font-weight:900;color:#eef7ff;
+    text-shadow:0 1px 0.75rem rgba(56,189,248,.28)}
+  .brand .sub{font-size:0.84rem;color:var(--dim);letter-spacing:0.2rem;margin-top:0.2rem}
+  .live{display:inline-flex;align-items:center;margin-left:0.625rem;padding:0.15rem 0.6rem;border-radius:999px;
+    border:1px solid rgba(52,211,153,.6);color:var(--green);font-size:0.75rem;letter-spacing:1.5px;vertical-align:middle}
+  .live i{width:0.5rem;height:0.5rem;border-radius:50%;background:var(--green);margin-right:0.35rem}
+
+  /* 倒计时：单行紧凑布局，高度确定，不会被 header 裁切
+     数字与单位横向并排（22天 11时 35分 22秒），整体放大突出紧迫感 */
+  .countdown{display:flex;align-items:center;flex:none}
+  .countdown>*+*{margin-left:0.75rem}
+  .countdown .cd-label{font-size:0.8125rem;color:#ff8a8a;letter-spacing:0.1875rem;font-weight:700;
+    writing-mode:horizontal-tb;white-space:nowrap;padding:0.3125rem 0.625rem;border-radius:0.4375rem;
+    background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.35)}
+  .cd-boxes{display:flex;align-items:center}
+  .cd-boxes>*+*{margin-left:0.375rem}
+  .cd-box{position:relative;display:flex;align-items:baseline;min-width:3.625rem;
+    padding:0.375rem 0.625rem 0.4375rem;justify-content:center;border-radius:0.5625rem;
+    background:linear-gradient(180deg,rgba(76,20,20,.9),rgba(38,10,12,.95));
+    border:1px solid rgba(239,68,68,.5);
+    box-shadow:inset 0 1px 0 rgba(255,180,180,.2),0 0 1rem rgba(239,68,68,.22)}
+  .cd-box>*+*{margin-left:0.1875rem}
+  .cd-box .n{font-size:2.0625rem;font-weight:900;font-variant-numeric:tabular-nums;line-height:1;
+    color:#ffe4e6;text-shadow:0 1px 0.5rem rgba(239,68,68,.35)}
+  .cd-box .u{font-size:0.8125rem;color:#fca5a5;letter-spacing:1px}
+  .cd-sep{font-size:1.5rem;font-weight:900;color:#f87171;opacity:.82;padding-bottom:0.3125rem}
+  .cd-box.day{min-width:4.75rem}
+  .cd-box.day .n{color:#fecaca}
+  .countdown.u-urgent .cd-label{background:rgba(239,68,68,.26);border-color:rgba(239,68,68,.65)}
+  .countdown.u-critical .cd-label{background:rgba(239,68,68,.34);border-color:rgba(248,113,113,.85);color:#fff}
+
+  .clock{text-align:right}
+  .clock .time{font-size:1.75rem;font-weight:800;font-variant-numeric:tabular-nums;color:#bae6fd;
+    text-shadow:0 0 1.125rem rgba(56,189,248,.45)}
+  .clock .date{font-size:0.8125rem;color:var(--dim);letter-spacing:2px;margin-top:2px}
+
+  /* 布局（6 行，基于固定 1920×1080 舞台）
+     R1 KPI 常驻（压缩高度）| R2 部门对比 + 分部门占比（占比区更宽，数字完整展示）
+     R3 实时成交流（双排紧凑，压缩高度让位给排行榜）
+     R4 业绩排行榜（全宽，最高权重，重点突出）
+     R5 工作量总览 + 工作量排行
+     R6 累计趋势（压缩为全宽窄带收尾）
+     各行给足高度，内容不再因视口矮而被压扁——矮屏由整屏缩放统一解决
+     列比例：占比区从 1fr 加宽到 1.28fr，部门对比相应收窄消除内部空余 */
+  /* 行高不再加高成交流（其他板块已拥挤），R12 保持原比例：
+     成交流维持 126fr，靠卡内字号/行数适配 2 条大卡 */
+  .layout{position:relative;z-index:2;flex:1;min-height:0;display:grid;grid-template-columns:1.1fr 1.28fr;
+    grid-template-rows:auto 196fr 126fr 188fr 264fr 116fr;
+    margin-bottom:2.5rem;
+    grid-gap:0.625rem;gap:0.625rem}
+
+  /* ===== HUD 面板 ===== */
+  .panel{position:relative;border-radius:0.6875rem;padding:0.5rem 0.75rem;overflow:hidden;
+    border:1px solid var(--line);
+    background:linear-gradient(165deg,rgba(15,32,68,.92),rgba(7,16,38,.94));
+    box-shadow:inset 0 1px 0 rgba(125,211,252,.18),0 0.25rem 0.875rem rgba(0,0,0,.35)}
+  .panel::before{content:"";position:absolute;top:0;left:12%;right:12%;height:1px;
+    background:linear-gradient(90deg,transparent,rgba(125,211,252,.78),transparent)}
+  .panel::after{display:none}
+  .panel h3{font-size:0.875rem;color:#c7defa;font-weight:700;letter-spacing:1.5px;margin-bottom:0.32rem;
+    display:flex;align-items:center}
+  .panel h3>*+*{margin-left:0.45rem}
+  .panel h3::before{content:"";width:0.25rem;height:0.875rem;border-radius:2px;margin-right:0.45rem;
+    background:linear-gradient(180deg,var(--cyan),var(--blue))}
+  .panel h3 .en{margin-left:auto;font-size:0.625rem;color:rgba(168,197,232,.68);letter-spacing:1.5px;font-weight:400}
+  /* 计数徽标：明确告知"共 N 条"，杜绝静默截断造成的误读 */
+  .cnt{font-size:0.625rem;color:var(--dim);letter-spacing:0.03rem;padding:1px 0.4375rem;border-radius:0.5rem;font-weight:600;
+    background:rgba(126,156,201,.12);border:1px solid rgba(126,156,201,.2);white-space:nowrap}
+  .cnt b{color:var(--cyan);font-weight:800;font-variant-numeric:tabular-nums}
+  .cnt.full b{color:var(--green)}
+  /* 部门筛选 */
+  .dfilter{display:flex;gap:0.25rem}
+  .dfilter button{font-size:0.6563rem;padding:2px 0.5rem;border-radius:0.4375rem;cursor:pointer;font-family:inherit;
+    background:rgba(126,156,201,.10);border:1px solid rgba(126,156,201,.22);color:var(--dim);letter-spacing:0.03rem}
+  .dfilter button.on{background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;
+    border-color:transparent;font-weight:700;box-shadow:0 0 0.625rem rgba(56,189,248,.35)}
+
+  /* ===== 超量数据：无缝自动轮播 =====
+     思路：不缩字号硬塞，而是让列表匀速滚动 + 鼠标悬停暂停 + 上下边缘渐隐 */
+  .scrollbox{height:calc(100% - 1.65rem);overflow:hidden;position:relative}
+  .scrollbox-in{will-change:transform;-webkit-backface-visibility:hidden;backface-visibility:hidden}
+  .scrollbox:hover .scrollbox-in{animation-play-state:paused}
+  @keyframes marquee{from{-webkit-transform:translate3d(0,0,0);transform:translate3d(0,0,0)}to{-webkit-transform:translate3d(0,-50%,0);transform:translate3d(0,-50%,0)}}
+  /* 轮播进度点 */
+  .tk-dots{display:inline-flex;align-items:center}
+  .tk-dots i{width:0.3125rem;height:0.3125rem;border-radius:50%;background:rgba(168,197,232,.36);margin-right:0.25rem}
+  .tk-dots i.on{background:var(--cyan)}
+
+  /* ===== 累计趋势迷你带 ===== */
+  /* 将累计汇总放在标题右侧偏左位置，彻底避免被右下角遥控控制条遮挡 */
+  .trend-panel{grid-column:1/3}
+  .trend-panel h3{font-size:0.78rem;letter-spacing:1.2px;margin-bottom:2px}
+  .trend-panel h3::before{height:0.6875rem}
+  .trend-panel .en{margin-left:0.5rem}
+  .trend-panel .trend-now{margin-left:0.875rem;font-size:0.72rem;color:var(--cyan);font-weight:800;
+    font-variant-numeric:tabular-nums}
+
+  /* ===== KPI 区 =====
+     R11：列宽保持原有平衡（不加宽），把功夫花在格内空间的利用上——
+     总完成率格升级为"进度中枢"：总环 + 会籍/泳训双部门进度条；
+     全馆总业绩格内嵌总进度条，让"目标199万"从一行小字变成可视化进度 */
+  .kpis{grid-column:1/3;display:grid;grid-template-columns:1.8fr 1.2fr 1fr 1fr 1fr;grid-gap:0.6875rem;gap:0.6875rem}
+  .kpi{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center}
+  .kpi .label{font-size:0.75rem;color:var(--dim);letter-spacing:1.5px;display:flex;align-items:center;gap:0.375rem}
+  .kpi .label::before{content:"◈";color:var(--cyan);font-size:0.6875rem}
+  .kpi .value{font-size:1.6875rem;font-weight:900;font-variant-numeric:tabular-nums;margin-top:2px;line-height:1.1;color:#f4f9ff}
+  .kpi.big .value{font-size:2.4rem;color:#fde047;text-shadow:0 1px 0.75rem rgba(251,191,36,.32)}
+  .kpi.cyan .value{color:#38e0f8}
+  .kpi.green .value{color:#4ade80}
+  .kpi.violet .value{color:#c4b5fd}
+  .kpi .foot{font-size:0.72rem;color:var(--dim);margin-top:0.1875rem;letter-spacing:0.5px}
+  /* 全馆总业绩：静态高亮进度条（零 stripes 持续重绘） */
+  .kpi .tbar{width:84%;height:0.5rem;margin-top:0.375rem;border-radius:0.3125rem;overflow:hidden;
+    background:rgba(126,156,201,.18)}
+  .kpi .tbar i{display:block;height:100%;border-radius:0.3125rem;width:0;
+    background:linear-gradient(90deg,#f59e0b,#fde047);transition:width .6s ease}
+  .ring-wrap{display:flex;align-items:center;gap:0.75rem;justify-content:center}
+  .ringwrap{position:relative;width:3.5rem;height:3.5rem;flex:none}
+  .ringwrap svg{width:100%;height:100%;transform:rotate(-90deg)}
+  .ringwrap .bg{fill:none;stroke:rgba(126,156,201,.15);stroke-width:10}
+  .ringwrap .fg{fill:none;stroke-width:10;stroke-linecap:round;
+    transition:stroke-dashoffset .9s ease}
+  .ringwrap .pv{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;
+    font-size:0.9375rem;font-weight:900;color:#a5f3fc;text-shadow:0 0 0.875rem rgba(34,211,238,.5)}
+  .ring-meta .t{font-size:0.6875rem;color:var(--dim)}
+  .ring-meta .gap{font-size:1.0625rem;font-weight:900;color:var(--gold);margin-top:2px;
+    text-shadow:0 0 0.875rem rgba(251,191,36,.35)}
+
+  /* 总完成率"进度中枢"：大环居左，右侧纵排【距目标还差】+ 会籍/泳训双部门进度条 */
+  .prog-body{display:flex;align-items:center;justify-content:center;width:100%;min-width:0}
+  .prog-body>*+*{margin-left:0.875rem}
+  .ringwrap.lg{width:4.25rem;height:4.25rem}
+  .ringwrap.lg .pv{font-size:1rem}
+  .prog-side{flex:1;min-width:0;display:flex;flex-direction:column;max-width:18.75rem}
+  .prog-side>*+*{margin-top:0.375rem}
+  .gap-line{font-size:0.6875rem;color:var(--dim);letter-spacing:0.03rem;display:flex;align-items:baseline;
+    padding-bottom:0.25rem;border-bottom:1px dashed rgba(126,156,201,.22)}
+  .gap-line>*+*{margin-left:0.3125rem}
+  .gap-line b{font-size:1rem;font-weight:900;color:var(--gold);font-variant-numeric:tabular-nums;
+    text-shadow:0 0 0.75rem rgba(251,191,36,.35)}
+  .gap-line .dl{color:#a5f3fc;font-weight:800}
+  .dp-row{display:grid;grid-template-columns:2.75rem minmax(0,1fr) 4.875rem;align-items:center;grid-gap:0.5rem;gap:0.5rem}
+  .dp-row.m{--dc:var(--c-m)} .dp-row.s{--dc:var(--c-s)}
+  .dp-name{font-size:0.75rem;font-weight:900;color:var(--dc);letter-spacing:1px;text-align:center}
+  .dp-bar{height:0.625rem;border-radius:0.375rem;background:rgba(126,156,201,.14);overflow:hidden;
+    box-shadow:inset 0 1px 0.1875rem rgba(0,0,0,.4)}
+  .dp-bar i{display:block;height:100%;border-radius:0.375rem;width:0;position:relative;
+    background:linear-gradient(90deg,var(--dc),#e0f2fe);transition:width .6s ease}
+  .dp-val{text-align:right;line-height:1.15;min-width:0}
+  .dp-val b{display:block;font-size:0.8438rem;font-weight:900;color:var(--dc);font-variant-numeric:tabular-nums;
+    text-shadow:0 0 0.625rem var(--dc)}
+  .dp-val small{display:block;font-size:0.5938rem;color:var(--dim);font-variant-numeric:tabular-nums}
+
+  /* ===== 部门对比（主视觉） =====
+     压缩内距与字号消除空余，金额+完成率环作为一组居中展示 */
+  .dept-hero{display:grid;grid-template-columns:1fr 1fr;grid-gap:0.625rem;gap:0.625rem;height:calc(100% - 1.5rem)}
+  .dcard{position:relative;border-radius:0.6875rem;padding:0.5rem 0.625rem;overflow:hidden;
+    display:flex;flex-direction:column;justify-content:space-between;min-height:0;
+    border:1px solid rgba(56,150,255,.18);
+    background:linear-gradient(155deg,rgba(20,44,88,.72),rgba(8,18,40,.8))}
+  .dcard::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;
+    background:linear-gradient(90deg,transparent,var(--dc),transparent)}
+  .dcard::after{content:"";position:absolute;right:-1.875rem;top:-1.875rem;width:8.125rem;height:8.125rem;border-radius:50%;
+    background:radial-gradient(circle,var(--dc) 0%,transparent 70%);opacity:.13}
+  .dcard.m{--dc:var(--c-m)} .dcard.s{--dc:var(--c-s)}
+  .dc-top{display:flex;align-items:center;justify-content:space-between;gap:0.5rem}
+  .dc-name{font-size:1rem;font-weight:900;color:#e6f2ff;letter-spacing:1px;display:flex;align-items:center;gap:0.4375rem}
+  .dc-name::before{content:"";width:0.5625rem;height:0.5625rem;border-radius:2px;background:var(--dc);
+    box-shadow:0 0 0.75rem var(--dc)}
+  .dc-badge{font-size:0.6875rem;color:var(--dim);padding:2px 0.5rem;border-radius:1.25rem;
+    background:rgba(126,156,201,.12);border:1px solid rgba(126,156,201,.2)}
+  .dc-main{display:flex;align-items:center;justify-content:center;gap:1.375rem;margin:1px 0}
+  .dc-amt{text-align:center}
+  .dc-amt .lab{font-size:0.6563rem;color:var(--dim);letter-spacing:1.5px}
+  .dc-amt .n{font-size:1.72rem;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.05;color:var(--dc)}
+  .dc-amt .u{font-size:0.75rem;color:var(--dim);margin-left:0.25rem}
+  .dcard .ringwrap{width:2.875rem;height:2.875rem}
+  .dcard .ringwrap .bg{stroke-width:12}
+  .dcard .ringwrap .fg{stroke-width:12}
+  .dcard .ringwrap .pv{font-size:0.875rem;color:var(--dc)}
+  .dc-bar{position:relative;height:0.5rem;border-radius:0.375rem;background:rgba(126,156,201,.18);overflow:hidden}
+  .dc-bar i{display:block;height:100%;border-radius:0.375rem;position:relative;
+    background:linear-gradient(90deg,var(--dc),#e0f2fe);transition:width .6s ease}
+  .dc-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-gap:0.25rem;gap:0.25rem;margin-top:0.25rem;flex:none;min-width:0}
+  .dc-stats div{text-align:center;padding:2px 2px;border-radius:0.375rem;background:rgba(8,18,40,.5);
+    border:1px solid rgba(56,150,255,.10);min-width:0;overflow:hidden}
+  .dc-stats b{display:block;font-size:0.75rem;font-weight:900;font-variant-numeric:tabular-nums;color:#dbeafe}
+  .dc-stats b.hi{color:var(--dc)} .dc-stats b.gd{color:var(--green)}
+  .dc-stats span{font-size:0.5625rem;color:var(--dim);display:block;margin-top:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* ===== 排行榜 ===== */
+  /* 排行榜行做紧凑化：行高由 1.75rem 压到约 1.5rem，一屏多显示 1-2 人 */
+  #rankList{display:flex;flex-direction:column;gap:1px;height:100%}
+  /* R18：第三列宽度须容纳精确金额 "142,784.5"（0.875rem 约 4.875rem）+ 目标行 "130,000 · 34%" */
+  .rk{display:grid;grid-template-columns:1.375rem minmax(0,1fr) 7.75rem;align-items:center;grid-gap:0.5rem;gap:0.5rem;padding:0 0.4375rem;border-radius:0.375rem;
+    background:linear-gradient(90deg,rgba(56,150,255,.10),rgba(56,150,255,.02));
+    border:1px solid rgba(56,150,255,.10);transition:transform .4s,background .4s}
+  .rk .no{width:1.1875rem;height:1.1875rem;border-radius:0.3125rem;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:0.6875rem;
+    background:rgba(126,156,201,.16);color:var(--dim)}
+  .rk.top1{background:linear-gradient(90deg,rgba(251,191,36,.22),rgba(251,191,36,.03));border-color:rgba(251,191,36,.35)}
+  .rk.top1 .no{background:linear-gradient(135deg,#fef08a,#f59e0b);color:#3b2f00;box-shadow:0 0 0.875rem rgba(251,191,36,.6)}
+  .rk.top2 .no{background:linear-gradient(135deg,#f1f5f9,#94a3b8);color:#111827}
+  .rk.top3 .no{background:linear-gradient(135deg,#fdba74,#b45309);color:#2a1a00}
+  .rk .nm{font-size:0.75rem;line-height:1.05;font-weight:700;display:flex;align-items:center;gap:0.3125rem;
+    min-width:0;white-space:nowrap;overflow:hidden}
+  .rk .nm .role{font-size:0.5625rem;padding:0 0.25rem;border-radius:0.25rem;font-weight:500}
+  .rk .nm .role.coach{background:rgba(167,139,250,.18);color:var(--c-s)}
+  .rk .nm .role.sales{background:rgba(34,211,238,.16);color:var(--cyan)}
+  .rk .bar{height:2px;border-radius:2px;background:rgba(126,156,201,.15);margin-top:2px;overflow:hidden}
+  .rk .bar i{display:block;height:100%;border-radius:0.1875rem;
+    background:linear-gradient(90deg,var(--cyan),var(--blue));box-shadow:0 0 0.5rem rgba(34,211,238,.6);transition:width .6s}
+  .rk.top1 .bar i{background:linear-gradient(90deg,#fde047,#f59e0b);box-shadow:0 0 0.5rem rgba(251,191,36,.7)}
+  /* R18：金额精确到元，数值列 7.75rem（与 .rk 第三列一致），禁止省略号截断 */
+  .rk .rside{text-align:right;min-width:0;width:auto}
+  .rk .amt{font-size:0.875rem;line-height:1.05;font-weight:900;color:#bae6fd;font-variant-numeric:tabular-nums;
+    white-space:nowrap;letter-spacing:-0.03rem}
+  .rk .sub{font-size:0.5625rem;line-height:1.25;color:var(--dim);font-variant-numeric:tabular-nums;
+    white-space:nowrap}
+  .rk .sub b{color:var(--green)} .rk .sub b.low{color:var(--gold)}
+  .rk.zero{opacity:.55}
+
+  /* ===== 工作量总览 =====
+     左"昨日工作量"（最近一日报表，每晚 21:00 同步）| 右"本月累计"单独展示 */
+  .wl-brief{display:grid;grid-template-columns:1fr 1fr;grid-gap:0.5rem;gap:0.5rem;height:calc(100% - 1.75rem)}
+  .wl-sec{display:flex;flex-direction:column;min-height:0;border:1px solid rgba(56,150,255,.14);
+    border-radius:0.625rem;padding:0.375rem 0.5rem;background:rgba(10,22,48,.45);overflow:hidden}
+  .wl-sec-hd{display:flex;align-items:center;gap:0.375rem;font-size:0.6875rem;font-weight:800;letter-spacing:1px;
+    color:#cfe3ff;padding-bottom:0.25rem;margin-bottom:0.25rem;border-bottom:1px solid rgba(56,150,255,.16);flex:none}
+  .wl-sec-hd .dot{width:0.375rem;height:0.375rem;border-radius:50%;flex:none}
+  .wl-sec-hd .dt{margin-left:auto;font-size:0.5938rem;color:var(--dim);font-weight:600;letter-spacing:0.03rem}
+  .wl-sec-hd.y .dot{background:var(--green);box-shadow:0 0 0.5rem var(--green)}
+  .wl-sec-hd.m .dot{background:var(--gold);box-shadow:0 0 0.5rem var(--gold)}
+  .wl-sec-body{display:grid;grid-template-columns:1fr 1fr;grid-gap:0.375rem;gap:0.375rem;flex:1;min-height:0}
+  .wlb-col{border:1px solid rgba(56,150,255,.14);border-radius:0.5625rem;padding:0.25rem 0.4375rem;overflow:hidden;
+    background:linear-gradient(150deg,rgba(22,46,92,.55),rgba(8,18,40,.7));display:flex;flex-direction:column;min-height:0}
+  .wlb-col>.hd{display:flex;align-items:center;gap:0.3125rem;font-size:0.6875rem;font-weight:800;letter-spacing:0.03rem;
+    padding-bottom:0.1875rem;margin-bottom:0.1875rem;border-bottom:1px solid rgba(56,150,255,.16)}
+  .wlb-col>.hd .ic{font-size:0.75rem}
+  .wlb-list{display:flex;flex-direction:column;gap:1px;overflow:hidden;flex:1;min-height:0}
+  /* 泳训指标名较长（如"培训班出勤"），列宽按内容自适应，数字列固定不换行 */
+  .wlb{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;grid-gap:0.5rem;gap:0.5rem;
+    padding:1px 0.3125rem;border-radius:0.3125rem;background:rgba(56,150,255,.05)}
+  .wlb{font-size:0.6563rem;line-height:1.25}
+  .wlb .m{font-size:0.6563rem;color:#9fc0e8;letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wlb .v{font-size:0.8125rem;font-weight:900;font-variant-numeric:tabular-nums;line-height:1;text-align:right;
+    color:#e6f2ff;text-shadow:0 0 0.75rem rgba(56,189,248,.3);white-space:nowrap}
+  .wlb .v small{font-size:0.5625rem;color:var(--dim);font-weight:500;margin-left:1px}
+  .wlb.zero .v{color:#64748b;text-shadow:none}
+
+  /* 工作量分组自动轮播：页眉条 + 指标胶囊 + 总览高亮 */
+  .wl-pager{display:flex;align-items:center;justify-content:space-between;gap:0.5rem;height:1.375rem;margin-bottom:0.25rem;
+    padding:0 0.375rem;border-radius:0.375rem;background:rgba(56,150,255,.10);border:1px solid rgba(56,150,255,.18);flex:none}
+  .wl-pager-title{font-size:0.6875rem;font-weight:700;color:#cfe6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wl-pager-title b{color:var(--cyan);margin-right:0.25rem}
+  .wl-pager-title.coach b{color:var(--c-s)}
+  .wl-pager-dots{display:inline-flex;align-items:center;gap:0.3125rem;flex:none}
+  .wl-pager-dots button{width:0.4375rem;height:0.4375rem;padding:0;border:0;border-radius:50%;cursor:pointer;
+    background:rgba(126,156,201,.38);transition:transform .2s,background .2s}
+  .wl-pager-dots button.on{background:var(--cyan);box-shadow:0 0 0.5rem var(--cyan);transform:scale(1.25)}
+  .wl-pager-dots span{font-size:0.625rem;color:var(--dim);font-variant-numeric:tabular-nums;margin-left:2px}
+  .wl-chips{display:flex;flex-wrap:wrap;gap:0.25rem 0.5rem;align-items:center}
+  .wl-chip{display:inline-flex;align-items:baseline;gap:0.1875rem;padding:1px 0.375rem;border-radius:0.3125rem;
+    background:rgba(56,150,255,.10);border:1px solid rgba(56,150,255,.18);font-size:0.6563rem;color:#b8d4f4;white-space:nowrap}
+  .wl-chip b{color:#e6f5ff;font-weight:900;font-size:0.75rem;font-variant-numeric:tabular-nums}
+  .wl-chip small{color:var(--dim);font-size:0.5938rem;font-variant-numeric:tabular-nums}
+  .wl-chip.zero{opacity:.55}
+  .wl-modern-row.wl-active-metric,.wlb.wl-active-metric{background:rgba(34,211,238,.14);border-radius:0.3125rem;
+    box-shadow:inset 2px 0 0 var(--cyan)}
+  /* 工作量排行：每人一行、紧凑排版，一屏可读约 10-12 人，超出自动轮播 */
+  #wlScroll{height:calc(100% - 3.375rem)}
+  #wlTable{height:100%;display:flex;flex-direction:column;justify-content:flex-start}
+  .wl-row{display:grid;grid-template-columns:1.25rem minmax(0,1.25fr) minmax(0,2fr) 4.25rem 2.875rem;align-items:center;grid-gap:0.375rem;gap:0.375rem;
+    padding:2px 0.4375rem;border-radius:0.375rem;margin-bottom:2px;
+    background:linear-gradient(90deg,rgba(56,150,255,.09),rgba(56,150,255,.01));
+    border:1px solid rgba(56,150,255,.10)}
+  .wl-row.top1{background:linear-gradient(90deg,rgba(52,211,153,.20),rgba(52,211,153,.02));border-color:rgba(52,211,153,.32)}
+  .wl-row.top1 .no{background:linear-gradient(135deg,#6ee7b7,#059669);color:#022c22}
+  .wl-row .no{width:1.25rem;height:1.25rem;border-radius:0.3125rem;display:flex;align-items:center;justify-content:center;
+    font-weight:900;font-size:0.7188rem;background:rgba(126,156,201,.16);color:var(--dim)}
+  .wl-row .nm{font-size:0.75rem;line-height:1.1;font-weight:700;min-width:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wl-row .nm .role{font-size:0.5625rem;margin-left:0.3125rem;font-weight:400}
+  .wl-row .nm .role.coach{color:var(--c-s)} .wl-row .nm .role.sales{color:var(--cyan)}
+  /* 指标明细：单独成列，超长省略 */
+  .wl-row .det{font-size:0.5938rem;color:#8fb6e0;font-weight:400;min-width:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wl-row .tot{text-align:right;font-size:0.8438rem;font-weight:900;font-variant-numeric:tabular-nums;color:#a7f3d0}
+  .wl-row .tot small{font-size:0.625rem;color:var(--dim);font-weight:400}
+  .rate{text-align:right;font-size:0.8125rem;font-weight:900;font-variant-numeric:tabular-nums}
+  .rate .bar{height:0.25rem;border-radius:2px;background:rgba(126,156,201,.15);margin-top:0.1875rem;overflow:hidden}
+  .rate .bar i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,var(--green),#a7f3d0)}
+  .rate.r-hi{color:var(--green)} .rate.r-mid{color:var(--gold)} .rate.r-lo{color:#94a3b8}
+
+  /* ===== 占比：会籍卡种 / 泳训课种 两块并排 =====
+     每块 = 环图 + 明细列表，列表承担"哪种好卖"的判断，图只给比例直觉
+     去掉"全馆汇总"（信息与两块重复），空间让给数字完整显示 */
+  .mix-wrap{display:grid;grid-template-columns:1fr 1fr;grid-gap:0.625rem;gap:0.625rem;height:calc(100% - 1.75rem)}
+  .mix-cell{display:flex;flex-direction:column;min-height:0;border:1px solid rgba(56,150,255,.14);
+    border-radius:0.625rem;padding:0.375rem 0.4375rem;background:linear-gradient(160deg,rgba(18,40,80,.5),rgba(8,18,40,.65))}
+  .mix-hd{display:flex;align-items:center;gap:0.3125rem;font-size:0.7188rem;font-weight:800;letter-spacing:0.03rem;
+    color:#cfe3ff;padding-bottom:0.25rem;margin-bottom:0.1875rem;border-bottom:1px solid rgba(56,150,255,.13);flex:none}
+  .mix-hd .ic{width:0.5rem;height:0.5rem;border-radius:2px;flex:none}
+  .mix-hd .ic.m{background:var(--c-m);box-shadow:0 0 0.5rem var(--c-m)}
+  .mix-hd .ic.s{background:var(--c-s);box-shadow:0 0 0.5rem var(--c-s)}
+  .mix-hd .ic.a{background:var(--gold);box-shadow:0 0 0.5rem var(--gold)}
+  .mix-body{display:flex;align-items:center;flex:1;min-height:0;overflow:hidden}
+  .mix-body>*+*{margin-left:0.625rem}
+  /* 环图采用显式固定方形尺寸，兼容低版本 Android TV WebView */
+  .mix-body>div[id^="donut"]{width:6rem;height:6rem;max-width:7.375rem;flex:none}
+  /* 明细列表：名称 + 金额 + 占比条，直接回答"哪种卖得好"
+     超出容器时纵向滚动（汇总类目可能较多），保证任何产品数都不撑破面板 */
+  .mix-list{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;overflow-y:auto;
+    scrollbar-width:none;mask-image:linear-gradient(180deg,#000 92%,transparent)}
+  .mix-list::-webkit-scrollbar{width:0;height:0}
+  .mix-li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;grid-gap:0.375rem;gap:0.375rem;
+    padding:1.5px 0.375rem;border-radius:0.3125rem;background:rgba(56,150,255,.05);
+    border-left:0.1875rem solid transparent}
+  .mix-li .n{font-size:0.6875rem;color:#9fc0e8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mix-li .v{font-size:0.7188rem;font-weight:800;font-variant-numeric:tabular-nums;color:#e6f2ff;white-space:nowrap}
+  .mix-li .v small{font-weight:500;color:var(--dim);margin-left:2px}
+
+  /* ===== 业绩排行榜：全宽双栏 ===== */
+  /* 需要逐行阅读的模块优先拿高度和宽度，排行跨两列铺满 */
+  .rank-panel{grid-column:1/3}
+  .rank-panel .rank-2col{display:grid;grid-template-columns:1fr 1fr;grid-gap:0.875rem;gap:0.875rem;height:calc(100% - 1.625rem)}
+  .rank-col{display:flex;flex-direction:column;min-height:0}
+  .rc-hd{display:flex;align-items:center;gap:0.3125rem;font-size:0.7188rem;font-weight:800;letter-spacing:0.03rem;
+    color:#cfe3ff;padding:0 2px 0.25rem;flex:none;border-bottom:1px solid rgba(56,150,255,.14);margin-bottom:0.25rem}
+  .rc-hd .ic{width:0.5rem;height:0.5rem;border-radius:2px;flex:none}
+  .rc-hd .ic.m{background:var(--c-m);box-shadow:0 0 0.5rem var(--c-m)}
+  .rc-hd .ic.s{background:var(--c-s);box-shadow:0 0 0.5rem var(--c-s)}
+  .rc-hd .pg{margin-left:auto;font-size:0.625rem;color:var(--dim);font-weight:600}
+  .rank-col .scrollbox{height:100%}
+
+  /* ===== 成交流（R12：每屏仅 2 条大卡左右并排，循环播放历史成交）
+     高度受限（126fr ≈ 7.5rem），故卡内压成两行：上行"员工+金额"、下行"卡种·客户·时间"，
+     横向空间充足故信息不折行，字号仍保持醒目 ===== */
+  .ticker-panel{grid-column:1/3;height:100%}
+  #ticker{height:calc(100% - 1.625rem);display:grid;grid-template-columns:1fr 1fr;grid-gap:0.75rem;gap:0.75rem}
+  #ticker.pageflip{animation:pageIn .28s ease-out}
+  @keyframes pageIn{from{opacity:.72;-webkit-transform:translate3d(0.75rem,0,0);transform:translate3d(0.75rem,0,0)}to{opacity:1;-webkit-transform:translate3d(0,0,0);transform:translate3d(0,0,0)}}
+  .tk2{position:relative;display:flex;flex-direction:column;justify-content:center;gap:0.4375rem;min-height:0;
+    padding:0.5rem 1.25rem 0.5rem 1rem;border-radius:0.6875rem;overflow:hidden;
+    background:linear-gradient(135deg,rgba(20,44,88,.55),rgba(8,18,40,.68));
+    border:1px solid rgba(56,150,255,.18)}
+  .tk2::before{content:"";position:absolute;left:0;top:0;bottom:0;width:0.25rem;
+    background:var(--dc);box-shadow:0 0 1rem var(--dc)}
+  .tk2.m{--dc:var(--c-m)} .tk2.s{--dc:var(--c-s)}
+  .tk2.solo{grid-column:1/3}
+  .tk2 .r1{display:flex;align-items:baseline;gap:0.625rem;min-width:0;line-height:1.15}
+  .tk2 .dot{width:0.5rem;height:0.5rem;border-radius:50%;background:var(--green);
+    box-shadow:0 0 0.625rem var(--green);flex:none;align-self:center}
+  .tk2 .dept{font-size:0.7188rem;font-weight:800;color:var(--dc);letter-spacing:1px;flex:none}
+  /* R25：测试单角标（滚动成交流卡片）—— 不刺眼，便于区分真实/测试数据 */
+  .tk2 .tst{display:inline-block;margin-right:0.5rem;padding:2px 0.5625rem;border-radius:0.6875rem;
+    background:rgba(251,191,36,.2);border:1px solid rgba(251,191,36,.45);
+    color:#fcd34d;font-size:0.8125rem;font-weight:800;letter-spacing:1px;flex:none}
+  .tk2 .who{font-size:1.4375rem;font-weight:900;color:#eaf4ff;letter-spacing:1px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:44%}
+  .tk2 .amt{margin-left:auto;font-size:1.6875rem;font-weight:900;color:var(--gold);
+    font-variant-numeric:tabular-nums;text-shadow:0 0 1rem rgba(251,191,36,.45);white-space:nowrap;flex:none;
+    line-height:1.05}
+  .tk2 .amt small{font-size:0.8125rem;font-weight:700;margin-left:2px}
+  .tk2 .r2{display:flex;align-items:center;gap:0.625rem;min-width:0;line-height:1.2;
+    font-size:0.7813rem;color:var(--dim);font-variant-numeric:tabular-nums}
+  .tk2 .what{font-size:0.9063rem;font-weight:700;color:#9fc0e8;flex:none;max-width:52%;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tk2 .r2 .cust{color:#bae6fd;font-weight:800}
+  .tk2 .r2 .sep{color:rgba(126,156,201,.4);flex:none}
+  .tk2 .r2 .tm{margin-left:auto;flex:none}
+
+  /* ===== 新单弹出卡：画面正中的巨型捷报 =====
+     位于 1920×1080 舞台内（随整屏缩放），#pop 铺满舞台做压暗层。
+     R19：卡内改为「左侧人物 + 中部信息 + 右侧照片大区块」三段式——
+     姓名条从头像上移开（不再与开单信息重叠），照片独占右侧整块区域放大展示。 */
+  /* R27：庆祝版本主题色（每笔成交随机，随 TH_GOLD/TH_NEON/TH_STAR 主题类切换）。
+     --pa 主色（描边/光条/标题）/--pag 描边 /--pash 外发光 /--pat 文字辉光 /--mo 压暗层 */
+  #pop{--pa:#fbbf24;--pag:rgba(251,191,36,.65);--pash:rgba(251,191,36,.28);--pat:rgba(251,191,36,.5);
+    --mo:rgba(2,6,18,.58);
+    position:absolute;top:0;right:0;bottom:0;left:0;z-index:70;display:flex;align-items:center;justify-content:center;
+    background:var(--mo);opacity:0;pointer-events:none;transition:opacity .5s ease}
+  #pop.show{opacity:1}
+  #pop.th-neon{--pa:#f472b6;--pag:rgba(244,114,182,.7);--pash:rgba(244,114,182,.32);--pat:rgba(244,114,182,.55);
+    --mo:radial-gradient(80% 70% at 50% 45%,rgba(88,28,135,.42),rgba(2,6,18,.62))}
+  #pop.th-star{--pa:#34d399;--pag:rgba(52,211,153,.7);--pash:rgba(52,211,153,.32);--pat:rgba(52,211,153,.55);
+    --mo:radial-gradient(80% 70% at 50% 45%,rgba(6,78,59,.38),rgba(2,6,18,.62))}
+  /* R27 灯光氛围主题 */
+  #pop.th-disco{--pa:#ff5ce1;--pag:rgba(255,92,225,.75);--pash:rgba(255,92,225,.38);--pat:rgba(255,92,225,.6);
+    --mo:radial-gradient(80% 70% at 50% 45%,rgba(88,28,135,.5),rgba(2,6,18,.66))}
+  #pop.th-bar{--pa:#22d3ee;--pag:rgba(34,211,238,.75);--pash:rgba(34,211,238,.36);--pat:rgba(34,211,238,.6);
+    --mo:radial-gradient(80% 70% at 50% 45%,rgba(6,44,78,.5),rgba(2,6,18,.66))}
+  #pop.th-ktv{--pa:#f0abfc;--pag:rgba(240,171,252,.75);--pash:rgba(240,171,252,.38);--pat:rgba(240,171,252,.6);
+    --mo:radial-gradient(80% 70% at 50% 45%,rgba(49,20,110,.5),rgba(2,6,18,.66))}
+  /* R27 灯光层：默认隐藏；对应主题显示。card 抬到 z-index:1 保证内容在光束之上 */
+  #pop .card{z-index:1}
+  #pop .fx{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;display:none;z-index:0}
+  /* 迪斯科旋转光束（三束彩光左右摆动） */
+  #pop.th-disco .fx-beam{display:block;mix-blend-mode:screen;
+    background:
+      radial-gradient(38.75rem 20rem at 18% 0%,rgba(255,0,204,.42),transparent 70%),
+      radial-gradient(38.75rem 20rem at 82% 0%,rgba(0,229,255,.42),transparent 70%),
+      radial-gradient(47.5rem 22.5rem at 50% 100%,rgba(251,191,36,.34),transparent 70%);
+    animation:beamSwing 2.6s ease-in-out infinite alternate}
+  @keyframes beamSwing{from{transform:translateX(-2.875rem) scaleY(.96)}to{transform:translateX(2.875rem) scaleY(1.04)}}
+  /* 迪斯科频闪：每 1 秒左右闪两次白光（覆盖全屏，弱化不刺眼） */
+  #pop.th-disco .fx-strobe{display:block;z-index:2;background:#fff;
+    animation:strobe 1.05s steps(1) infinite}
+  @keyframes strobe{0%,84%{opacity:0}86%{opacity:.22}89%{opacity:0}92%{opacity:.30}95%{opacity:0}}
+  /* 摩登酒吧：霓虹灯管流光外圈（卡片背后旋转渐变）+ 紫色辅助光 */
+  #pop.th-bar .fx-tube{display:block;position:absolute;top:-0.1875rem;right:-0.1875rem;bottom:-0.1875rem;left:-0.1875rem;border-radius:1.8125rem;filter:blur(1rem);
+    background:conic-gradient(from 0deg,#ff2fd6,#22d3ee,#a3e635,#ff2fd6);opacity:.55;z-index:0;
+    animation:tubeSpin 3.6s linear infinite}
+  @keyframes tubeSpin{to{transform:rotate(1turn)}}
+  #pop.th-bar .fx-beam{display:block;mix-blend-mode:screen;
+    background:
+      radial-gradient(43.75rem 18.75rem at 12% 108%,rgba(168,85,247,.34),transparent 70%),
+      radial-gradient(43.75rem 18.75rem at 88% 108%,rgba(16,185,129,.3),transparent 70%)}
+  /* 星光 KTV：右上角旋转彩球 + 底部音浪柱 */
+  #pop.th-ktv .fx-ball{display:block;top:auto;right:auto;bottom:auto;left:auto;top:1.625rem;right:1.875rem;width:6rem;height:6rem;border-radius:50%;
+    background:
+      radial-gradient(circle at 26% 24%,rgba(255,255,255,.95),transparent 42%),
+      radial-gradient(circle at 68% 62%,rgba(255,255,255,.5),transparent 26%),
+      radial-gradient(circle at 42% 74%,rgba(255,255,255,.4),transparent 26%),
+      conic-gradient(from 30deg,#f5d0fe,#7c3aed,#e9d5ff,#4c1d95,#f5d0fe);
+    box-shadow:0 0 2.75rem rgba(192,132,252,.75),0 0 6.875rem rgba(192,132,252,.35);
+    animation:ballSpin 6s linear infinite;z-index:2}
+  @keyframes ballSpin{to{transform:rotate(1turn)}}
+  #pop.th-ktv .fx-wave{display:flex;position:absolute;top:auto;right:auto;bottom:auto;left:auto;left:0;right:0;bottom:1.5rem;height:8.125rem;
+    align-items:flex-end;justify-content:center;gap:0.9375rem;opacity:.9;pointer-events:none;z-index:0}
+  #pop.th-ktv .fx-wave i{width:1.625rem;height:1.625rem;border-radius:0.4375rem 0.4375rem 0 0;
+    background:linear-gradient(180deg,#e879f9,#7c3aed);box-shadow:0 0 1.125rem rgba(232,121,249,.6);
+    animation:eq .86s ease-in-out infinite}
+  #pop.th-ktv .fx-wave i:nth-child(even){background:linear-gradient(180deg,#fcd34d,#f59e0b);
+    box-shadow:0 0 1.125rem rgba(252,211,77,.6)}
+  @keyframes eq{0%,100%{height:1.75rem}50%{height:8.125rem}}
+  #pop.th-ktv .fx-wave i:nth-child(2){animation-delay:.09s;animation-duration:1.02s}
+  #pop.th-ktv .fx-wave i:nth-child(3){animation-delay:.17s;animation-duration:.74s}
+  #pop.th-ktv .fx-wave i:nth-child(4){animation-delay:.05s;animation-duration:.95s}
+  #pop.th-ktv .fx-wave i:nth-child(5){animation-delay:.21s;animation-duration:.82s}
+  #pop.th-ktv .fx-wave i:nth-child(6){animation-delay:.13s;animation-duration:1.08s}
+  #pop.th-ktv .fx-wave i:nth-child(7){animation-delay:.25s;animation-duration:.78s}
+  #pop.th-ktv .fx-wave i:nth-child(8){animation-delay:.07s;animation-duration:.9s}
+  #pop.th-ktv .fx-wave i:nth-child(9){animation-delay:.19s;animation-duration:1.05s}
+  #pop.th-ktv .fx-wave i:nth-child(10){animation-delay:.11s;animation-duration:.86s}
+  /* R22：卡宽 1720（舞台 1920 内留边）。三段：头像 360 + 信息自适应 + 方形照片 500 */
+  #pop .card{width:96rem;max-width:calc(100% - 2.5rem);max-height:calc(100% - 2.5rem);position:relative;border-radius:1.625rem;padding:1.5rem 2rem 1.375rem;overflow:hidden;text-align:center;
+    transform:scale(.55);transition:transform .6s cubic-bezier(.2,.9,.3,1.25);
+    background:
+      radial-gradient(120% 90% at 50% 0%,rgba(251,191,36,.14),transparent 55%),
+      linear-gradient(150deg,rgba(22,44,92,.97),rgba(30,22,64,.97));
+    border:2px solid var(--pag);
+    box-shadow:0 1.5rem 5.625rem rgba(0,0,0,.7),0 0 5.625rem var(--pash)}
+  #pop.show .card{transform:scale(1)}
+  /* R27：弹窗入场动效三版本（随机，不重复上一个），由 JS 加 in-pop/in-rise/in-fall */
+  #pop .card.in-pop{animation:cardPop .62s cubic-bezier(.2,.9,.3,1.25) both}
+  @keyframes cardPop{0%{transform:scale(.35);opacity:0}58%{transform:scale(1.07);opacity:1}100%{transform:scale(1)}}
+  #pop .card.in-rise{animation:cardRise .58s cubic-bezier(.2,.9,.3,1.12) both}
+  @keyframes cardRise{0%{transform:translateY(18.75rem) scale(.92);opacity:0}100%{transform:translateY(0) scale(1);opacity:1}}
+  #pop .card.in-fall{animation:cardFall .72s cubic-bezier(.2,.9,.3,1.15) both}
+  @keyframes cardFall{0%{transform:translateY(-21.25rem) rotate(-1.6deg);opacity:0}
+    62%{transform:translateY(1rem) rotate(.4deg);opacity:1}100%{transform:translateY(0) rotate(0)}}
+  /* R27 灯光主题入场：迪斯科翻转 / 霓虹点亮 / KTV 砸落回弹 */
+  #pop .card.in-flip{animation:cardFlip .72s cubic-bezier(.2,.9,.3,1.2) both}
+  @keyframes cardFlip{0%{transform:perspective(81.25rem) rotateY(92deg) scale(.96);opacity:0}
+    62%{transform:perspective(81.25rem) rotateY(-10deg) scale(1);opacity:1}100%{transform:perspective(81.25rem) rotateY(0)}}
+  #pop .card.in-neon{animation:cardNeon .8s ease-out both}
+  @keyframes cardNeon{0%{transform:scale(.9);opacity:.1;box-shadow:0 0 0 rgba(0,0,0,0)}
+    24%{opacity:.9}34%{opacity:.45;transform:scale(1.015)}48%{opacity:1}62%{opacity:.82}
+    100%{transform:scale(1);opacity:1;box-shadow:0 1.5rem 5.625rem rgba(0,0,0,.7),0 0 5.625rem var(--pash)}}
+  #pop .card.in-drop{animation:cardDrop .8s cubic-bezier(.2,.9,.3,1.2) both}
+  @keyframes cardDrop{0%{transform:translateY(-13.75rem) rotate(-7deg);opacity:0}
+    56%{transform:translateY(0.75rem) rotate(2deg);opacity:1}76%{transform:translateY(-0.4375rem) rotate(-.6deg)}
+    100%{transform:translateY(0) rotate(0)}}
+  #pop .card::before{content:"";position:absolute;top:0;left:0;right:0;height:0.1875rem;
+    background:linear-gradient(90deg,transparent,var(--pa),transparent)}
+  #pop .card::after{content:"";position:absolute;bottom:0;left:0;right:0;height:0.1875rem;
+    background:linear-gradient(90deg,transparent,var(--pa),transparent)}
+  #pop .tag{font-size:1.5625rem;color:var(--pa);letter-spacing:0.5rem;font-weight:800;
+    text-shadow:0 0 1.375rem var(--pat)}
+  /* R25：测试单角标（开单弹窗）—— 仅测试账号触发时显示，提示"不计入统计" */
+  #pop .tag .tst{display:none;margin-left:0.75rem;padding:0.1875rem 0.6875rem;border-radius:0.8125rem;
+    background:rgba(251,191,36,.2);border:1px solid rgba(251,191,36,.5);
+    color:#fcd34d;font-size:0.9375rem;font-weight:800;letter-spacing:1px;vertical-align:middle}
+  #pop .tag .tst.on{display:inline-block}
+  /* 三段式：人物 400 / 信息自适应 / 照片 480 固定 */
+  #pop .body{display:flex;align-items:center;margin-top:0.875rem;text-align:left}
+  #pop .body>*+*{margin-left:1.875rem}
+  #pop .ava-col{position:relative;flex:none;flex-shrink:0;width:22.5rem;height:22.5rem;display:flex;align-items:center;justify-content:center}
+  /* 头像外圈：双层金色光环 */
+  #pop .ava-col::before{content:"";position:absolute;top:-0.75rem;right:-0.75rem;bottom:-0.75rem;left:-0.75rem;border-radius:50%;
+    border:2px solid rgba(251,191,36,.35)}
+  #pop .ava-col::after{content:"";position:absolute;top:-1.625rem;right:-1.625rem;bottom:-1.625rem;left:-1.625rem;border-radius:50%;
+    border:1px solid rgba(251,191,36,.18)}
+  #pop .ava{width:22.5rem;height:22.5rem;border-radius:50%;flex:none;object-fit:cover;position:relative;z-index:1;
+    border:0.25rem solid var(--gold);background:rgba(255,255,255,.06);
+    box-shadow:0 0 3.75rem rgba(251,191,36,.5),0 0.75rem 2.5rem rgba(0,0,0,.5)}
+  /* 无头像时的姓名首字占位 */
+  #pop .ava-fb{width:22.5rem;height:22.5rem;border-radius:50%;flex:none;position:relative;z-index:1;
+    display:flex;align-items:center;justify-content:center;font-size:10.625rem;font-weight:900;color:var(--gold);
+    border:0.25rem solid rgba(251,191,36,.5);background:radial-gradient(circle at 50% 35%,rgba(251,191,36,.2),rgba(8,18,40,.9));
+    text-shadow:0 0 2.5rem rgba(251,191,36,.5)}
+  /* R19：姓名条移到头像正下方独立成行（.name-row），不再 absolute 压在头像上 */
+  #pop .info{flex:1;min-width:27.5rem;display:flex;flex-direction:column;justify-content:center}
+  #pop .who-lab{font-size:0.9375rem;color:#9fc0e8;letter-spacing:0.375rem}
+  #pop .big{font-size:4.25rem;font-weight:900;margin:2px 0 0.625rem;color:#fff;letter-spacing:0.1875rem;line-height:1.08;
+    text-shadow:0 0 2.5rem rgba(125,211,252,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #pop .what{color:#bae6fd;font-size:1.625rem;letter-spacing:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* 客户 / 时间：独立两行，间距拉开避免与产品名叠在一起 */
+  #pop .meta{display:flex;flex-direction:column;gap:0.4375rem;margin-top:1.125rem;padding-top:1rem;
+    border-top:1px solid rgba(251,191,36,.2)}
+  #pop .meta .mi{font-size:1.25rem;color:#9fc0e8;white-space:nowrap;line-height:1.25}
+  #pop .meta .mi b{color:#bae6fd;font-weight:800}
+  #pop .meta .mi .k{display:inline-block;min-width:3.25rem;color:#7e9cc9;font-size:1.0625rem}
+  /* R19：姓名胶囊条 —— 中部信息区顶部独立一行，与下方内容天然分离 */
+  #pop .name-row{margin-top:-0.375rem;margin-bottom:1rem}
+  #pop .ava-name{display:inline-block;padding:0.5625rem 2.125rem;border-radius:1.875rem;font-size:2.125rem;font-weight:900;
+    color:#04210f;white-space:nowrap;letter-spacing:2px;
+    background:linear-gradient(90deg,#fde68a,#fbbf24);box-shadow:0 0.375rem 1.375rem rgba(0,0,0,.5)}
+  #pop .amt{font-size:5.75rem;font-weight:900;font-variant-numeric:tabular-nums;margin-top:1.125rem;line-height:1.05;color:#fde047;
+    text-shadow:0 0.125rem 1.25rem rgba(251,191,36,.4)}
+  #pop .amt small{font-size:2.125rem;font-weight:700;letter-spacing:0.25rem}
+  /* R22：右侧成交照片 —— 方形大图。
+     注意：不加 border-radius（避免圆角把照片四角切掉），
+     仅保留 2px 金色描边作为区域边界；照片以 contain 完整显示，不裁切任何部分。 */
+  #pop .shot-col{flex:none;flex-shrink:0;width:31.25rem;height:31.25rem;position:relative;
+    background:linear-gradient(140deg,rgba(251,191,36,.08),rgba(8,18,40,.5));
+    border:2px solid rgba(251,191,36,.45);box-shadow:0 0 2.5rem rgba(251,191,36,.15) inset}
+  #pop .shot-ph{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:contain;display:block}
+  /* 照片底部说明条：盖在图片下缘，不改变图片尺寸 */
+  #pop .shot-cap{position:absolute;left:0;right:0;bottom:0;z-index:2;padding:0.875rem 1.125rem 0.8125rem;
+    font-size:1.125rem;font-weight:800;color:#fff;letter-spacing:0.1875rem;text-align:center;
+    background:linear-gradient(180deg,transparent,rgba(2,6,18,.85))}
+  /* 无照片时的占位（照片为异步加载，短暂显示） */
+  #pop .shot-fb{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:0.75rem;color:#7e9cc9;font-size:1.0625rem;letter-spacing:2px}
+  #pop .shot-fb .ic{font-size:3rem;opacity:.5}
+  .flash{animation:flash .8s}
+  @keyframes flash{0%{filter:brightness(2.2)}100%{filter:brightness(1)}}
+  .muted-empty{color:var(--dim);font-size:0.8125rem;padding:1rem;text-align:center}
+  .skin-switch{position:absolute;right:1.5rem;bottom:0.5rem;z-index:80;padding:0.3125rem 0.5625rem;
+    border:1px solid rgba(91,134,189,0.502);border-radius:0.5rem;background:rgba(7,22,43,0.788);color:#e0efff;
+    font-size:0.6875rem;cursor:pointer;opacity:.25;transition:opacity .2s}
+  .skin-switch:hover,.skin-switch:focus,.skin-switch:focus-visible{opacity:1}
+
+/* ===== 电视大屏底部遥控器控制栏 & 音频解锁提示 & 自诊断角标 & 冲刺目标/同步徽标 ===== */
+.tv-controls{position:absolute;right:1.25rem;bottom:0.5rem;z-index:85;display:flex;align-items:center;
+  padding:0.25rem 0.375rem;border-radius:0.625rem;background:rgba(4,12,28,.86);border:1px solid rgba(91,134,189,.55);
+  box-shadow:0 0.375rem 1.25rem rgba(0,0,0,.45);}
+.tv-controls>*+*{margin-left:0.375rem}
+.tv-ctrl-btn{padding:0.3125rem 0.6875rem;border:1.5px solid rgba(108,156,219,.48);border-radius:0.4375rem;
+  background:rgba(12,28,58,.9);color:#dbeafe;font-size:0.75rem;font-weight:700;cursor:pointer;
+  font-family:inherit;letter-spacing:0.03rem;white-space:nowrap;
+  transition:background .18s,border-color .18s,color .18s,box-shadow .18s}
+.tv-ctrl-btn:hover,.tv-ctrl-btn:focus,.tv-ctrl-btn:focus-visible{background:rgba(34,211,238,.28);border-color:#22d3ee;
+  color:#ffffff;outline:0.1875rem solid #22d3ee;outline-offset:2px;box-shadow:0 0 1rem rgba(34,211,238,.55)}
+.tv-ctrl-btn[aria-pressed="true"]{border-color:rgba(52,211,153,.72);color:#a7f3d0;background:rgba(12,48,54,.88)}
+.tv-ctrl-btn.is-blocked{border-color:rgba(251,191,36,.85);color:#fef08a;background:rgba(66,42,10,.92)}
+.tv-audio-prompt{position:absolute;left:50%;bottom:3.375rem;-webkit-transform:translateX(-50%);transform:translateX(-50%);z-index:90;
+  display:none;align-items:center;padding:0.625rem 1.375rem;border-radius:999px;
+  background:rgba(15,23,42,.95);border:2px solid rgba(251,191,36,.85);color:#fef08a;
+  font-size:0.9375rem;font-weight:800;letter-spacing:1px;cursor:pointer;white-space:nowrap;
+  box-shadow:0 0.625rem 1.875rem rgba(0,0,0,.65),0 0 1.375rem rgba(251,191,36,.35)}
+.tv-audio-prompt.show{display:inline-flex}
+.tv-audio-prompt:hover,.tv-audio-prompt:focus,.tv-audio-prompt:focus-visible{outline:0.1875rem solid #fbbf24;outline-offset:0.1875rem;
+  background:rgba(45,32,10,.96);color:#ffffff}
+.tv-diag-badge{position:absolute;left:1.25rem;bottom:0.5rem;z-index:95;max-width:47.5rem;
+  padding:0.3125rem 0.75rem;border-radius:0.5rem;background:rgba(127,29,29,.92);border:1px solid rgba(248,113,113,.75);
+  color:#fee2e2;font-size:0.75rem;font-weight:700;letter-spacing:0.03rem;line-height:1.35;
+  box-shadow:0 0.375rem 1.25rem rgba(0,0,0,.5);pointer-events:none}
+.tv-diag-badge[hidden]{display:none}
+.sprint-badge{display:inline-flex;align-items:center;gap:0.3125rem;margin-left:0.5rem;padding:2px 0.5rem;border-radius:999px;
+  background:rgba(251,191,36,.14);border:1px solid rgba(251,191,36,.38);color:#fde68a;
+  font-size:0.6563rem;font-weight:700;letter-spacing:0.03rem;vertical-align:middle}
+.sync-badge{font-size:0.625rem;color:#7dd3fc;padding:1px 0.4375rem;border-radius:0.5rem;font-weight:600;
+  background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.28);white-space:nowrap}
+.dept-sprint{font-size:0.625rem;color:#fde68a;opacity:.92;margin-left:0.25rem;font-weight:600}
+.trend-canvas{height:calc(100% - 1.25rem)}
+body[data-shader-enabled="0"] .reference-shader,
+body[data-shader-enabled="0"] #stars,
+body[data-shader-enabled="0"] .scan,
+body[data-shader-enabled="0"] .glow{display:none!important}
+body[data-shader-enabled="0"] .panel::after{animation:none!important;display:none!important}

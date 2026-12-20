@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>成交上报 · 28度活水馆</title>
+<script type="text/plain" data-archive src="assets/vendor/supabase.min.js?v=20261013c"></script>
+<style>
+  :root{--bg:#0b1220;--card:#151d31;--line:#26314e;--cyan:#22d3ee;--gold:#fbbf24;--green:#34d399;--txt:#eef3ff;--dim:#9aa8c7}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{background:var(--bg);color:var(--txt);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;min-height:100vh;padding-bottom:40px}
+  .wrap{max-width:520px;margin:0 auto;padding:16px}
+  .top{text-align:center;padding:14px 0 6px}
+  .top h1{font-size:20px;background:linear-gradient(90deg,#7dd3fc,#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .top p{font-size:12px;color:var(--dim);margin-top:4px}
+  .tabs{display:flex;background:var(--card);border-radius:12px;padding:4px;margin:14px 0;gap:4px}
+  .tabs button{flex:1;padding:11px;border:none;border-radius:9px;background:transparent;color:var(--dim);font-size:15px;font-weight:600;cursor:pointer}
+  .tabs button.on{background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff}
+  .notice{background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.35);border-radius:12px;
+    padding:11px 14px;font-size:13px;color:var(--gold);margin-bottom:14px;line-height:1.6}
+  .notice b{color:#fff}
+  .step{display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:50%;
+    background:var(--cyan);color:#04210f;font-size:11px;font-weight:800;margin-right:6px;vertical-align:1px}
+  .dept-seg{margin-top:2px}
+  .dept-seg button{padding:14px;font-size:16px;font-weight:700}
+  .dept-seg button.on{box-shadow:0 4px 16px rgba(34,211,238,.25)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+  label{display:block;font-size:13px;color:var(--dim);margin:0 0 6px}
+  select,input,textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--txt);font-size:16px}
+  select:focus,input:focus{outline:none;border-color:var(--cyan)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .field{margin-bottom:14px}
+  .seg{display:flex;gap:8px}
+  .seg button{flex:1;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1626;color:var(--dim);font-size:15px;cursor:pointer}
+  .seg button.on{background:rgba(34,211,238,.15);border-color:var(--cyan);color:var(--cyan);font-weight:700}
+  .pg-title{font-size:12px;color:var(--gold);margin:12px 0 6px;letter-spacing:1px}
+  .pg-group{border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:#0e1626}
+  .pg-group summary{padding:11px 12px;color:var(--txt);cursor:pointer;font-size:15px}
+  .pg-group summary small{float:right;color:var(--dim);font-size:12px}
+  .pg-group[open]{border-color:#367395}
+  .pg-group[open] summary{color:var(--cyan)}
+  .pg-options{max-height:248px;overflow:auto;padding:4px 8px 0}
+  .prod{display:flex;width:100%;gap:10px;justify-content:space-between;align-items:center;padding:11px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;cursor:pointer;background:#151d31;color:var(--txt);text-align:left}
+  .prod.on{border-color:var(--cyan);background:rgba(34,211,238,.12)}
+  .prod .pn{font-size:15px}
+  .prod .pp{font-size:14px;color:var(--gold);font-weight:700}
+  .submit{width:100%;padding:15px;border:none;border-radius:12px;font-size:17px;font-weight:800;cursor:pointer;
+    background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;box-shadow:0 6px 24px rgba(14,165,233,.35)}
+  .submit:disabled{opacity:.5}
+  .toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%) translateY(20px);background:var(--green);color:#04210f;
+    padding:12px 22px;border-radius:30px;font-weight:700;opacity:0;transition:.3s;pointer-events:none;z-index:99}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.err{background:var(--gold)}
+  .hidden{display:none}
+  .hint{font-size:12px;color:var(--dim);margin-top:6px}
+  /* R32：成交照片上传区（第 4 步）——大触达面 + 金色虚线框 + 呼吸微光，杜绝被忽略 */
+  .photo-rec{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:20px;
+    background:rgba(251,191,36,.16);border:1px solid rgba(251,191,36,.5);color:var(--gold);
+    font-size:11px;font-weight:700;vertical-align:1px}
+  .up-row{display:flex;gap:12px;align-items:stretch}
+  .up-zone{flex:1;display:flex;align-items:center;gap:14px;min-height:86px;padding:14px 16px;
+    border:1.5px dashed rgba(251,191,36,.55);border-radius:14px;background:rgba(251,191,36,.07);
+    cursor:pointer;transition:border-color .2s,background .2s;
+    animation:upBreath 3.2s ease-in-out infinite}
+  .up-zone:active{border-color:var(--gold);background:rgba(251,191,36,.16)}
+  @keyframes upBreath{0%,100%{box-shadow:0 0 0 0 rgba(251,191,36,0)}50%{box-shadow:0 0 18px 0 rgba(251,191,36,.22)}}
+  .up-ic{flex:none;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:26px;background:rgba(251,191,36,.16);border:1px solid rgba(251,191,36,.45)}
+  .up-tx{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .up-tx b{font-size:16px;color:var(--gold)}
+  .up-tx i{font-style:normal;font-size:12px;color:var(--dim);line-height:1.5}
+  .up-side{display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:88px}
+  .up-side.show{display:flex}
+  .up-prev{width:72px;height:72px;border-radius:10px;object-fit:cover;
+    border:2px solid rgba(52,211,153,.6);box-shadow:0 4px 14px rgba(0,0,0,.35)}
+  .up-ok{font-size:11px;font-weight:700;color:var(--green)}
+  .up-clear{padding:6px 12px;border-radius:9px;font-size:12px;cursor:pointer;font-weight:600;
+    background:#0e1626;border:1px solid var(--line);color:var(--dim)}
+  .up-prev[hidden]{display:none}
+  .up-ok{max-width:110px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>28度活水馆</h1>
+    <p>成交上报</p>
+  </div>
+
+  <div class="notice">
+    ⏱ <b>本页仅上报成交</b>；工作量日报请统一在企业微信智能文档中填写，填报后由同步任务导入大屏。
+  </div>
+
+  <!-- 成交快报 -->
+  <div id="paneDeal">
+    <!-- 第1 步：选部门 -->
+    <div class="card">
+      <div class="field">
+        <label><span class="step">1</span> 我是哪个部门</label>
+        <div class="seg dept-seg" id="deptSeg">
+          <button data-v="sales" class="on">🎫 会籍部</button>
+          <button data-v="coach">🏊 泳训部</button>
+        </div>
+      </div>
+      <!-- 第 2 步：选人（随部门联动） -->
+      <div class="field">
+        <label><span class="step">2</span> 我是谁</label>
+        <select id="dealStaff"></select>
+        <div class="hint" id="staffCnt"></div>
+      </div>
+    </div>
+
+    <!-- 第 3 步：选产品（按部门过滤） -->
+    <div class="card">
+      <div class="field">
+        <label><span class="step">3</span> 成交产品（点选）</label>
+        <div class="hint">先展开品类，再选择具体产品。</div>
+        <div class="prod-groups" id="prodGroups"><div class="hint">加载中…</div></div>
+        <div class="hint" id="productChoice" aria-live="polite">尚未选择产品</div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>类型</label>
+          <div class="seg" id="dealType">
+            <button data-v="new" class="on">新购</button>
+            <button data-v="renewal">续费</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>数量</label>
+          <input id="dealQty" type="number" min="1" value="1" inputmode="numeric">
+        </div>
+      </div>
+      <div class="field">
+        <label>成交金额（元）</label>
+        <input id="dealAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+      </div>
+      <!-- 第 4 步：成交媒体，原图保留兼容封面 -->
+      <div class="field photo-field">
+        <label><span class="step">4</span> 成交照片 / GIF / 短视频 <span class="photo-rec">建议上传</span></label>
+        <div class="up-row">
+          <label class="up-zone" for="dealPhoto">
+            <span class="up-ic">🎬</span>
+            <span class="up-tx">
+              <b>拍照 / 上传 GIF 或视频</b>
+              <i>支持 JPG、PNG、WebP、GIF、MP4、WebM；视频限 15 秒，文件限 30MB。提交后将在大屏庆祝画面播放</i>
+            </span>
+          </label>
+          <div class="up-side" id="photoSide">
+            <img class="up-prev" id="photoPrev" alt="成交照片预览">
+            <video class="up-prev" id="videoPrev" muted playsinline loop hidden></video>
+            <div class="up-ok" id="mediaState">✓ 已选择</div>
+            <button class="up-clear" id="photoClear" type="button">移除</button>
+          </div>
+        </div>
+        <input id="dealPhoto" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm" style="display:none">
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>客户（可选）</label>
+          <input id="dealCust" type="text" placeholder="如：张女士">
+        </div>
+        <div class="field">
+          <label>备注（可选）</label>
+          <input id="dealNote" type="text" placeholder="补充说明">
+        </div>
+      </div>
+      <button class="submit" id="dealSubmit">🎉 提交成交</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="text/plain" data-archive src="cloud.js?v=20261013c"></script>
+<script type="text/plain" data-archive>
+const $=id=>document.getElementById(id);
+// 工作量已全面迁移到企业微信智能文档，本页只保留成交上报
+let staff=[],products=[],selProduct=null,dealType='new';
+// 部门定义：role 对应员工表中的角色。
+const DEPTS=[
+  {role:'sales', name:'会籍部', icon:'🎫', cat:'会籍部'},
+  {role:'coach', name:'泳训部', icon:'🏊', cat:'泳训部'}
+];
+let curDept=DEPTS[0];
+
+function toast(msg,err){
+  const t=$('toast');t.textContent=msg;t.className='toast show'+(err?' err':'');
+  setTimeout(()=>t.className='toast',2200);
+}
+// 第 1 步：切换部门 -> 联动第 2、3 步
+$('deptSeg').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  $('deptSeg').querySelectorAll('button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  curDept=DEPTS.find(d=>d.role===b.dataset.v)||DEPTS[0];
+  resetSel();      // 清掉上一个部门残留的产品选择与金额
+  renderStaff();
+  renderProducts();
+});
+// 清除已选产品/金额
+function resetSel(){
+  selProduct=null;
+  $('dealAmt').value='';
+  showProductChoice();
+}
+// 类型
+$('dealType').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  $('dealType').querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');dealType=b.dataset.v;
+});
+
+async function init(){
+  // 员工 + 产品一次取回
+  const [rs,rp]=await Promise.all([
+    cloud.database.from('staff').select('*').eq('active',true).order('sort',{ascending:true}),
+    cloud.database.from('products').select('*').eq('active',true).order('sort',{ascending:true})
+  ]);
+  if(rs.error)console.error('staff查询失败：',rs.error);
+  if(rp.error)console.error('products查询失败：',rp.error);
+  staff=rs.data||[];
+  products=rp.data||[];
+  renderStaff();
+  renderProducts();
+}
+// 第 2 步：只列出当前部门的员工
+function renderStaff(){
+  const list=staff.filter(s=>s.role===curDept.role);
+  $('dealStaff').innerHTML=list.length
+    ? list.map(s=>`<option value="${s.id}">${s.name}</option>`).join('')
+    : `<option value="">${curDept.name}暂无员工</option>`;
+  $('staffCnt').textContent=list.length
+    ? `${curDept.icon} ${curDept.name}共 ${list.length} 人，已全部录入`
+    : `请在后台为${curDept.name}添加员工`;
+}
+// 各部门可见类目：会籍部不销售按节购买的私教课；包月私教课仍可上报。
+const ROLE_CATS={
+  sales:['会籍卡','泳训课','健身'],
+  coach:['泳训课']
+};
+function canReportProduct(product,role){
+  if(!product||!ROLE_CATS[role]?.includes(product.category))return false;
+  const name=product.name||'';
+  if(/定金|周年庆|特价|办卡限时优惠|购[一两三]套/.test(name))return false;
+  return role!=='sales'||!/私教/.test(name)||/包月/.test(name)||!/(节|按次)/.test(name);
+}
+const PRODUCT_GROUPS={
+  '会籍卡':['年卡','次卡','月卡','季卡','半年卡','其他会籍卡'],
+  '泳训课':['培训班','私教','其他泳训课'],
+  '健身':['健身课程']
+};
+function productGroup({category,name}){
+  if(category==='会籍卡'){
+    if(/次卡|\d+次/.test(name))return '次卡';
+    if(/半年/.test(name))return '半年卡';
+    if(/年卡/.test(name))return '年卡';
+    if(/月卡/.test(name))return '月卡';
+    if(/季卡/.test(name))return '季卡';
+    return '其他会籍卡';
+  }
+  if(category==='泳训课'){
+    if(/私教/.test(name))return '私教';
+    if(/班|培训/.test(name))return '培训班';
+    return '其他泳训课';
+  }
+  return '健身课程';
+}
+function showProductChoice(){
+  $('productChoice').textContent=selProduct?`已选：${selProduct.name}`:'尚未选择产品';
+  $('prodGroups').querySelectorAll('.prod').forEach(button=>{
+    const selected=String(selProduct?.id)===button.dataset.id;
+    button.classList.toggle('on',selected);
+    button.setAttribute('aria-pressed',String(selected));
+  });
+}
+function renderProducts(){
+  const html=ROLE_CATS[curDept.role].map(category=>{
+    const list=products.filter(p=>p.category===category&&canReportProduct(p,curDept.role));
+    if(!list.length)return '';
+    const groups=PRODUCT_GROUPS[category].map(group=>{
+      const options=list.filter(p=>productGroup(p)===group);
+      if(!options.length)return '';
+      return `<details name="product-category" class="pg-group"><summary>${group}<small>${options.length} 项</small></summary>
+        <div class="pg-options">${options.map(p=>`<button type="button" class="prod" data-id="${escHtml(p.id)}" aria-pressed="false">
+          <span class="pn">${escHtml(p.name)}</span><span class="pp">¥${fmtExact(p.price)}</span></button>`).join('')}</div></details>`;
+    }).join('');
+    return `<div class="pg-title">${category}</div>${groups}`;
+  }).join('');
+  $('prodGroups').innerHTML=html||`<div class="hint">${curDept.name}暂无产品，请在后台添加</div>`;
+  $('prodGroups').querySelectorAll('.prod').forEach(el=>el.onclick=()=>{
+    selProduct=products.find(p=>p.id==el.dataset.id);
+    if(selProduct)$('dealAmt').value=selProduct.price;
+    showProductChoice();
+  });
+}
+/* 媒体上传 Supabase Storage；静态照片上传压缩版，photo 同时保存封面供弹窗立即显示。 */
+const MEDIA_BUCKET='deal-media';
+const MEDIA_LIMIT=30*1024*1024;
+const MEDIA_TYPES={
+  'image/jpeg':['image','jpg'],'image/png':['image','png'],
+  'image/webp':['image','webp'],'image/gif':['gif','gif'],
+  'video/mp4':['video','mp4'],'video/webm':['video','webm']
+};
+let dealMedia=null,submissionId=null,uploadedPath=null;
+function compressPhoto(file,max){
+  return new Promise((res,rej)=>{
+    if(!file||!/^image\//.test(file.type))return rej(new Error('请选择图片文件'));
+    const fr=new FileReader();
+    fr.onerror=()=>rej(new Error('图片读取失败'));
+    fr.onload=()=>{
+      const img=new Image();
+      img.onerror=()=>rej(new Error('图片解析失败'));
+      img.onload=()=>{
+        let w=img.width,h=img.height;
+        if(w>max||h>max){const k=Math.min(max/w,max/h);w=Math.round(w*k);h=Math.round(h*k)}
+        const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+        cv.getContext('2d').drawImage(img,0,0,w,h);
+        res(cv.toDataURL('image/jpeg',0.8));
+      };
+      img.src=fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+function videoPoster(file){
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(file);
+    const video=document.createElement('video');
+    let done=false;
+    const timer=setTimeout(()=>finish(new Error('视频读取超时，请换用 MP4 或 WebM')),12000);
+    function finish(error,data){
+      if(done)return;done=true;clearTimeout(timer);video.pause();video.removeAttribute('src');video.load();URL.revokeObjectURL(url);
+      if(error)reject(error);else resolve(data);
+    }
+    function capture(){
+      try{
+        const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
+        const canvas=document.createElement('canvas');
+        canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);
+        canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+        finish(null,{poster:canvas.toDataURL('image/jpeg',.78),duration:video.duration});
+      }catch(error){finish(new Error('无法生成视频封面，请换一个文件'))}
+    }
+    video.preload='auto';video.muted=true;video.playsInline=true;
+    video.onerror=()=>finish(new Error('无法解码该视频，请上传兼容的 MP4 或 WebM'));
+    video.onloadedmetadata=()=>{
+      if(!Number.isFinite(video.duration)||video.duration<=0||video.duration>15)
+        return finish(new Error('视频时长需在 15 秒以内'));
+      if(!video.videoWidth||!video.videoHeight)return finish(new Error('视频没有可用画面'));
+      video.currentTime=Math.min(.15,video.duration/2);
+    };
+    video.onseeked=capture;
+    video.src=url;
+  });
+}
+function clearMedia(){
+  if(dealMedia?.url)URL.revokeObjectURL(dealMedia.url);
+  $('videoPrev').pause();$('videoPrev').removeAttribute('src');$('videoPrev').load();
+  dealMedia=null;submissionId=null;uploadedPath=null;
+  $('photoPrev').removeAttribute('src');$('photoSide').classList.remove('show');
+  $('dealPhoto').value='';
+}
+$('dealPhoto').onchange=async e=>{
+  const f=e.target.files&&e.target.files[0];
+  if(!f)return;
+  if(!MEDIA_TYPES[f.type]){toast('仅支持 JPG、PNG、WebP、GIF、MP4、WebM',1);e.target.value='';return}
+  if(f.size>MEDIA_LIMIT){toast('文件过大，请选 30MB 以内',1);e.target.value='';return}
+  try{
+    const [kind,ext]=MEDIA_TYPES[f.type];
+    const result=kind==='video'?await videoPoster(f):{poster:await compressPhoto(f,640),duration:null};
+    if(result.poster.length>900000)throw new Error('无法生成合适的封面，请换一个文件');
+    const uploadFile=kind==='image'?await (await fetch(result.poster)).blob():f;
+    clearMedia();
+    dealMedia={file:uploadFile,kind,ext:kind==='image'?'jpg':ext,
+      poster:result.poster,duration:result.duration,url:URL.createObjectURL(f)};
+    $('photoPrev').hidden=kind==='video';$('videoPrev').hidden=kind!=='video';
+    if(kind==='video'){$('videoPrev').src=dealMedia.url;$('videoPrev').play().catch(()=>{});}
+    else $('photoPrev').src=dealMedia.url;
+    $('mediaState').textContent='✓ '+(kind==='video'?'视频':kind==='gif'?'动图':'图片')+'已选择';
+    $('photoSide').classList.add('show');
+  }catch(err){toast(err.message||'媒体处理失败',1)}
+  finally{e.target.value=''}
+};
+$('photoClear').onclick=clearMedia;
+
+// 提交成交
+$('dealSubmit').onclick=async()=>{
+  const sid=$('dealStaff').value;const s=staff.find(x=>x.id==sid);
+  const amt=Number($('dealAmt').value||0);
+  if(!s)return toast('请选择员工',1);
+  if(!selProduct)return toast('请点选成交产品',1);
+  if(!canReportProduct(selProduct,curDept.role))return toast('当前部门不能上报该产品，请重新选择',1);
+  if(!(amt>0))return toast('请填写成交金额',1);
+  const btn=$('dealSubmit');btn.disabled=true;
+  const label=btn.textContent;
+  submissionId ||= crypto.randomUUID();
+  try{
+    if(dealMedia&&!uploadedPath){
+      btn.textContent='正在上传媒体…';
+      const path=`deals/${submissionId}.${dealMedia.ext}`;
+      const {error:uploadError}=await cloud.database.storage.from(MEDIA_BUCKET).upload(path,dealMedia.file,{
+        contentType:dealMedia.file.type,upsert:false,cacheControl:'3600'
+      });
+      if(uploadError&&String(uploadError.statusCode)!=='409')throw uploadError;
+      uploadedPath=path;
+    }
+    btn.textContent='正在提交成交…';
+    const payload={
+      staff_id:s.id,staff_name:s.name,product_id:selProduct.id,product_name:selProduct.name,
+      category:selProduct.category,amount:amt,deal_type:dealType,quantity:Number($('dealQty').value||1),
+      customer_name:($('dealCust')&&$('dealCust').value.trim())||null,note:$('dealNote').value||null,
+      photo:dealMedia?.poster||null,media_type:dealMedia?.kind||null,media_path:uploadedPath,
+      media_mime:dealMedia?.file.type||null,media_size:dealMedia?.file.size||null,
+      media_duration:dealMedia?.duration||null,media_upload_id:submissionId
+    };
+    const {error}=await cloud.database.from('deals').insert(payload);
+    if(error){
+      const {data:existing}=await cloud.database.from('deals').select('id').eq('media_upload_id',submissionId).limit(1);
+      if(!existing?.length)throw error;
+    }
+    toast('🎉 成交已上报！');
+    $('dealAmt').value='';$('dealNote').value='';if($('dealCust'))$('dealCust').value='';
+    clearMedia();
+    resetSel();
+  }catch(error){
+    console.error('成交上传或提交失败',error);
+    toast('提交失败：'+(error.message||'请稍后重试，表单已保留'),1);
+  }finally{btn.disabled=false;btn.textContent=label}
+};
+
+init();
+</script>
+</body>
+</html>

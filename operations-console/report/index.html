@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+
+<meta charset="UTF-8">
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
+<meta content="#0b1220" name="theme-color">
+<title>业绩上报 · 28度活水馆</title>
+<link rel="stylesheet" href="./report/report.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="sso-banner" id="ssoBanner" role="alert" hidden>
+    <p id="ssoMessage"></p>
+    <a class="sso-retry" id="ssoRetry" href="./api/auth/wecom/start" hidden>重试企微自动登录</a>
+  </div>
+  <section class="card" id="loginCard" hidden>
+    <form id="loginForm"><div class="field"><label class="lab" for="phone">员工手机号</label>
+      <input required id="phone" name="phone" type="tel" autocomplete="username"></div>
+      <div class="field"><label class="lab" for="password">密码</label><input required id="password" name="password" type="password" autocomplete="current-password"></div>
+      <button class="submit">登录管理中枢</button>
+    </form>
+  </section>
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+  <a id="passwordLink" href="./" hidden>到管理中枢修改初始密码</a>
+  <div id="reportForm" hidden>
+
+  <div class="top">
+    <h1><span class="dot"></span>业绩上报</h1>
+    <p><span>28度活水馆 · 成交快报</span><span class="live" id="clock">--:--</span></p>
+  </div>
+
+  <div class="statbar">
+    <div class="stat"><div class="lab">今日上报</div><div class="val cy"><span id="statCount">0</span><span style="font-size:13px"> 笔</span></div></div>
+    <div class="stat"><div class="lab">今日业绩</div><div class="val go">¥<span id="statAmt">0</span></div></div>
+  </div>
+
+  <div class="notice">
+    ⏱ <b>开单即上报</b>：成交后请在此快速填报，数据实时汇入业绩大屏。<b>成交凭证</b>建议拍照上传，仅用于内部核对。
+  </div>
+
+  <div class="card">
+    <div class="field">
+      <label class="lab"><span class="step">1</span> 我是哪个部门</label>
+      <div class="seg dept" id="deptSeg">
+        <button class="on" data-v="会籍部">🎫 会籍部</button>
+        <button data-v="泳训部">🏊 泳训部</button>
+        <button data-v="定金">定金</button>
+      </div>
+    </div>
+    <div class="field">
+      <label class="lab"><span class="step">2</span> 我是谁</label>
+      <output id="staff"></output>
+      <div class="hint" id="staffCnt"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="field">
+      <label class="lab"><span class="step">3</span> 成交产品（点选）</label>
+      <div class="search-wrap"><span class="ico">🔍</span><input id="prodSearch" placeholder="搜索产品名称，如 一年卡 / 一对一" type="text"></div>
+      <div class="prod-groups" id="prodGroups"></div>
+      <div class="field custom-product" id="customProductField" hidden>
+        <strong>其他产品</strong>
+        <label class="lab" for="customProductName">产品名称</label>
+        <input id="customProductName" maxlength="120" placeholder="填写目录外产品名称" type="text" autocomplete="off">
+        <label class="lab" for="customPrice">成交价格（元）</label><input id="customPrice" type="text" inputmode="decimal" placeholder="0.00">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label class="lab">类型</label>
+        <div class="seg" id="typeSeg">
+          <button class="on" data-v="new">新购</button>
+          <button data-v="renewal">续费</button>
+        </div>
+      </div>
+      <div class="field">
+        <label class="lab">数量</label>
+        <input id="qty" inputmode="numeric" min="1" type="number" value="1">
+      </div>
+    </div>
+    <div class="field" id="standardAmount">
+      <label class="lab">成交金额（元）</label>
+      <div class="amt-wrap"><span class="yuan">¥</span><input id="amt" inputmode="decimal" min="0" placeholder="0.00" step="0.01" type="number"></div>
+      <div class="amt-quick">
+        <button data-a="1000">1000</button><button data-a="3000">3000</button>
+        <button data-a="5000">5000</button><button data-a="10000">10000</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="field" id="reportProofFields">
+      <label class="lab"><span class="step">4</span> 成交凭证 <span class="up-rec">建议上传</span></label>
+      <div class="up-row">
+        <label class="up-zone" for="photo">
+          <span class="up-ic">📷</span>
+          <span class="up-tx"><b>拍照 / 上传凭证</b><i>照片自动压缩，支持不超过 15 秒的 MP4</i></span>
+        </label>
+        <div class="up-side" id="photoSide">
+          <img alt="凭证预览" class="up-prev" id="photoPrev">
+          <div class="up-ok" id="photoState">✓ 已选择</div>
+          <button class="up-clear" id="photoClear" type="button">移除</button>
+        </div>
+      </div>
+      <input accept="image/jpeg,image/png,video/mp4" capture="environment" id="photo" type="file" style="display:none">
+      <div class="hint" id="photoHint">未选择凭证也可提交</div>
+    </div>
+    <div class="field"><label for="attribute" class="lab">客户属性</label><select id="attribute" required><option value="">请选择</option><option>新客</option><option>老客</option></select></div>
+    <div class="row" id="reportPrivateFields">
+      <div class="field"><label class="lab">客户（可选）</label><input id="cust" maxlength="100" placeholder="如：张女士" type="text"></div>
+      <div class="field"><label class="lab">备注（可选）</label><input id="note" maxlength="300" placeholder="补充说明" type="text"></div>
+    </div>
+  </div>
+
+  <button class="submit" id="submit" disabled>🎉 提交上报</button>
+
+  <div class="tools">
+    <button class="tool-btn" id="viewRec">📋 我的上报</button>
+
+  </div>
+
+
+
+  <div class="footer">28度活水馆 · 业绩上报系统<br>数据仅用于内部业绩统计</div>
+
+</div>
+
+</div>
+<div class="toast" id="toast"></div>
+
+<div class="mask" id="mask"></div>
+<div class="sheet" id="sheet">
+  <h3>我的上报记录 <button type="button" class="x" id="sheetX" aria-label="关闭上报记录">✕</button></h3>
+  <div id="recList"></div>
+</div>
+
+
+<script src="./report/report.js" defer></script>
+</body>
+</html>

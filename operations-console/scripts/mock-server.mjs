@@ -1,0 +1,46 @@
+/**
+ * 本地演示 / E2E 专用后端：真实 server BFF + 内存合成数据，绝不连接任何线上环境。
+ * 用法：node scripts/mock-server.mjs [port]
+ * 演示账号（虚构号码）：13800000000 / 13800000001 / 13800000002，初始密码为各自后 6 位。
+ */
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHandler } from '../src/http-app.mjs';
+import { createMemoryStore } from '../test/support/memory-store.mjs';
+import { performanceSeed } from '../test/support/performance-seed.mjs';
+import { createTasksMock } from '../test/support/tasks-mock.mjs';
+import { createReportMock } from '../test/support/report-mock.mjs';
+import { createTvMock } from '../src/tv-mock.mjs';
+import { demoSeed } from '../test/support/demo-seed.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const port = Number(process.argv[2] || process.env.MOCK_PORT || 4178);
+const store = createMemoryStore(demoSeed());
+const tasksMock = createTasksMock();
+const tvMock = createTvMock({ overlay: (snapshot) => reports.overlay(snapshot) });
+const reports = createReportMock(tvMock);
+const handler = createHandler({
+  store,
+  config: {
+    secret: 'local-mock-session-secret',
+    pepper: '',
+    adminPhones: String(process.env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+    managerPhones: String(process.env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+    staticDir: join(root, 'dist-web'),
+    performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
+    reportDir: join(root, 'report'),
+    reportUpstream: reports,
+    tasksUpstream: tasksMock,
+    tvUpstream: tvMock,
+    localPublicMount: true,
+    performanceDir: join(root, 'performance'),
+    tvDir: join(root, 'tv'),
+    sessionCacheTtlMs: 0,
+    tvDeviceCacheTtlMs: 0
+  }
+});
+
+createServer(handler).listen(port, '127.0.0.1', () => {
+  console.log(JSON.stringify({ event: 'mock.started', port, mode: 'local-demo', data: 'synthetic' }));
+});

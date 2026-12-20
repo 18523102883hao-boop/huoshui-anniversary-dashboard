@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><script src="assets/performance-adapter.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>28度活水馆 · 部门经理业绩看板</title>
+<link rel="icon" href="logo.jpg">
+
+<script src="assets/vendor/echarts.min.js" defer></script>
+
+<link rel="stylesheet" href="assets/boss-style-0.css">
+<link rel="stylesheet" href="assets/countdown.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="stage">
+    <div class="brand">
+      <img src="logo.jpg" alt="">
+      <div>
+        <h1>28度活水馆 · 部门经理业绩看板</h1>
+      </div>
+    </div>
+    <div class="countdown u-normal" id="countdown" aria-label="周期倒计时">
+      <div class="cd-label" id="cdLabel">距本月收官</div>
+      <div class="cd-boxes">
+        <div class="cd-box day"><div class="n" id="cdD">--</div><div class="u">天</div></div>
+        <div class="cd-sep" aria-hidden="true">:</div>
+        <div class="cd-box"><div class="n" id="cdH">--</div><div class="u">时</div></div>
+        <div class="cd-sep" aria-hidden="true">:</div>
+        <div class="cd-box"><div class="n" id="cdM">--</div><div class="u">分</div></div>
+        <div class="cd-sep" aria-hidden="true">:</div>
+        <div class="cd-box"><div class="n" id="cdS">--</div><div class="u">秒</div></div>
+      </div>
+    </div>
+    <div class="actions">
+      <div id="views" class="switch" role="group" aria-label="统计周期">
+        <button type="button" data-view="month" aria-pressed="true">2026-12 测试月</button>
+        <button type="button" data-view="year" aria-pressed="false">2027 全年</button>
+      </div>
+      <div id="ranges" class="switch" role="group" aria-label="统计区间">
+        <button type="button" data-range="month" aria-pressed="true">本月</button>
+        <button type="button" data-range="week" aria-pressed="false">本周</button>
+        <button type="button" data-range="yesterday" aria-pressed="false">昨日</button>
+      </div>
+      <button id="refresh" class="refresh" type="button">刷新</button>
+    </div>
+  </div>
+</header>
+<main class="stage">
+  <p id="status" class="status" role="status" aria-live="polite">正在读取数据…</p>
+  <div id="dashboard" class="dashboard" hidden>
+    <section class="panel" aria-labelledby="overview-title">
+      <div class="section-head overview-head">
+        <h2 id="overview-title">经营总览</h2>
+        <div class="ov-head-meta">
+          <span>经理考核口径 · 企微智能表格</span>
+          <span class="ov-sep" aria-hidden="true">·</span>
+          <span>数据截至 <b id="sync-stamp">—</b></span>
+          <span class="ov-sep" aria-hidden="true">·</span>
+          <span>本月已过 <b id="elapsed-days">—</b> 天</span>
+          <span class="ov-sep" aria-hidden="true">·</span>
+          <span>时间进度 <b id="time-pct">—</b></span>
+          <span class="ov-sep" aria-hidden="true">·</span>
+          <span id="period" class="subtle"></span>
+        </div>
+      </div>
+      <div class="ov-grid">
+          <dl class="kpis">
+            <div class="hero"><dt>双部门实时业绩（元）</dt><dd id="actual"></dd></div>
+            <div><dt>目标（经理 100% 档，元）</dt><dd id="goal"></dd></div>
+            <div class="completion"><dt>完成率</dt><dd id="completion"></dd></div>
+            <div><dt>达成进度</dt><dd id="paceRate"></dd></div>
+            <div><dt>缺口（元）</dt><dd id="gap"></dd></div>
+          </dl>
+          <div id="pace" class="pace"></div>
+          <div id="dept-overview" class="dept-overview"></div>
+          <div id="annual" class="annual" hidden></div>
+        <div id="keyfacts" class="keyfacts"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="tiers-title">
+      <div class="section-head">
+        <h2 id="tiers-title">五档明细</h2>
+        <p class="subtle">按部门逐档看：完成率 = 实绩÷目标，达成进度 = 实绩÷(目标×时间进度)</p>
+      </div>
+      <div id="tierbar" class="tierbar"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="mix-title">
+      <div class="section-head"><h2 id="mix-title">成交结构</h2></div>
+      <div id="mix" class="mix-grid"></div>
+    </section>
+
+    <section class="panel rank-panel" aria-labelledby="staff-title">
+        <div class="section-head">
+          <h2 id="staff-title">员工全景进度榜</h2>
+          <p id="staff-period" class="subtle"></p>
+        </div>
+        <div class="rank-split">
+          <div class="rank-col"><h3 class="rank-title coach">业绩榜 · 泳训部</h3><div id="ranking-coach" class="table-scroll"></div></div>
+          <div class="rank-col"><h3 class="rank-title sales">业绩榜 · 会籍部</h3><div id="ranking-sales" class="table-scroll"></div></div>
+        </div>
+        <div class="rank-split workload-split">
+          <div class="rank-col"><h3 class="rank-title coach">工作量榜 · 泳训部</h3><div id="workload-coach" class="table-scroll"></div></div>
+          <div class="rank-col"><h3 class="rank-title sales">工作量榜 · 会籍部</h3><div id="workload-sales" class="table-scroll"></div></div>
+        </div>
+      </section>
+
+
+
+    <section class="panel" aria-labelledby="compare-title">
+      <div class="section-head">
+        <h2 id="compare-title">趋势与部门对比</h2>
+        <p id="deal-count" class="subtle"></p>
+      </div>
+      <div class="compare-top">
+        <div class="trend-wrap">
+          <div class="row">
+            <h3>逐日业绩趋势（元）</h3>
+            <div class="legend"><span class="coach">泳训部</span><span class="sales">会籍部</span></div>
+          </div>
+          <div id="trend" role="img" aria-label="泳训部和会籍部逐日业绩趋势图"></div>
+        </div>
+        <div id="departments" class="departments"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="audit-title">
+        <div class="section-head"><h2 id="audit-title">数据体检与异常</h2></div>
+        <div id="audit" class="audit-grid"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="assets/countdown.js"></script>
+<script src="assets/boss-inline-1.js"></script>
+
+<div id="staff-modal" class="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <button id="modal-close" class="modal-close" type="button" aria-label="关闭">×</button>
+    <h3 id="modal-title"></h3>
+    <p id="modal-sub" class="subtle"></p>
+    <div id="modal-body" class="modal-body"></div>
+  </div>
+</div>
+</body>
+</html>

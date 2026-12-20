@@ -1,0 +1,23 @@
+/* 新版皮肤倒计时与轻量动效示意。旧版皮肤仍保留原动画。 */
+body[data-skin="modern"]::before{content:"";position:fixed;top:-10%;right:-10%;bottom:-10%;left:-10%;pointer-events:none;
+  background:radial-gradient(ellipse at 35% 5%,rgba(30,99,172,0.267),transparent 45%),radial-gradient(ellipse at 80% 85%,rgba(112,73,180,0.133),transparent 45%);
+  z-index:0}
+body[data-skin="modern"] .countdown{gap:0.625rem;--cd-accent:#ffbd65}
+body[data-skin="modern"] .countdown .cd-label{font-size:0.875rem;font-weight:800;color:var(--cd-accent);border-color:rgba(255,189,101,0.314);background:rgba(255,189,101,0.059);letter-spacing:1px}
+body[data-skin="modern"] .cd-boxes{animation:none}
+body[data-skin="modern"] .cd-box{min-width:4.0625rem;padding:0.5625rem 0.625rem;border-radius:0.625rem;background:linear-gradient(#253650,#152139);border-color:rgba(255,189,101,0.333);box-shadow:inset 0 1px rgba(255,255,255,0.067)}
+body[data-skin="modern"] .cd-box .n{font-size:2.375rem;line-height:2.5rem;color:#fff0d1;transform-origin:50% 50%;font-weight:900}
+body[data-skin="modern"] .cd-box.day{min-width:5.1875rem;border-color:rgba(255,197,110,0.6);background:linear-gradient(rgba(97,64,37,0.533),rgba(48,31,31,0.867))}
+body[data-skin="modern"] .cd-box.day .n{font-size:2.6875rem;color:#ffd78d;text-shadow:0 0 0.875rem rgba(255,195,106,0.188)}
+body[data-skin="modern"] .cd-box .u{color:#dcc6a8;font-size:0.6875rem}
+body[data-skin="modern"] .cd-sep{font-size:1.3125rem;color:#ffc56e;opacity:.85}
+body[data-skin="modern"] .countdown.u-urgent{--cd-accent:#ff9676}
+body[data-skin="modern"] .countdown.u-urgent .cd-box{border-color:rgba(255,150,118,0.502);background:linear-gradient(#533240,#291c2b)}
+body[data-skin="modern"] .countdown.u-critical{--cd-accent:#ff6f80}
+body[data-skin="modern"] .countdown.u-critical .cd-box{border-color:rgba(255,111,128,0.565);background:linear-gradient(#633041,#351b2b)}
+body[data-skin="modern"] .countdown.u-critical .n{color:#ffe8eb}
+body[data-skin="modern"] .countdown .n.digit-turn{animation:countdownDigit .24s ease-out}
+@keyframes countdownDigit{0%{transform:perspective(15.625rem) rotateX(-28deg);opacity:.55}100%{transform:perspective(15.625rem) rotateX(0);opacity:1}}
+body[data-skin="modern"] .kpi.data-updating{animation:dataConfirm 1.1s ease-out}
+@keyframes dataConfirm{0%{box-shadow:inset 0 0 0 1px rgba(121,203,251,0.314),0 0 0.875rem rgba(41,181,247,0.125)}100%{box-shadow:inset 0 1px rgba(255,255,255,0.027),0 0.5rem 1.375rem rgba(0,0,0,0.145)}}
+@media(prefers-reduced-motion:reduce){body[data-skin="modern"]::before,body[data-skin="modern"] .cd-boxes,body[data-skin="modern"] .cd-sep,body[data-skin="modern"] .countdown .n.digit-turn,body[data-skin="modern"] .kpi.data-updating{animation:none;filter:none}}

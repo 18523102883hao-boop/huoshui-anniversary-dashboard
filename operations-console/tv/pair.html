@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>28度活水馆 · 电视大屏设备配对</title>
+<link rel="stylesheet" href="assets/tv-pair.css?v=20261217tv3">
+</head>
+<body>
+  <div class="pair-bg-grid" aria-hidden="true"></div>
+  <main class="pair-shell">
+    <section class="pair-card" aria-labelledby="pairTitle">
+      <div class="pair-brand">
+        <img src="logo.jpg" alt="28度活水馆" class="pair-logo" width="60" height="60" />
+        <div>
+          <h1 id="pairTitle">28度活水馆 · 实时业绩大屏</h1>
+          <p class="pair-sub">办公室电视一次性配对授权</p>
+        </div>
+      </div>
+
+      <p class="pair-desc">
+        请在管理中枢「电视大屏」页面生成 6 位数字配对码，并在下方输入完成绑定。配对成功后本设备将保持长期登录状态，管理员可随时在后台一键撤销授权。
+      </p>
+
+      <form id="pairForm" class="pair-form" novalidate>
+        <label for="pairCode" class="pair-label">6 位配对码</label>
+        <input
+          id="pairCode"
+          name="code"
+          type="text"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="6"
+          placeholder="请输入 6 位数字"
+          class="pair-input"
+          autofocus
+          required
+        />
+        <div id="pairMessage" class="pair-msg" role="alert" aria-live="polite"></div>
+        <button id="pairSubmit" type="submit" class="pair-btn">验证并进入大屏</button>
+      </form>
+
+      <div class="pair-foot">仅限馆内已授权显示终端 · 同源会话加密保护</div>
+    </section>
+  </main>
+  <script src="assets/tv-pair.js?v=20261217tv3"></script>
+</body>
+</html>

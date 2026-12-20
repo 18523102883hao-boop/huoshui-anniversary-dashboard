@@ -1,0 +1,78 @@
+import { expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+export const ACCOUNTS = {
+  admin: { phone: '13800000000', password: '000000' },
+  coach: { phone: '13800000001', password: '000001' }
+};
+
+export async function login(page: Page, account: { phone: string; password: string }) {
+  await page.goto('/');
+  await expect(page.locator('.login-card')).toBeVisible();
+  await page.getByLabel('手机号').fill(account.phone);
+  await page.getByLabel('密码', { exact: true }).fill(account.password);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page.locator('.app-main')).toBeVisible();
+}
+
+/** 页面不允许出现横向溢出（Apple 风格容器留白的硬性视觉验收项） */
+export async function expectNoHorizontalOverflow(page: Page) {
+  const overflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth
+  }));
+  expect(overflow.scrollWidth, `横向溢出：${overflow.scrollWidth} > ${overflow.clientWidth}`).toBeLessThanOrEqual(overflow.clientWidth + 1);
+}
+
+/** 所有按钮都必须形成明确对比（杜绝白字白底这种低级视觉缺陷） */
+export async function expectReadablePrimaryButton(page: Page) {
+  const problems = await page.evaluate(() => {
+    const issues: string[] = [];
+    document.querySelectorAll<HTMLElement>('.btn').forEach((element) => {
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const transparent = style.backgroundColor === 'rgba(0, 0, 0, 0)' || style.backgroundColor === 'transparent';
+      const hasBorder = parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== 'none';
+      if (transparent && !hasBorder) issues.push(`按钮「${element.textContent?.trim()}」既无背景也无边框`);
+      if (style.color === style.backgroundColor) issues.push(`按钮「${element.textContent?.trim()}」文字与背景同色`);
+    });
+    return issues;
+  });
+  expect(problems, problems.join('；')).toEqual([]);
+}
+
+/** 表头不得遮挡第一行数据（粘性表头 + 滚动容器场景） */
+export async function expectTableHeaderNotOverlapping(page: Page) {
+  const overlap = await page.evaluate(() => {
+    const table = document.querySelector('.table');
+    if (!table) return false;
+    const head = table.querySelector('thead');
+    const firstRow = table.querySelector('tbody tr');
+    if (!head || !firstRow) return false;
+    const headRect = head.getBoundingClientRect();
+    const rowRect = firstRow.getBoundingClientRect();
+    return rowRect.top < headRect.bottom - 1;
+  });
+  expect(overlap, '表头遮挡了第一行数据').toBe(false);
+}
+
+export async function openDesktopNav(page: Page) {
+  const sidebar = page.locator('.sidebar');
+  const trigger = page.getByRole('button', { name: '展开导航菜单' });
+  if (await trigger.isVisible()) {
+    await trigger.click();
+  }
+  await expect(sidebar).toHaveClass(/(desktop-open|pinned)/);
+}
+
+export async function gotoDesktopTab(page: Page, name: string) {
+  await openDesktopNav(page);
+  await page.locator('.sidebar-nav').getByRole('link', { name }).click();
+}
+
+export async function shot(page: Page, name: string) {
+  if (!process.env.ASSESSMENT_SCREENSHOT_DIR) return;
+  await page.waitForTimeout(320); // 等待过渡动效结束，截图才是最终视觉状态
+  await page.screenshot({ path: `${process.env.ASSESSMENT_SCREENSHOT_DIR}/${name}.png`, fullPage: true });
+}

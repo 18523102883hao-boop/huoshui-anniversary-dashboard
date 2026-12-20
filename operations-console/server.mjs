@@ -1,0 +1,165 @@
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHandler } from './src/http-app.mjs';
+import { createGatewayStore } from './src/gateway-store.mjs';
+import { createCloudbaseStore } from './src/cloudbase-store.mjs';
+import { createPerformanceUpstream } from './src/performance-upstream.mjs';
+import { createTasksUpstream } from './src/tasks-upstream.mjs';
+import { createReportBridgeUpstream, createReportUpstream } from './src/report-upstream.mjs';
+import { createTvUpstream } from './src/tv-upstream.mjs';
+import { createWecomSso, DEFAULT_WECOM_PUBLIC_ORIGIN } from './src/wecom-sso.mjs';
+import { StoreError } from './src/store-utils.mjs';
+
+/**
+ * 28° 活水泳训 · 网页端管理中枢 v2.0 —— Node 20+ 原生 HTTP BFF。
+ * 职责：会话鉴权、行级数据切片、静态托管 dist-web（零额外进程、零外部 CDN）。
+ *
+ * 红线：这里不存在任何进程级“当前登录人”变量，所有身份均由每个请求的签名 Cookie 独立解析。
+ */
+const root = fileURLToPath(new URL('.', import.meta.url));
+const env = process.env;
+const port = Number(env.PORT || 4178);
+const gatewayBase = String(env.ASSESSMENT_GATEWAY_BASE || '').trim();
+const gatewaySecret = String(env.ASSESSMENT_GATEWAY_SECRET || '').trim();
+const cloudEnv = String(env.CLOUDBASE_ENV || '').trim();
+const cloudSecretId = String(env.CLOUDBASE_SECRET_ID || '').trim();
+const cloudSecretKey = String(env.CLOUDBASE_SECRET_KEY || '').trim();
+const cloudToken = String(env.CLOUDBASE_SESSION_TOKEN || '').trim();
+const includeTestData = String(env.ASSESSMENT_CONSOLE_INCLUDE_TEST_DATA || '') === 'true';
+
+let performanceUpstream = null;
+let tasksUpstream = null;
+let tvUpstream = null;
+let reportUpstream = null;
+let reportMode = 'disabled';
+if (String(env.PERFORMANCE_UPSTREAM_BASE || '').trim()) {
+  const upstreamOptions = {
+    baseUrl: String(env.PERFORMANCE_UPSTREAM_BASE || '').trim(),
+    apiKey: String(env.PERFORMANCE_UPSTREAM_API_KEY || '').trim(),
+    tokens: {
+      director: String(env.PERFORMANCE_UPSTREAM_DIRECTOR_TOKEN || '').trim(),
+      manager: String(env.PERFORMANCE_UPSTREAM_MANAGER_TOKEN || '').trim()
+    },
+    timeoutMs: Number(env.PERFORMANCE_UPSTREAM_TIMEOUT_MS) || 8000
+  };
+  try {
+    performanceUpstream = createPerformanceUpstream(upstreamOptions);
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'performance.upstream_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+  }
+  try {
+    tasksUpstream = createTasksUpstream(upstreamOptions);
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'tasks.upstream_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+  }
+  const bridgeUrl = String(env.ASSESSMENT_REPORT_BRIDGE_URL || '').trim();
+  const bridgeKey = String(env.ASSESSMENT_REPORT_BRIDGE_KEY || '').trim();
+  const testDbUrl = String(env.ASSESSMENT_REPORT_TEST_DB_URL || '').trim();
+  const legacyToken = String(env.ASSESSMENT_REPORT_TOKEN || '').trim();
+  const hasBridge = Boolean(bridgeUrl || bridgeKey);
+  const hasTestDb = Boolean(testDbUrl);
+  const hasLegacyToken = Boolean(legacyToken);
+  if (Number(hasBridge) + Number(hasTestDb) + Number(hasLegacyToken) > 1) {
+    console.error(JSON.stringify({ event: 'report.transport_conflict' }));
+  } else if (hasBridge) {
+    try {
+      reportUpstream = createReportBridgeUpstream({
+        baseUrl: upstreamOptions.baseUrl,
+        bridgeUrl,
+        bridgeKey,
+        timeoutMs: upstreamOptions.timeoutMs
+      });
+      reportMode = 'bridge';
+    } catch {
+      console.error(JSON.stringify({ event: 'report.bridge_not_ready' }));
+    }
+  } else if (hasTestDb) {
+    try {
+      const { createReportTestDb } = await import('./src/report-test-db.mjs');
+      reportUpstream = createReportTestDb({
+        connectionUrl: testDbUrl,
+        caFile: env.ASSESSMENT_REPORT_TEST_DB_CA_FILE,
+        upstreamBase: upstreamOptions.baseUrl,
+        onIdleError: () => console.error(JSON.stringify({ event: 'report.test_db_idle_error' }))
+      });
+      reportMode = 'test_db';
+    } catch {
+      console.error(JSON.stringify({ event: 'report.test_db_not_ready' }));
+    }
+  } else if (hasLegacyToken) {
+    try {
+      reportUpstream = createReportUpstream({ ...upstreamOptions, reportToken: legacyToken });
+      reportMode = 'jwt';
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'report.upstream_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+    }
+  }
+  try {
+    tvUpstream = createTvUpstream(upstreamOptions);
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'tv.upstream_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+  }
+}
+
+const wecomCorpId = String(env.WECOM_CORP_ID || '').trim();
+const wecomAgentId = String(env.WECOM_REPORT_AGENT_ID || '').trim();
+const wecomAppSecret = String(env.WECOM_REPORT_APP_SECRET || '').trim();
+const wecomPublicOrigin = String(env.WECOM_PUBLIC_ORIGIN || DEFAULT_WECOM_PUBLIC_ORIGIN).trim();
+const hasAnyWecomEnv = Boolean(wecomCorpId || wecomAgentId || wecomAppSecret);
+let wecomSso = null;
+if (hasAnyWecomEnv && env.WECOM_REPORT_SSO_ENABLED === '1') {
+  const candidate = createWecomSso({
+    corpId: wecomCorpId,
+    agentId: wecomAgentId,
+    appSecret: wecomAppSecret,
+    secret: String(env.ASSESSMENT_CONSOLE_SECRET || ''),
+    publicOrigin: wecomPublicOrigin,
+    publicBasePath: '/assessment',
+    timeoutMs: Number(env.WECOM_API_TIMEOUT_MS) || 8000
+  });
+  if (candidate && typeof reportUpstream?.resolveWecomActor === 'function') {
+    wecomSso = candidate;
+  } else {
+    console.error(JSON.stringify({ event: 'wecom.sso_not_ready' }));
+  }
+}
+
+const config = {
+  secret: String(env.ASSESSMENT_CONSOLE_SECRET || ''),
+  pepper: String(env.WEB_AUTH_PEPPER || ''),
+  // 仅保存在服务器环境变量的管理员/经理手机号白名单，绝不入库、绝不写进代码
+  adminPhones: String(env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+  managerPhones: String(env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+  staticDir: join(root, 'dist-web'),
+  performanceDir: join(root, 'performance'),
+  tvDir: join(root, 'tv'),
+  reportDir: join(root, 'report'),
+  reportUpstream,
+  performanceUpstream,
+  tasksUpstream,
+  tvUpstream,
+  wecomSso,
+  sessionTtlMs: 12 * 60 * 60 * 1000,
+  sessionCacheTtlMs: 30 * 1000
+};
+
+function createStore() {
+  if (!config.secret) throw new StoreError('NOT_CONFIGURED', '网页后台未配置会话密钥，请联系运维', 503);
+  if (gatewayBase && gatewaySecret) return createGatewayStore({ baseUrl: gatewayBase, secret: gatewaySecret });
+  if (cloudEnv && cloudSecretId && cloudSecretKey) {
+    return createCloudbaseStore({ env: cloudEnv, secretId: cloudSecretId, secretKey: cloudSecretKey, sessionToken: cloudToken, includeTestData });
+  }
+  throw new StoreError('NOT_CONFIGURED', '网页后台尚未配置数据网关，请联系运维', 503);
+}
+
+let store = null;
+let initError = null;
+try { store = createStore(); }
+catch (error) { initError = error; }
+
+const server = createServer(createHandler({ store, initError, config }));
+server.listen(port, '127.0.0.1', () => {
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
+});
+if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

@@ -1,0 +1,65 @@
+/* 全站统一深蓝科技大屏风 Design Tokens（以 performance/assets/boss-style-0.css 与 boss-m.css 为唯一视觉基准） */
+:root {
+  color-scheme: dark;
+
+  /* 画布与表面材质 */
+  --bg-canvas: #020617;
+  --bg-canvas-elevated: #061229;
+  --bg-surface: #0b1732;
+  --bg-surface-raised: #0f2140;
+  --bg-surface-subtle: #112445;
+  --bg-input: #07152c;
+  --bg-input-focus: #0a1d3b;
+  --bg-glass: rgba(8, 19, 42, 0.88);
+  --bg-glass-strong: rgba(6, 18, 41, 0.95);
+  --blur-glass: saturate(160%) blur(18px);
+
+  /* 文字色阶（深蓝底高对比可读） */
+  --text-primary: #e6f2ff;
+  --text-secondary: #9bb2d4;
+  --text-tertiary: #7f96ad;
+
+  /* 品牌与交互强调色 */
+  --accent-blue: #22d3ee;
+  --accent-blue-hover: #67e8f9;
+  --accent-blue-ink: #031524;
+  --accent-blue-soft: rgba(34, 211, 238, 0.14);
+  --accent-blue-soft-hover: rgba(34, 211, 238, 0.22);
+  --accent-violet: #a78bfa;
+  --brand-navy: #0e274d;
+  --brand-gold: #fbbf24;
+  --brand-gold-bright: #ffe18a;
+
+  /* 语义状态色（红 / 黄 / 绿 / 信息高对比） */
+  --status-success: #4ade80;
+  --status-success-bg: rgba(34, 197, 94, 0.16);
+  --status-success-border: rgba(52, 211, 153, 0.36);
+  --status-warning: #fcd34d;
+  --status-warning-bg: rgba(251, 191, 36, 0.15);
+  --status-warning-border: rgba(251, 191, 36, 0.38);
+  --status-danger: #ff8d9c;
+  --status-danger-solid: #e11d48;
+  --status-danger-bg: rgba(244, 63, 94, 0.16);
+  --status-danger-border: rgba(248, 113, 113, 0.42);
+  --status-info: #67dcec;
+  --status-info-bg: rgba(34, 211, 238, 0.14);
+  --status-info-border: rgba(34, 211, 238, 0.34);
+
+  /* 边框与深空阴影 */
+  --border-hairline: #23446a;
+  --border-subtle: rgba(35, 68, 106, 0.68);
+  --border-control: #2d5580;
+  --border-glow: rgba(34, 211, 238, 0.48);
+  --shadow-card: 0 9px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(148, 197, 255, 0.05);
+  --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(34, 211, 238, 0.12);
+  --shadow-drawer: -14px 0 44px rgba(0, 0, 0, 0.60);
+
+  /* 圆角与动效 */
+  --radius-card: 14px;
+  --radius-panel: 12px;
+  --radius-control: 10px;
+  --radius-pill: 980px;
+  --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --duration-fast: 160ms;
+  --duration-normal: 260ms;
+}

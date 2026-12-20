@@ -1,0 +1,106 @@
+import { useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from './context/AuthContext';
+import { useToast } from './components/Toast';
+import { AppLayout } from './components/AppLayout';
+import { SkeletonRows } from './components/Skeleton';
+import { LoginPage } from './pages/LoginPage';
+import { PerformancePage } from './pages/PerformancePage';
+import { SocialMediaPage } from './pages/SocialMediaPage';
+import { TasksPage } from './pages/TasksPage';
+import { TvControlPage } from './pages/TvControlPage';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
+
+function CrossSurface({ path }: { path: string }) {
+  useEffect(() => window.location.replace('/assessment' + path), [path]);
+  return <BootSplash />;
+}
+
+function BootSplash() {
+  return (
+    <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24 }}>
+      <div className="card" style={{ width: 360 }}>
+        <SkeletonRows rows={3} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 路由与认证守卫：
+ * - 未登录 → 登录页；
+ * - 总监（admin）与经理（manager）默认首页为「业绩看板」，可见全部 6 项菜单；
+ * - 教练（coach）默认首页为「体测总览」，不可见也不可直达业绩看板、社媒管理、教练团队。
+ * 注意：前端守卫只是体验优化，真正的权限拦截永远在服务端（403）。
+ */
+export function App() {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const toast = useToast();
+
+  useEffect(() => {
+    if (!user || user.role !== 'coach') return;
+    if (location.pathname.startsWith('/coaches')) {
+      toast('「教练团队」仅总监与经理可访问', 'error');
+      if (window.location.pathname !== '/assessment/overview') window.location.replace('/assessment/overview');
+    } else if (
+      location.pathname.startsWith('/performance') ||
+      location.pathname.startsWith('/tasks') ||
+      location.pathname.startsWith('/social-media') ||
+      location.pathname.startsWith('/tv-control')
+    ) {
+      toast('当前账号无权访问该模块', 'error');
+      if (window.location.pathname !== '/assessment/overview') window.location.replace('/assessment/overview');
+    }
+  }, [user, location.pathname, navigate, toast]);
+
+  if (loading) return <BootSplash />;
+  if (!user) return <LoginPage />;
+
+  const role = user.role;
+  const hasVenueAccess = role === 'admin' || role === 'manager';
+  const publicRoute = /^\/assessment\/(performance|tasks|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
+  const route = publicRoute && !window.location.hash ? '/' + publicRoute[1] : location.pathname;
+  const home = hasVenueAccess ? '/performance' : '/overview';
+  const ownRoutes = ['/performance', '/tasks', '/social-media', '/tv-control'];
+  const allRoutes = ['/performance', '/tasks', '/social-media', '/tv-control', '/overview', '/assessment', '/students', '/coaches'];
+  const destination = allRoutes.includes(route) ? route : home;
+  const allowed = hasVenueAccess || ['/overview', '/assessment', '/students'].includes(destination);
+  const nextRoute = allowed ? destination : home;
+
+
+  if (role === 'manager' && user.isDefaultPassword) {
+    return (
+      <AppLayout>
+        <ChangePasswordModal open forced onClose={() => {}} />
+      </AppLayout>
+    );
+  }
+
+  if (!ownRoutes.includes(nextRoute)) return <CrossSurface path={nextRoute} />;
+
+  return (
+    <Routes location={route}>
+      <Route path="/" element={<Navigate to={home} replace />} />
+      <Route
+        path="/performance"
+        element={hasVenueAccess ? <AppLayout fullBleed><PerformancePage role={role} /></AppLayout> : <Navigate to={home} replace />}
+      />
+      <Route
+        path="/tasks"
+        element={hasVenueAccess ? <AppLayout><TasksPage /></AppLayout> : <Navigate to={home} replace />}
+      />
+      <Route
+        path="/social-media"
+        element={hasVenueAccess ? <AppLayout fullBleed><SocialMediaPage key={user.id} accountId={user.id} /></AppLayout> : <Navigate to={home} replace />}
+      />
+
+      <Route
+        path="/tv-control"
+        element={hasVenueAccess ? <AppLayout><TvControlPage /></AppLayout> : <Navigate to={home} replace />}
+      />
+      <Route path="*" element={<Navigate to={home} replace />} />
+    </Routes>
+  );
+}

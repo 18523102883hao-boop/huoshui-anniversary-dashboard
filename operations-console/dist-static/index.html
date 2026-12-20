@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>28度 · 体测录入核对台</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark">28°</span><div><strong>体测录入核对台</strong><small>本地工作台 · 不上传儿童数据</small></div></div>
+  <div class="top-actions"><span id="serverUser" class="save-state">未登录</span><span id="saveState" class="save-state">未保存</span><button id="logoutBtn" class="ghost hidden">退出</button><button id="saveBtn" class="ghost">保存本地草稿</button></div>
+</header>
+<main>
+  <section class="intro card">
+    <div><h1>全馆体测，先把表格核对干净</h1><p>在 Excel 整理后粘贴到这里。这里只做本地预览、校验和导出；确认后把 CSV 带回现有小程序「测评导入」。</p></div>
+    <div class="steps"><span>1 粘贴/打开表格</span><span>2 逐格修正</span><span>3 导出给测评导入</span></div>
+  </section>
+  <section class="batch card">
+    <label>批次名称<input id="batchName" value="28度全员体测" placeholder="例如 2026 秋季全员体测"></label>
+    <label>日期口径<input id="batchDate" type="date"></label>
+    <label>当前视图<select id="viewFilter"><option value="all">全部</option><option value="errors">只看错误</option><option value="pending">只看待补</option></select></label>
+    <div class="toolbar"><button id="templateBtn" class="ghost">下载模板表头</button><button id="exportBtn" class="primary">导出 CSV</button><button id="submitBtn" class="primary" disabled>提交到测评系统</button><button id="addBtn" class="ghost">新增一行</button><button id="clearBtn" class="danger-ghost">清空草稿</button></div>
+  </section>
+  <section class="stats" aria-live="polite">
+    <div><b id="statTotal">0</b><span>总行</span></div><div class="ok"><b id="statComplete">0</b><span>已填写</span></div><div><b id="statExplained">0</b><span>已说明缺测</span></div><div class="warn"><b id="statPending">0</b><span>待补</span></div><div class="bad"><b id="statErrors">0</b><span>错误</span></div>
+  </section>
+  <section class="card paste-card">
+    <div class="section-head"><div><h2>从 Excel 粘贴</h2><p>支持制表符、逗号或分号；保留馆内编号前导零。</p></div><button id="parseBtn" class="primary">解析到表格</button></div>
+    <textarea id="pasteArea" spellcheck="false" placeholder="学员匹配码\t测评日期\t项目代码\t测次序号\t状态\t数值\t单位&#10;0001\t2026-11-21\tswim.freestyle.50m\t1\t有效\t45.2\t秒"></textarea>
+    <div id="parseWarnings" class="notice hidden"></div>
+  </section>
+  <section class="card table-card">
+    <div class="section-head"><div><h2>录入表格 <small id="rowCount"></small></h2><p>Tab/回车移动；修改后自动校验。空白不等于 0，缺测请选状态并说明原因。</p></div><div class="legend"><span class="pill ok">已填写</span><span class="pill warn">已说明</span><span class="pill bad">错误</span></div></div>
+    <div class="table-wrap"><table id="grid"><thead></thead><tbody></tbody></table></div>
+    <div id="emptyState" class="empty">先粘贴一张表，或新增一行开始录入。</div>
+  </section>
+  <section id="errorPanel" class="card error-panel hidden"><h2>错误定位</h2><div id="errorList"></div></section>
+  <section id="serverPanel" class="card server-panel hidden"><div class="section-head"><div><h2>服务端导入进度</h2><p id="serverMessage">登录后可将当前表格提交到现有测评导入服务。</p></div><span id="serverStatus" class="pill">未提交</span></div><div id="serverCounts" class="server-counts"></div><div id="serverRows" class="server-rows"></div></section>
+  <footer class="foot"><span>体测进度只表示测量完成度，不推导出勤、课消或费用。</span><span>当前版本：本地 P0 · 不连生产库</span></footer>
+</main>
+<div id="loginPanel" class="login-overlay"><div class="login-card"><h2>进入体测工作台</h2><p>请输入管理员提供的网页登录码。登录码只用于本次网页会话，不写入浏览器长期存储。</p><div id="loginError" class="login-error hidden"></div><input id="loginToken" type="password" placeholder="网页登录码" autocomplete="current-password"><button id="loginBtn" class="primary">登录</button><button id="localOnlyBtn" class="ghost local-link">继续本地使用（不上传）</button><small>服务端未配置时请管理员设置环境变量后重启。</small></div></div>
+<div id="toast" class="toast hidden"></div>
+<script>window.__ASSESSMENT_CONSOLE_STATIC__ = true;</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

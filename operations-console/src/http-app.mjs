@@ -1,0 +1,1757 @@
+import { reportId, reportInput } from './report-upstream.mjs';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import {
+  SESSION_COOKIE, PERSISTENT_REPORT_COOKIE_SECONDS, makeSessionV2, verifySessionV2, parseCookies, sessionCookie, clearedSessionCookie,
+  isSecureRequest, requestIp
+} from './server-core.mjs';
+import {
+  normalizePhone, isValidPhone, maskPhone, initialPasswordFor, validateNewPassword,
+  hashPassword, verifyPassword, verifyInitialPassword, createLoginLimiter, createSessionStateCache, LOGIN_LIMITS
+} from './auth-core.mjs';
+import {
+  isStudentOwnedByCoach, assertStudentOwnedByActor, sliceBatchForActor, canActorViewBatch,
+  canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor,
+  resolveWebRole, mustChangePasswordBeforeUse
+} from './rbac-core.mjs';
+import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
+import { parseScore, ScoreError, validateStatus } from './score-core.mjs';
+import { PROJECTS, getProject, isProjectHidden, projectGroups, unitLabel } from './projects.mjs';
+import { studentLevelText, studentLevelStyle, normalizeStudentLevel, studentLevelOptions } from './student-levels.mjs';
+import { StoreError, entryId, newBatchId, newEntryAttemptNo } from './store-utils.mjs';
+import { performanceScopeFor, readPerformanceSelection, sanitizePerformanceSnapshot } from './performance-core.mjs';
+import { isPerformanceStaticPath, parsePerformanceRelative, canRoleAccessPerformanceAsset } from './performance-static.mjs';
+import {
+  validateCreateTaskPayload, validateDirectorPatchPayload, validateManagerSubmitPayload,
+  validateReviewTaskPayload, validateTaskId
+} from './tasks-core.mjs';
+import {
+  TV_DEVICE_COOKIE, TV_PAIR_LIMITS, TV_PAIR_TTL_MS,
+  clearedTvDeviceCookie, generateDeviceToken, generatePairCode,
+  makeTvDeviceToken, readAfterSeq, readInitialSnapshot, readSnapshotSince, sha256Hex, tvDeviceCookie,
+  validateDeviceId, validateDeviceLabel, validatePairCode,
+  validateTestCelebrationPayload, verifyTvDeviceToken
+} from './tv-core.mjs';
+import {
+  isTvMainPagePath, isTvPairPagePath, isTvPath, parseTvPublicAsset
+} from './tv-static.mjs';
+import {
+  WECOM_STATE_COOKIE, WECOM_REPORT_SESSION_TTL_MS, WECOM_AUTH_SCOPE_REPORT_ONLY,
+  isWecomUserAgent, wecomStateCookie, clearedWecomStateCookie
+} from './wecom-sso.mjs';
+
+const MIME = Object.freeze({
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.csv': 'text/csv; charset=utf-8',
+  '.mp3': 'audio/mpeg'
+});
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'none'; img-src 'self' data:; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+/** 业绩看板四端页面：只允许同源嵌入、只允许同源脚本/样式/接口，禁止任何外链或公开只读 key 直连 */
+const PERFORMANCE_CSP = "default-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+/** 办公室实时电视大屏：全站零内联脚本，仅允许同源样式/脚本/媒体/图片与接口 */
+const TV_CSP = "default-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** 下发给前端的学员字段白名单：家长手机号等隐私字段永远不出现在响应里 */
+const STUDENT_ROW_FIELDS = Object.freeze(['id', 'name', 'gender', 'age', 'birthDate', 'level', 'coachId', 'coachIds', 'enrollDate']);
+function pickStudentRow(row) {
+  const picked = {};
+  for (const field of STUDENT_ROW_FIELDS) if (row && row[field] !== undefined) picked[field] = row[field];
+  return picked;
+}
+const BATCH_ENTRY_CHUNK = 50;
+
+function send(response, status, payload, headers = {}) {
+  const body = JSON.stringify(payload);
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...headers
+  });
+  response.end(body);
+}
+function ok(response, data, headers = {}) { return send(response, 200, { success: true, data }, headers); }
+function fail(response, error) {
+  const status = Number(error?.status) || (error instanceof ScoreError ? 400 : 500);
+  const code = error?.code || (error instanceof ScoreError ? 'INVALID_INPUT' : 'SERVER_ERROR');
+  const message = error?.status || error instanceof ScoreError ? error.message : '服务器开小差了，请稍后再试';
+  return send(response, status, { success: false, code, message, ...(error?.field ? { field: error.field } : {}) });
+}
+function perfFailText(response, status, text) {
+  response.writeHead(status, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Content-Security-Policy': PERFORMANCE_CSP,
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Referrer-Policy': 'same-origin'
+  });
+  return response.end(text);
+}
+function badRequest(message, field) { return new StoreError('INVALID_INPUT', message, 400, field); }
+
+/**
+ * 创建网页中枢的 HTTP 处理器。
+ * @param {{ store: object|null, initError?: Error|null, config: object }} options
+ */
+export function createHandler({ store, initError = null, config = {} }) {
+  const secret = String(config.secret || '');
+  const pepper = String(config.pepper || '');
+  const adminPhones = new Set((config.adminPhones || []).map(normalizePhone).filter(Boolean));
+  const managerPhones = new Set((config.managerPhones || []).map(normalizePhone).filter(Boolean));
+  const staticDir = String(config.staticDir || '');
+  const performanceDir = String(config.performanceDir || '');
+  const tvDir = String(config.tvDir || '');
+  const performanceUpstream = config.performanceUpstream && typeof config.performanceUpstream.fetchSnapshot === 'function'
+    ? config.performanceUpstream
+    : null;
+  const tasksUpstream = config.tasksUpstream && typeof config.tasksUpstream.listForActor === 'function'
+    ? config.tasksUpstream
+    : (config.tasksMock && typeof config.tasksMock.listForActor === 'function' ? config.tasksMock : null);
+  const tvUpstream = config.tvUpstream && typeof config.tvUpstream.fetchSnapshot === 'function'
+    ? config.tvUpstream
+    : (config.tvMock && typeof config.tvMock.fetchSnapshot === 'function' ? config.tvMock : null);
+  const wecomSso = config.wecomSso && typeof config.wecomSso.issueState === 'function' ? config.wecomSso : null;
+  const wecomEnabled = Boolean(wecomSso && typeof config.reportUpstream?.resolveWecomActor === 'function');
+  const wecomCookiePath = wecomSso?.cookiePath || '/assessment';
+  const wecomMountPath = wecomSso?.mountPath ?? '/assessment';
+  const limiter = createLoginLimiter({ limits: config.loginLimits || LOGIN_LIMITS });
+  const nowFn = typeof config.now === 'function' ? config.now : () => Date.now();
+  const tvPairLimiter = createLoginLimiter({ limits: config.tvPairLimits || TV_PAIR_LIMITS, now: nowFn });
+  const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
+  const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
+
+  function requireStore() {
+    if (!store) throw new StoreError(initError?.code || 'NOT_CONFIGURED', initError?.message || '服务尚未就绪，请稍后再试', 503);
+    return store;
+  }
+  function resolveRoleFor(user, auth = null) {
+    return resolveWebRole({ user, auth, adminPhones, managerPhones });
+  }
+
+  async function body(request) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) throw new StoreError('PAYLOAD_TOO_LARGE', '上传内容过大，请分批上传', 413);
+      chunks.push(chunk);
+    }
+    const raw = Buffer.concat(chunks).toString('utf8');
+    if (!raw) return {};
+    try { return JSON.parse(raw); }
+    catch { throw badRequest('请求格式不是有效 JSON'); }
+  }
+
+  function clearAllSessionCookies(request) {
+    const secure = isSecureRequest(request);
+    if (wecomCookiePath && wecomCookiePath !== '/') {
+      return [
+        clearedSessionCookie({ secure, path: '/' }),
+        clearedSessionCookie({ secure, path: wecomCookiePath })
+      ];
+    }
+    return clearedSessionCookie({ secure, path: '/' });
+  }
+
+  /**
+   * 仅检查请求是否已携带有效报单会话（不修改响应头，用于决定企微入口是否触发 OAuth 跳转）。
+   */
+  async function hasValidReportSession(request) {
+    const token = parseCookies(request.headers.cookie || '')[SESSION_COOKIE];
+    const verified = verifySessionV2(token, secret, nowFn());
+    if (!verified.valid) return false;
+    const payload = verified.payload;
+    if (payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY) return true;
+    if (!store) return false;
+    try {
+      let state = sessionCache.get(payload.uid);
+      if (!state) {
+        state = await store.getSessionState(payload.uid);
+        sessionCache.set(payload.uid, state);
+      }
+      return state?.exists === true && state.disabled !== true && Number(state.tokenVersion) === Number(payload.tv);
+    } catch {
+      return false;
+    }
+  }
+
+  function startWecomOAuth(request, response) {
+    const { state } = wecomSso.issueState();
+    const location = wecomSso.buildAuthorizeUrl(state);
+    response.writeHead(302, {
+      Location: location,
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Set-Cookie': wecomStateCookie(state, { secure: isSecureRequest(request), path: wecomCookiePath })
+    });
+    return response.end();
+  }
+
+  function redirectWecomReportError(request, response, errorCode) {
+    const secure = isSecureRequest(request);
+    response.writeHead(302, {
+      Location: `${wecomMountPath}/report?sso_error=${encodeURIComponent(errorCode)}`,
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Set-Cookie': clearedWecomStateCookie({ secure, path: wecomCookiePath })
+    });
+    return response.end();
+  }
+
+  async function handleWecomCallback(request, response, url) {
+    if (!wecomEnabled) throw new StoreError('NOT_FOUND', '接口不存在', 404);
+    const cookies = parseCookies(request.headers.cookie || '');
+    const queryState = url.searchParams.get('state') || '';
+    const cookieState = cookies[WECOM_STATE_COOKIE] || '';
+    const checked = wecomSso.verifyState({ queryState, cookieState });
+    if (!checked.valid) {
+      return redirectWecomReportError(request, response, 'state_invalid');
+    }
+
+    const code = url.searchParams.get('code') || '';
+    if (!code) {
+      return redirectWecomReportError(request, response, 'code_invalid');
+    }
+
+    const member = await wecomSso.exchangeCodeForUser(code);
+    if (!member.ok) {
+      return redirectWecomReportError(request, response, member.errorCode || 'wecom_unavailable');
+    }
+
+    let resolved;
+    try {
+      resolved = await config.reportUpstream.resolveWecomActor({
+        wecomUserId: member.userid,
+        wecomName: member.name
+      });
+    } catch (error) {
+      if (error?.code === 'REPORT_ACCESS' || error?.status === 403) {
+        return redirectWecomReportError(request, response, 'staff_unmatched');
+      }
+      return redirectWecomReportError(request, response, 'service_unavailable');
+    }
+
+    const ttlMs = config.wecomSessionTtlMs ?? WECOM_REPORT_SESSION_TTL_MS;
+    const token = makeSessionV2({
+      user: {
+        id: resolved.actorId,
+        name: resolved.staffName,
+        role: 'coach',
+        isAdmin: false,
+        isManager: false,
+        phoneMask: ''
+      },
+      tokenVersion: 0,
+      isDefaultPassword: false,
+      authScope: WECOM_AUTH_SCOPE_REPORT_ONLY,
+      secret,
+      now: nowFn(),
+      ttlMs
+    });
+
+    const secure = isSecureRequest(request);
+    const setCookies = [
+      clearedWecomStateCookie({ secure, path: wecomCookiePath })
+    ];
+    if (wecomCookiePath !== '/') {
+      setCookies.push(clearedSessionCookie({ secure, path: '/' }));
+    }
+    setCookies.push(sessionCookie(token, { maxAgeSeconds: Math.floor(ttlMs / 1000), secure, path: wecomCookiePath }));
+
+    console.log(JSON.stringify({
+      event: 'wecom.sso.login_ok',
+      actorId: resolved.actorId,
+      matchedBy: resolved.matchedBy,
+      isTest: resolved.isTest === true
+    }));
+
+    response.writeHead(302, {
+      Location: `${wecomMountPath}/report`,
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Set-Cookie': setCookies
+    });
+    return response.end();
+  }
+
+  /**
+   * 解析本次请求的身份。绝不存在进程级“当前登录人”：
+   * 每个请求都从签名 Cookie 独立解析，写操作强制实时查库。
+   * 最小权限约束：authScope === 'report_only' 的企微免登会话默认一律 403，
+   * 仅显式传入 allowReportOnly=true 的报单相关接口允许通过。
+   */
+  async function resolveActor(request, response, { fresh = false, allowReportOnly = false } = {}) {
+    const token = parseCookies(request.headers.cookie || '')[SESSION_COOKIE];
+    const verified = verifySessionV2(token, secret, nowFn());
+    if (!verified.valid) {
+      response.setHeader('Set-Cookie', clearAllSessionCookies(request));
+      throw new StoreError('AUTH_REQUIRED', '请先登录后再操作', 401);
+    }
+    const payload = verified.payload;
+    const reportOnly = payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY;
+    const persistentReport = reportOnly && payload.exp === null;
+    if (reportOnly) {
+      if (!allowReportOnly) {
+        throw new StoreError('FORBIDDEN', '企业微信快捷报单会话仅限访问业绩上报，请使用账号密码登录管理中枢', 403);
+      }
+      if (!persistentReport) return {
+        id: String(payload.uid),
+        name: String(payload.name || '未命名'),
+        role: 'coach',
+        isAdmin: false,
+        isManager: false,
+        webRole: '',
+        phone: '',
+        phoneMask: '',
+        isDefaultPassword: false,
+        tokenVersion: 0,
+        authScope: WECOM_AUTH_SCOPE_REPORT_ONLY
+      };
+    }
+    let state = fresh ? null : sessionCache.get(payload.uid);
+    if (!state) {
+      state = await requireStore().getSessionState(payload.uid);
+      sessionCache.set(payload.uid, state);
+    }
+    const valid = state?.exists === true && state.disabled !== true && Number(state.tokenVersion) === Number(payload.tv);
+    if (!valid) {
+      sessionCache.clear(payload.uid);
+      response.setHeader('Set-Cookie', clearAllSessionCookies(request));
+      throw new StoreError('AUTH_REQUIRED', '登录状态已失效，请重新登录', 401);
+    }
+    const role = resolveRoleFor(state, { webRole: state.webRole, phone: state.phone });
+    if (persistentReport) {
+      const actor = { role, webRole: state.webRole, isAdmin: role === 'admin', isManager: role === 'manager', isDefaultPassword: state.isDefaultPassword === true };
+      if (!canUseBusinessModules(actor) || mustChangePasswordBeforeUse(actor)) {
+        response.setHeader('Set-Cookie', clearAllSessionCookies(request));
+        throw new StoreError('AUTH_REQUIRED', '登录状态已失效，请重新登录', 401);
+      }
+      response.setHeader('Set-Cookie', sessionCookie(token, {
+        secure: isSecureRequest(request), path: wecomCookiePath,
+        maxAgeSeconds: PERSISTENT_REPORT_COOKIE_SECONDS
+      }));
+      return { id: String(payload.uid), name: state.name || payload.name, role: 'coach', authScope: WECOM_AUTH_SCOPE_REPORT_ONLY };
+    }
+    return {
+      id: String(payload.uid),
+      name: state.name || payload.name || '未命名',
+      role,
+      isAdmin: role === 'admin',
+      isManager: role === 'manager',
+      webRole: String(state.webRole || ''),
+      phone: normalizePhone(state.phone),
+      phoneMask: maskPhone(state.phone),
+      isDefaultPassword: state.isDefaultPassword === true,
+      tokenVersion: Number(state.tokenVersion) || 0,
+      authScope: 'full'
+    };
+  }
+  function requireVenueManager(actor) {
+    if (!canManageCoaches(actor)) throw new StoreError('FORBIDDEN', '只有总监或经理可以访问该功能', 403);
+    return actor;
+  }
+  /** 业务模块（体测总览/体测中心/学员名册/教练团队）允许馆长、经理与教练使用；经理初始密码须先改密 */
+  async function resolveBusinessActor(request, response, options = {}) {
+    const actor = await resolveActor(request, response, { ...options, fresh: true });
+    if (!canUseBusinessModules(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问该业务模块', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 业绩上报接口允许完整业务会话或企微免登 report_only 会话访问 */
+  async function resolveReportActor(request, response) {
+    const actor = await resolveActor(request, response, { fresh: true, allowReportOnly: true });
+    if (actor.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY) {
+      return actor;
+    }
+    if (!canUseBusinessModules(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问该业务模块', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 业绩看板仅馆长（总监口径）与经理（经理口径）可用；经理初始密码必须先改密 */
+  async function resolvePerformanceActor(request, response, options = {}) {
+    const actor = await resolveActor(request, response, options);
+    if (!canUsePerformanceBoard(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问业绩看板', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 任务盯办仅总监与经理可用（教练一律 403；经理初始密码须先改密） */
+  async function resolveTasksActor(request, response) {
+    const actor = await resolveActor(request, response, { fresh: true });
+    if (!canUsePerformanceBoard(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问任务盯办', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  function requireTasksUpstream() {
+    if (!tasksUpstream) throw new StoreError('NOT_CONFIGURED', '任务盯办数据源尚未配置', 503);
+    return tasksUpstream;
+  }
+  function requireTvUpstream() {
+    if (!tvUpstream) throw new StoreError('NOT_CONFIGURED', '电视大屏数据源尚未配置', 503);
+    return tvUpstream;
+  }
+
+  /**
+   * 校验电视大屏设备 Cookie（ac_tv_device）：
+   * - 30 秒短缓存（按 deviceId 索引），撤销时立刻清除缓存实时踢出；
+   * - 校验失败或已被撤销时自动清理 Cookie，返回 null。
+   */
+  async function verifyTvDeviceCookie(request, response, { fresh = false } = {}) {
+    const cookies = parseCookies(request.headers.cookie || '');
+    const raw = cookies[TV_DEVICE_COOKIE];
+    if (!raw) return null;
+    const verified = verifyTvDeviceToken(raw, secret, nowFn());
+    if (!verified.valid) {
+      response.setHeader('Set-Cookie', clearedTvDeviceCookie({ secure: isSecureRequest(request) }));
+      return null;
+    }
+    const { did, th } = verified.payload;
+    const cached = fresh ? null : tvDeviceCache.get(did);
+    if (cached && cached.tokenHash === th && cached.valid === true) {
+      return { kind: 'device', id: cached.id, label: cached.label };
+    }
+    const check = await requireTvUpstream().verifyDevice({ tokenHash: th });
+    if (typeof check?.valid !== 'boolean') throw new StoreError('INVALID_UPSTREAM', '设备校验响应异常', 502);
+    if (check?.valid === true) {
+      tvDeviceCache.set(did, { tokenHash: th, valid: true, id: String(check.id || did), label: String(check.label || '') });
+      return { kind: 'device', id: String(check.id || did), label: String(check.label || '') };
+    }
+    tvDeviceCache.clear(did);
+    response.setHeader('Set-Cookie', clearedTvDeviceCookie({ secure: isSecureRequest(request) }));
+    return null;
+  }
+
+  /** 电视大屏读取身份：有效电视设备 Cookie，或已登录的总监/经理会话（教练 403，未授权 401） */
+  async function resolveTvViewer(request, response, { fresh = false } = {}) {
+    const device = await verifyTvDeviceCookie(request, response, { fresh });
+    if (device) return device;
+    const cookies = parseCookies(request.headers.cookie || '');
+    if (cookies[SESSION_COOKIE]) {
+      const actor = await resolvePerformanceActor(request, response, { fresh: true });
+      return { kind: 'user', actor };
+    }
+    throw new StoreError('AUTH_REQUIRED', '电视尚未配对或授权已失效，请先完成配对', 401);
+  }
+
+  function tvFailText(response, status, text) {
+    response.writeHead(status, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': TV_CSP,
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Referrer-Policy': 'same-origin'
+    });
+    return response.end(text);
+  }
+
+  function rewriteTvHtmlAssetPrefix(html, pathname) {
+    let prefix = '';
+    if (pathname === '/tv') prefix = 'tv/';
+    else if (pathname === '/tv/pair/') prefix = '../';
+    if (!prefix) return html;
+    return html
+      .replace(/(href|src)="assets\//g, `$1="${prefix}assets/`)
+      .replace(/src="logo\.jpg"/g, `src="${prefix}logo.jpg"`);
+  }
+
+  async function serveTvHtml(request, response, relativeHtml, pathname) {
+    if (!tvDir) return tvFailText(response, 404, '电视大屏页面不存在');
+    const rootNormalized = normalize(tvDir);
+    const file = normalize(join(tvDir, relativeHtml));
+    if (!file.startsWith(rootNormalized + '/') && file !== rootNormalized) return tvFailText(response, 404, '页面不存在');
+    let content;
+    try { content = await readFile(file, 'utf8'); }
+    catch { return tvFailText(response, 404, '页面不存在'); }
+    const html = rewriteTvHtmlAssetPrefix(content, pathname);
+    response.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': TV_CSP,
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Referrer-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+    });
+    return response.end(request.method === 'HEAD' ? undefined : html);
+  }
+
+  /**
+   * 办公室实时电视大屏静态资源服务：
+   * - /tv、/tv/、/tv/index.html：有效设备 Cookie 或 admin/manager 会话返回 tv/index.html，否则直接返回 tv/pair.html；
+   * - /tv/pair、/tv/pair.html：返回轻量配对页 tv/pair.html；
+   * - /tv/assets/* 与 /tv/logo.jpg：严格按白名单放行，.mp3 支持 HTTP Range 206。
+   */
+  async function serveTvStatic(request, response, pathname) {
+    if (isTvPairPagePath(pathname)) {
+      return serveTvHtml(request, response, 'pair.html', pathname);
+    }
+    if (isTvMainPagePath(pathname)) {
+      let authorized = false;
+      try {
+        await resolveTvViewer(request, response);
+        authorized = true;
+      } catch (error) {
+        // Static shell contains no data. Retry via the authenticated snapshot on transient errors.
+        authorized = error?.status >= 500;
+      }
+      return serveTvHtml(request, response, authorized ? 'index.html' : 'pair.html', pathname);
+    }
+    const relative = parseTvPublicAsset(pathname);
+    if (!relative || !tvDir) return tvFailText(response, 404, '资源不存在');
+    const rootNormalized = normalize(tvDir);
+    const file = normalize(join(tvDir, relative));
+    if (!file.startsWith(rootNormalized + '/') && file !== rootNormalized) return tvFailText(response, 404, '资源不存在');
+    let content;
+    try { content = await readFile(file); }
+    catch { return tvFailText(response, 404, '资源不存在'); }
+    const ext = extname(file);
+    const baseHeaders = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': TV_CSP,
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Referrer-Policy': 'same-origin'
+    };
+    if (ext === '.mp3') {
+      baseHeaders['Accept-Ranges'] = 'bytes';
+      const total = content.byteLength;
+      const rangeHeader = String(request.headers.range || '').trim();
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+        if (!match || (match[1] === '' && match[2] === '')) {
+          response.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
+          return response.end();
+        }
+        let start;
+        let end;
+        if (match[1] === '') {
+          const suffix = Number(match[2]);
+          start = Math.max(0, total - suffix);
+          end = total - 1;
+        } else {
+          start = Number(match[1]);
+          end = match[2] === '' ? total - 1 : Math.min(total - 1, Number(match[2]));
+        }
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= total) {
+          response.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
+          return response.end();
+        }
+        const slice = content.subarray(start, end + 1);
+        response.writeHead(206, {
+          ...baseHeaders,
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Content-Length': String(slice.byteLength)
+        });
+        return response.end(request.method === 'HEAD' ? undefined : slice);
+      }
+      baseHeaders['Content-Length'] = String(total);
+    }
+    response.writeHead(200, baseHeaders);
+    return response.end(request.method === 'HEAD' ? undefined : content);
+  }
+  function issueSession(response, request, actor) {
+    const token = makeSessionV2({
+      user: { id: actor.id, name: actor.name, role: actor.role, isAdmin: actor.isAdmin, isManager: actor.isManager === true, phoneMask: actor.phoneMask },
+      tokenVersion: actor.tokenVersion,
+      isDefaultPassword: actor.isDefaultPassword,
+      authScope: 'full',
+      secret,
+      now: nowFn(),
+      ttlMs: config.sessionTtlMs
+    });
+    const secure = isSecureRequest(request);
+    const mainCookie = sessionCookie(token, { secure, path: '/' });
+    const existingSession = parseCookies(request.headers.cookie || '')[SESSION_COOKIE];
+    const existingVerified = existingSession ? verifySessionV2(existingSession, secret, nowFn()) : null;
+    if (existingVerified?.valid && existingVerified.payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY && wecomCookiePath && wecomCookiePath !== '/') {
+      response.setHeader('Set-Cookie', [clearedSessionCookie({ secure, path: wecomCookiePath }), mainCookie]);
+      return;
+    }
+    response.setHeader('Set-Cookie', mainCookie);
+  }
+  function publicUser(actor) {
+    return {
+      id: actor.id, name: actor.name, role: actor.role, isAdmin: actor.isAdmin, isManager: actor.role === 'manager',
+      phoneMask: actor.phoneMask, isDefaultPassword: actor.isDefaultPassword,
+      authScope: actor.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY ? WECOM_AUTH_SCOPE_REPORT_ONLY : 'full'
+    };
+  }
+
+  /* --------------------------- 认证 --------------------------- */
+  async function handleLogin(request, response) {
+    const payload = await body(request);
+    const phone = normalizePhone(payload.phone);
+    const password = String(payload.password ?? '');
+    if (!isValidPhone(phone)) throw badRequest('请输入正确的 11 位手机号', 'phone');
+    if (!password) throw badRequest('请输入密码', 'password');
+
+    const ip = requestIp(request);
+    const ipBlock = limiter.checkIp(ip);
+    if (ipBlock) throw new StoreError(ipBlock.code, ipBlock.message, 429);
+    const phoneBlock = limiter.checkPhone(phone);
+    if (phoneBlock) throw new StoreError(phoneBlock.code, phoneBlock.message, 429);
+
+    const data = await requireStore().lookupByPhone(phone);
+    const found = data?.user || null;
+    if (!found) {
+      limiter.failIp(ip); limiter.failPhone(phone);
+      throw new StoreError('AUTH_FAILED', '手机号或密码错误', 401);
+    }
+    const auth = data.auth || null;
+    if (auth?.disabled === true) throw new StoreError('ACCOUNT_DISABLED', '该账号的网页端登录权限已停用，请联系总监或经理', 403);
+    if (auth?.lockedUntil && new Date(auth.lockedUntil).getTime() > Date.now()) {
+      const minutes = Math.max(1, Math.ceil((new Date(auth.lockedUntil).getTime() - Date.now()) / 60000));
+      throw new StoreError('PHONE_LOCKED', `密码错误次数过多，该账号已暂时锁定，请 ${minutes} 分钟后再试`, 429);
+    }
+
+    const hasHash = Boolean(auth?.passwordSalt && auth?.passwordHash);
+    const passed = hasHash ? verifyPassword(password, auth, { pepper }) : verifyInitialPassword(password, found.phone || phone);
+    if (!passed) {
+      limiter.failIp(ip); limiter.failPhone(phone);
+      const failures = (Number(auth?.failedAttempts) || 0) + 1;
+      const lockUntil = failures >= LOGIN_LIMITS.phoneMaxFailures ? new Date(Date.now() + LOGIN_LIMITS.phoneLockMs).toISOString() : null;
+      await requireStore().upsertCredential(found.id, { failedAttempts: failures, ...(lockUntil ? { lockedUntil: lockUntil } : {}) }).catch(() => {});
+      if (lockUntil) throw new StoreError('PHONE_LOCKED', '密码错误次数过多，该账号已暂时锁定，请 15 分钟后再试', 429);
+      throw new StoreError('AUTH_FAILED', '手机号或密码错误', 401);
+    }
+
+    limiter.reset(phone);
+    const now = new Date().toISOString();
+    let tokenVersion = Number(auth?.tokenVersion) || 1;
+    let isDefaultPassword = auth?.isDefaultPassword === true || !hasHash;
+    if (!hasHash) {
+      // 首次登录：初始密码校验通过后立刻落库为随机盐哈希，users 集合始终不被写入
+      const hashed = hashPassword(password, { pepper });
+      await requireStore().upsertCredential(found.id, {
+        ...hashed, phone: normalizePhone(found.phone || phone), isDefaultPassword: true,
+        tokenVersion, failedAttempts: 0, lockedUntil: null, lastLoginAt: now, passwordUpdatedAt: now
+      });
+    } else {
+      await requireStore().upsertCredential(found.id, { lastLoginAt: now, failedAttempts: 0, lockedUntil: null });
+    }
+    const normalizedFoundPhone = normalizePhone(found.phone || phone);
+    const role = resolveRoleFor({ ...found, phone: normalizedFoundPhone }, auth);
+    const actor = {
+      id: found.id, name: found.name, role, isAdmin: role === 'admin', isManager: role === 'manager',
+      webRole: String(auth?.webRole || ''),
+      phone: normalizedFoundPhone, phoneMask: maskPhone(normalizedFoundPhone),
+      isDefaultPassword, tokenVersion
+    };
+    sessionCache.set(actor.id, {
+      exists: true, role: actor.role, isAdmin: actor.isAdmin, isManager: actor.isManager,
+      webRole: actor.webRole, name: actor.name,
+      phone: actor.phone, disabled: false, tokenVersion, isDefaultPassword
+    });
+    if (payload.report === true && isWecomUserAgent(request.headers['user-agent']) &&
+        canUseBusinessModules(actor)) {
+      const token = makeSessionV2({
+        user: actor, tokenVersion, authScope: WECOM_AUTH_SCOPE_REPORT_ONLY,
+        secret, now: nowFn(), persistentReport: true
+      });
+      response.setHeader('Set-Cookie', sessionCookie(token, {
+        secure: isSecureRequest(request), path: wecomCookiePath,
+        maxAgeSeconds: PERSISTENT_REPORT_COOKIE_SECONDS
+      }));
+    } else {
+      issueSession(response, request, actor);
+    }
+    return ok(response, { user: publicUser(actor) });
+  }
+
+  async function handleChangePassword(request, response) {
+    const actor = await resolveActor(request, response, { fresh: true });
+    const payload = await body(request);
+    const currentPassword = String(payload.currentPassword ?? '');
+    const newPassword = String(payload.newPassword ?? '');
+    if (!currentPassword) throw badRequest('请输入当前密码', 'currentPassword');
+
+    const passed = await verifyCurrentPassword(actor.id, actor.phone, currentPassword);
+    if (!passed) throw new StoreError('AUTH_FAILED', '当前密码不正确', 401, 'currentPassword');
+    validateNewPassword(newPassword, { phone: actor.phone });
+    if (newPassword === currentPassword) throw badRequest('新密码不能与当前密码相同', 'newPassword');
+
+    const hashed = hashPassword(newPassword, { pepper });
+    const tokenVersion = (Number(actor.tokenVersion) || 0) + 1;
+    await requireStore().upsertCredential(actor.id, {
+      ...hashed, isDefaultPassword: false, tokenVersion, passwordUpdatedAt: new Date().toISOString(), failedAttempts: 0, lockedUntil: null
+    });
+    sessionCache.clear(actor.id);
+    const next = { ...actor, tokenVersion, isDefaultPassword: false };
+    sessionCache.set(actor.id, {
+      exists: true, role: next.role, isAdmin: next.isAdmin, isManager: next.isManager,
+      webRole: next.webRole || '', name: next.name,
+      phone: next.phone, disabled: false, tokenVersion, isDefaultPassword: false
+    });
+    issueSession(response, request, next);
+    return ok(response, { ok: true });
+  }
+
+
+  /** 当前密码校验：已有哈希走 scrypt，首次登录（无哈希）走手机号后 6 位 */
+  async function verifyCurrentPassword(userId, phone, currentPassword) {
+    const s = requireStore();
+    const lookup = await s.lookupByPhone(phone);
+    const auth = lookup?.user?.id === userId ? lookup.auth : null;
+    if (auth?.passwordSalt && auth?.passwordHash) return verifyPassword(currentPassword, auth, { pepper });
+    return verifyInitialPassword(currentPassword, phone);
+  }
+
+  async function handleMe(request, response) {
+    try {
+      const actor = await resolveActor(request, response, { allowReportOnly: true });
+      return ok(response, { authenticated: true, user: publicUser(actor) });
+    } catch (error) {
+      if (error?.status === 401) return ok(response, { authenticated: false, user: null });
+      throw error;
+    }
+  }
+
+  /* --------------------------- 管理中枢 --------------------------- */
+
+  /**
+   * 服务端自己的学员范围口径：即使数据层返回全量，也再次按归属过滤。
+   * 这是“前端菜单隐藏 ≠ 鉴权”的服务端兜底。
+   */
+  async function actorStudents(actor, { coachId = '' } = {}) {
+    const venue = isVenueManagerActor(actor);
+    const rows = await requireStore().listStudents(actor, { coachId: venue ? coachId : '' });
+    if (venue) return rows;
+    return rows.filter((student) => isStudentOwnedByCoach(student, actor.id));
+  }
+  async function actorOwnedIdSet(actor) {
+    if (isVenueManagerActor(actor)) return null;
+    return new Set((await actorStudents(actor)).map((student) => String(student.id)));
+  }
+  function visibleBatches(actor, batches, ownedIds) {
+    if (isVenueManagerActor(actor)) return batches;
+    return (batches || []).filter((batch) => canActorViewBatch(actor, batch, ownedIds || new Set()));
+  }
+  function projectMeta(code) {
+    const project = getProject(code);
+    return { projectId: code, projectName: project?.name || code, unitLabel: unitLabel(project) };
+  }
+  function progressPercent(overview) {
+    if (!overview?.totalStudents) return 0;
+    return Math.round((overview.complete / overview.totalStudents) * 1000) / 10;
+  }
+
+  /** 批次详情：服务端切片 + 统计重算（管理员含 byCoach，教练恒为空数组） */
+  async function loadBatchDetail(actor, batchId) {
+    const s = requireStore();
+    const batch = await s.getBatch(actor, batchId);
+    if (!batch) throw new StoreError('NOT_FOUND', '批次不存在', 404);
+    const [entries, studentRows] = await Promise.all([
+      s.listEntries(actor, batch.id),
+      s.getStudentsByIds(actor, batch.studentIds || [])
+    ]);
+    const venue = isVenueManagerActor(actor);
+    const ownedSet = venue ? null : new Set(studentRows.filter((student) => isStudentOwnedByCoach(student, actor.id)).map((student) => String(student.id)));
+    if (!canActorViewBatch(actor, batch, ownedSet || new Set())) throw new StoreError('FORBIDDEN', '无权访问该批次', 403);
+    const sliced = sliceBatchForActor({ actor, batch, studentRows, entries });
+    const coachNames = new Map();
+    if (venue) {
+      for (const coach of await s.listCoaches(actor)) coachNames.set(coach.id, coach.name);
+    } else {
+      coachNames.set(actor.id, actor.name);
+    }
+    const studentsById = new Map(sliced.studentRows.map((student) => [student.id, pickStudentRow(student)]));
+    for (const student of studentsById.values()) {
+      student.coachName = student.coachId ? (coachNames.get(student.coachId) || '') : '未分配教练';
+      student.levelText = studentLevelText(student.level);
+    }
+    const projectIds = visibleBatchProjectIds(batch.projectIds || [], sliced.entries);
+    const stats = buildStats({ studentIds: sliced.studentIds, projectIds, entries: sliced.entries, studentsById, coachNames });
+    if (!sliced.includeCoachBreakdown) stats.byCoach = [];
+    const hiddenPresent = (batch.projectIds || []).some((code) => isProjectHidden(code));
+    const latestEntries = stats.latestEntries.map((entry) => ({
+      id: entry.id || entry._id, studentId: entry.studentId, projectId: entry.projectId, attemptNo: entry.attemptNo || 1,
+      status: entry.status, value: entry.value ?? null, displayValue: entry.displayValue || '', note: entry.note || '',
+      measuredBy: entry.measuredBy || '', updatedAt: entry.updatedAt || '', ...projectMeta(entry.projectId)
+    }));
+    return {
+      batch: {
+        id: batch.id, name: batch.name, businessDate: batch.businessDate, projectIds, studentIds: sliced.studentIds,
+        studentCount: sliced.studentIds.length, totalEntries: sliced.entries.length,
+        scope: batch.scope || { type: 'all', coachIds: [] }, ownerCoachId: batch.ownerCoachId || '',
+        ownerCoachName: batch.ownerCoachName || '', status: batch.status || 'active', createdAt: batch.createdAt || '',
+        canDelete: sliced.entries.length === 0 && (venue || String(batch.ownerCoachId) === actor.id),
+        isLegacy: hiddenPresent && sliced.entries.length === 0
+      },
+      stats: { ...stats, latestEntries, progressPercent: progressPercent(stats.overview) },
+      projects: projectIds.map((code) => {
+        const project = getProject(code);
+        return {
+          code, name: project?.name || code, unit: project?.unit ?? null, unitLabel: unitLabel(project),
+          inputFormat: project?.inputFormat || 'decimal', choiceOptions: project?.choiceOptions || null,
+          instructions: project?.instructions || ''
+        };
+      }),
+      includeCoachBreakdown: sliced.includeCoachBreakdown
+    };
+  }
+
+  async function hubOverview(actor) {
+    const s = requireStore();
+    const students = await actorStudents(actor);
+    const batches = visibleBatches(actor, await s.listBatches(actor), await actorOwnedIdSet(actor));
+    const latest = batches.length ? await loadBatchDetail(actor, batches[0].id) : null;
+    const studentName = new Map((latest?.stats.students || []).map((row) => [row.studentId, row.studentName]));
+    const recentEntries = (latest?.stats.latestEntries || [])
+      .slice()
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .slice(0, 10)
+      .map((entry) => ({ ...entry, studentName: studentName.get(entry.studentId) || '' }));
+    const venue = isVenueManagerActor(actor);
+    const data = {
+      scope: venue ? 'venue' : 'coach',
+      totalStudents: students.length,
+      activeBatchCount: batches.length,
+      latestBatch: latest ? {
+        id: latest.batch.id, name: latest.batch.name, businessDate: latest.batch.businessDate,
+        totalStudents: latest.stats.overview.totalStudents, tested: latest.stats.overview.tested,
+        complete: latest.stats.overview.complete, partial: latest.stats.overview.partial,
+        untested: latest.stats.overview.untested, missingWithReason: latest.stats.overview.missingWithReason,
+        progressPercent: latest.stats.progressPercent, byProject: latest.stats.byProject
+      } : null,
+      recentEntries
+    };
+    if (venue) data.totalCoaches = (await s.listCoaches(actor)).length;
+    return data;
+  }
+
+  async function hubStudents(actor, url) {
+    const s = requireStore();
+    const search = String(url.searchParams.get('search') || '').trim();
+    const level = String(url.searchParams.get('level') || '').trim();
+    const coachId = String(url.searchParams.get('coachId') || '').trim();
+    const missingProfile = url.searchParams.get('missingProfile') === '1';
+    const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize')) || 30));
+
+    // 普通教练：忽略前端传入的 coachId，服务端强制锁定本人
+    const students = await actorStudents(actor, { coachId });
+    const ownedIds = await actorOwnedIdSet(actor);
+    const batches = visibleBatches(actor, await s.listBatches(actor), ownedIds);
+    let progress = new Map();
+    let latestBatchName = '';
+    if (batches.length) {
+      const detail = await loadBatchDetail(actor, batches[0].id);
+      latestBatchName = detail.batch.name;
+      progress = new Map(detail.stats.students.map((row) => [row.studentId, row]));
+    }
+    const venue = isVenueManagerActor(actor);
+    const coaches = venue ? await s.listCoaches(actor) : [];
+    const coachNames = new Map(coaches.map((coach) => [coach.id, coach.name]));
+    const wantedLevel = level ? normalizeStudentLevel(level) : '';
+    const filtered = students.filter((student) => {
+      if (search && !student.name.includes(search)) return false;
+      if (wantedLevel && normalizeStudentLevel(student.level) !== wantedLevel) return false;
+      if (coachId && venue && !isStudentOwnedByCoach(student, coachId)) return false;
+      if (missingProfile && student.birthDate && student.gender) return false;
+      return true;
+    });
+    const total = filtered.length;
+    const items = filtered.slice((page - 1) * pageSize, page * pageSize).map((student) => {
+      const row = progress.get(student.id);
+      return {
+        id: student.id, name: student.name, gender: student.gender, age: student.age, birthDate: student.birthDate || '',
+        level: student.level, levelText: studentLevelText(student.level), levelStyle: studentLevelStyle(student.level),
+        coachId: student.coachId, coachName: coachNames.get(student.coachId) || (venue ? '未分配教练' : actor.name),
+        latestBatchProgress: row ? { measured: row.measuredProjects, total: row.totalProjects, status: row.status } : null
+      };
+    });
+    const data = { items, total, page, pageSize, latestBatchName };
+    if (venue) data.coaches = coaches;
+    return data;
+  }
+
+  async function hubStudentDetail(actor, studentId) {
+    const s = requireStore();
+    const student = await s.getStudent(actor, studentId);
+    if (!student) throw new StoreError('NOT_FOUND', '学员不存在', 404);
+    if (!isVenueManagerActor(actor) && !isStudentOwnedByCoach(student, actor.id)) {
+      throw new StoreError('FORBIDDEN', '只能查看本人名下学员的档案', 403);
+    }
+    const coaches = await s.listCoaches(actor).catch(() => []);
+    const coachNames = new Map(coaches.map((coach) => [coach.id, coach.name]));
+    const batches = visibleBatches(actor, await s.listBatches(actor), await actorOwnedIdSet(actor))
+      .filter((batch) => (batch.studentIds || []).map(String).includes(String(student.id)));
+    const assessmentHistory = [];
+    for (const batch of batches.slice(0, 8)) {
+      const entries = (await s.listEntries(actor, batch.id)).filter((entry) => String(entry.studentId) === String(student.id));
+      if (!entries.length) continue;
+      assessmentHistory.push({
+        batchId: batch.id, batchName: batch.name, businessDate: batch.businessDate,
+        entries: entries
+          .filter((entry) => !isProjectHidden(entry.projectId) || entry.status === 'measured')
+          .map((entry) => ({
+            projectId: entry.projectId, projectName: getProject(entry.projectId)?.name || entry.projectId,
+            displayValue: entry.displayValue || '', unitLabel: unitLabel(getProject(entry.projectId)),
+            status: entry.status, note: entry.note || '', updatedAt: entry.updatedAt || ''
+          }))
+      });
+    }
+    return {
+      student: {
+        id: student.id, name: student.name, gender: student.gender, age: student.age,
+        birthDate: student.birthDate, level: student.level, levelText: studentLevelText(student.level),
+        levelStyle: studentLevelStyle(student.level),
+        coachName: coachNames.get(student.coachId) || (student.coachId ? '' : '未分配教练'),
+        enrollDate: student.enrollDate
+      },
+      assessmentHistory
+    };
+  }
+
+  /** 补录学员出生日期、年龄与性别（用于国标体测自动算分） */
+  async function hubUpdateStudentProfile(actor, studentId, payload) {
+    const s = requireStore();
+    if (typeof s.updateStudentProfile !== 'function') {
+      throw new StoreError('NOT_SUPPORTED', '当前存储后端不支持修改学员基础资料', 501);
+    }
+    const student = await s.getStudent(actor, studentId);
+    if (!student) throw new StoreError('NOT_FOUND', '学员不存在', 404);
+    if (!isVenueManagerActor(actor) && !isStudentOwnedByCoach(student, actor.id)) {
+      throw new StoreError('FORBIDDEN', '只能修改本人名下学员的基础资料', 403);
+    }
+    const patch = {};
+    if (Object.prototype.hasOwnProperty.call(payload || {}, 'birthDate')) {
+      const text = String(payload.birthDate ?? '').trim();
+      if (text && !/^\d{4}-\d{2}-\d{2}$/.test(text)) throw badRequest('出生日期格式须为 YYYY-MM-DD', 'birthDate');
+      patch.birthDate = text;
+    }
+    if (!patch.birthDate && Object.prototype.hasOwnProperty.call(payload || {}, 'age')) {
+      const rawAge = payload.age;
+      if (rawAge !== '' && rawAge !== null && rawAge !== undefined) {
+        const parsedAge = Number(String(rawAge).trim());
+        if (!Number.isInteger(parsedAge) || parsedAge < 2 || parsedAge > 95) {
+          throw badRequest('年龄须为 2–95 之间的整数', 'age');
+        }
+        patch.age = parsedAge;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(payload || {}, 'gender')) {
+      const raw = String(payload.gender ?? '').trim().toLowerCase();
+      if (!raw) patch.gender = '';
+      else if (['male', 'm', '男', '男生', '1'].includes(raw)) patch.gender = 'male';
+      else if (['female', 'f', '女', '女生', '2'].includes(raw)) patch.gender = 'female';
+      else throw badRequest('性别仅支持男或女', 'gender');
+    }
+    if (!Object.keys(patch).length) throw badRequest('请提供需要修改的出生日期、年龄或性别');
+    const updated = await s.updateStudentProfile(actor, studentId, patch);
+    return { student: updated };
+  }
+
+  /** 全量资料名册（用于一键导出缺生日名单与本地批量匹配，严禁下发手机号） */
+  async function hubProfileRoster(actor, url) {
+    const s = requireStore();
+    const coachId = String(url.searchParams.get('coachId') || '').trim();
+    const missingOnly = url.searchParams.get('missingOnly') === '1';
+    const venue = isVenueManagerActor(actor);
+    const students = await actorStudents(actor, { coachId });
+    const coaches = venue ? await s.listCoaches(actor) : [];
+    const coachNames = new Map(coaches.map((coach) => [coach.id, coach.name]));
+    const filtered = students.filter((student) => {
+      if (coachId && venue && !isStudentOwnedByCoach(student, coachId)) return false;
+      if (missingOnly && student.birthDate && student.gender) return false;
+      return true;
+    });
+    return {
+      items: filtered.map((student) => ({
+        id: student.id,
+        name: student.name,
+        coachId: student.coachId || '',
+        coachName: coachNames.get(student.coachId) || (venue ? '未分配教练' : actor.name),
+        gender: student.gender || '',
+        birthDate: student.birthDate || '',
+        age: student.age == null ? null : Number(student.age) || null
+      }))
+    };
+  }
+
+  /** 学员名册批量补全出生日期 / 年龄 / 性别（单次最多 100 人，空白绝不清空已有资料） */
+  async function hubBatchUpdateStudentProfiles(actor, payload) {
+    const s = requireStore();
+    if (typeof s.updateStudentProfile !== 'function') {
+      throw new StoreError('NOT_SUPPORTED', '当前存储后端不支持修改学员基础资料', 501);
+    }
+    const rows = Array.isArray(payload?.updates) ? payload.updates : null;
+    if (!rows) throw badRequest('缺少待补全学员行');
+    if (rows.length > 100) throw badRequest('单次最多批量补全 100 名学员资料');
+    const ids = [...new Set(rows.map((row) => String(row?.studentId || '').trim()).filter(Boolean))];
+    const existingList = await s.getStudentsByIds(actor, ids);
+    const existingMap = new Map(existingList.map((student) => [String(student.id), student]));
+    let updated = 0;
+    let skipped = 0;
+    const failed = [];
+    const seen = new Set();
+    for (const row of rows) {
+      const studentId = String(row?.studentId || '').trim();
+      const prefix = row?.row ? `第 ${row.row} 行 · ` : '';
+      if (!studentId || !existingMap.has(studentId)) {
+        throw new ScoreError(`${prefix}找不到对应学员`);
+      }
+      const existing = existingMap.get(studentId);
+      if (!isVenueManagerActor(actor) && !isStudentOwnedByCoach(existing, actor.id)) {
+        throw new StoreError('FORBIDDEN', `${prefix}只能补全本人名下学员的基础资料`, 403);
+      }
+      if (seen.has(studentId)) { skipped += 1; continue; }
+      seen.add(studentId);
+      const patch = {};
+      if (row?.birthDate !== undefined && row?.birthDate !== null && String(row.birthDate).trim() !== '') {
+        const text = String(row.birthDate).trim();
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+        if (!match) throw new ScoreError(`${prefix}出生日期格式须为 YYYY-MM-DD`);
+        const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+        const probe = new Date(Date.UTC(y, m - 1, d));
+        if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) {
+          throw new ScoreError(`${prefix}出生日期「${text}」不是有效日期`);
+        }
+        if (text !== String(existing.birthDate || '').trim()) patch.birthDate = text;
+      } else if (row?.age !== undefined && row?.age !== null && String(row.age).trim() !== '') {
+        const parsedAge = Number(String(row.age).trim());
+        if (!Number.isInteger(parsedAge) || parsedAge < 2 || parsedAge > 95) {
+          throw new ScoreError(`${prefix}年龄须为 2–95 之间的整数`);
+        }
+        if (!String(existing.birthDate || '').trim() && Number(existing.age || 0) !== parsedAge) {
+          patch.age = parsedAge;
+        }
+      }
+      if (row?.gender !== undefined && row?.gender !== null && String(row.gender).trim() !== '') {
+        const raw = String(row.gender).trim().toLowerCase();
+        let normalizedGender = '';
+        if (['male', 'm', '男', '男生', '1'].includes(raw)) normalizedGender = 'male';
+        else if (['female', 'f', '女', '女生', '2'].includes(raw)) normalizedGender = 'female';
+        else throw new ScoreError(`${prefix}性别仅支持男或女`);
+        const currentGender = ['male', 'm', '男', '男生', '1'].includes(String(existing.gender || '').trim().toLowerCase())
+          ? 'male'
+          : (['female', 'f', '女', '女生', '2'].includes(String(existing.gender || '').trim().toLowerCase()) ? 'female' : '');
+        if (normalizedGender !== currentGender) patch.gender = normalizedGender;
+      }
+      if (!Object.keys(patch).length) { skipped += 1; continue; }
+      try {
+        await s.updateStudentProfile(actor, studentId, patch);
+        updated += 1;
+      } catch (error) {
+        failed.push({ row: row?.row || 0, studentId, message: error?.message || '更新学员资料失败' });
+      }
+    }
+    return { updated, skipped, failed };
+  }
+
+  /* --------------------------- 教练团队（馆长与经理） --------------------------- */
+  async function adminCoaches(actor) {
+    requireVenueManager(actor);
+    const rows = await requireStore().coachSummary(actor);
+    return {
+      coaches: rows.map((row) => {
+        const effectiveRole = resolveRoleFor({ role: row.role, isAdmin: row.isAdmin === true, webRole: row.webRole });
+        return {
+          ...row,
+          role: effectiveRole,
+          isAdmin: effectiveRole === 'admin'
+        };
+      })
+    };
+  }
+  async function adminResetPassword(actor, coachId) {
+    requireVenueManager(actor);
+    const s = requireStore();
+    const state = await s.getSessionState(coachId);
+    if (!state?.exists) throw new StoreError('NOT_FOUND', '该教练不存在或已离职', 404);
+    const targetRole = resolveRoleFor(state, { webRole: state.webRole, phone: state.phone });
+    if (!actor.isAdmin && targetRole === 'admin') {
+      throw new StoreError('FORBIDDEN', '经理无权重置总监账号的密码', 403);
+    }
+    const initial = initialPasswordFor(state.phone);
+    if (!initial) throw badRequest('该教练未登记有效手机号，无法重置为初始密码');
+    const hashed = hashPassword(initial, { pepper });
+    await s.upsertCredential(coachId, {
+      ...hashed, phone: normalizePhone(state.phone), isDefaultPassword: true,
+      tokenVersion: (Number(state.tokenVersion) || 0) + 1, failedAttempts: 0, lockedUntil: null,
+      passwordUpdatedAt: new Date().toISOString()
+    });
+    sessionCache.clear(coachId);
+    return { reset: true, message: '已重置为手机号后 6 位，下次登录生效' };
+  }
+  async function adminToggleAccess(actor, coachId, payload) {
+    requireVenueManager(actor);
+    if (String(coachId) === String(actor.id)) throw badRequest('不能停用当前登录的管理员账号');
+    const s = requireStore();
+    const state = await s.getSessionState(coachId);
+    if (!state?.exists) throw new StoreError('NOT_FOUND', '该教练不存在或已离职', 404);
+    const targetRole = resolveRoleFor(state, { webRole: state.webRole, phone: state.phone });
+    if (!actor.isAdmin && targetRole === 'admin') {
+      throw new StoreError('FORBIDDEN', '经理无权停用或修改总监账号状态', 403);
+    }
+    const disabled = payload.disabled === true;
+    await s.upsertCredential(coachId, {
+      disabled,
+      ...(disabled ? { tokenVersion: (Number(state.tokenVersion) || 0) + 1 } : {})
+    });
+    sessionCache.clear(coachId);
+    return { disabled };
+  }
+
+  /* --------------------------- 体测中心 --------------------------- */
+  async function bootstrap(actor) {
+    const s = requireStore();
+    const venue = isVenueManagerActor(actor);
+    const [rawBatches, coaches] = await Promise.all([s.listBatches(actor), s.listCoaches(actor).catch(() => [])]);
+    const ownedIds = await actorOwnedIdSet(actor);
+    const batches = visibleBatches(actor, rawBatches, ownedIds);
+    return {
+      actor: { id: actor.id, name: actor.name, role: actor.role, isAdmin: actor.isAdmin, isManager: actor.isManager === true },
+      projects: PROJECTS.filter((project) => !isProjectHidden(project.code)),
+      projectGroups: projectGroups(),
+      coaches: venue ? coaches : [],
+      batches: batches.map((batch) => ({
+        id: batch.id, name: batch.name, businessDate: batch.businessDate,
+        projectIds: visibleBatchProjectIds(batch.projectIds || [], []),
+        studentCount: venue ? (batch.studentIds || []).length : (batch.studentIds || []).filter((id) => ownedIds.has(String(id))).length,
+        scope: batch.scope || { type: 'all', coachIds: [] }, ownerCoachId: batch.ownerCoachId || '',
+        ownerCoachName: batch.ownerCoachName || '', status: batch.status || 'active', createdAt: batch.createdAt || ''
+      }))
+    };
+  }
+
+  async function createBatch(actor, payload) {
+    const s = requireStore();
+    const venue = isVenueManagerActor(actor);
+    const name = String(payload.name || '').trim().slice(0, 80);
+    if (!name) throw badRequest('请填写批次名称', 'name');
+    let businessDate; let projectIds;
+    try {
+      businessDate = normalizeBusinessDate(payload.businessDate);
+      projectIds = normalizeProjectIds(payload.projectIds);
+    } catch (error) { throw badRequest(error.message); }
+    let scopeCoachIds = null;
+    if (venue) {
+      const scope = payload.scope && typeof payload.scope === 'object' ? payload.scope : { type: 'all' };
+      if (scope.type === 'coaches') {
+        const known = new Set((await s.listCoaches(actor)).map((coach) => coach.id));
+        scopeCoachIds = [...new Set((Array.isArray(scope.coachIds) ? scope.coachIds : []).map(String).filter((id) => known.has(id)))];
+        if (!scopeCoachIds.length) throw badRequest('请选择至少一位教练', 'scope');
+      }
+    } else {
+      // 普通教练：忽略前端传入的任何范围，强制锁定为本人名下学员
+      scopeCoachIds = [String(actor.id)];
+    }
+    const rawRoster = await s.listRoster(actor, { coachIds: scopeCoachIds });
+    const roster = venue ? rawRoster : rawRoster.filter((student) => isStudentOwnedByCoach(student, actor.id));
+    if (!roster.length) throw badRequest('当前范围内没有可录入的学员');
+    const batch = buildBatchDocument({ id: newBatchId(), name, businessDate, projectIds, roster, actor, scopeCoachIds });
+    await s.createBatch(actor, batch);
+    return { batch: { id: batch.id, name: batch.name, businessDate: batch.businessDate, projectIds: batch.projectIds, studentCount: batch.studentIds.length } };
+  }
+
+  async function deleteBatch(actor, batchId) {
+    const detail = await loadBatchDetail(actor, batchId);
+    if (detail.batch.totalEntries > 0) throw new StoreError('CONFLICT', '该批次已有录入成绩，不能删除', 409);
+    if (!isVenueManagerActor(actor) && detail.batch.ownerCoachId !== actor.id) throw new StoreError('FORBIDDEN', '只能删除本人创建的批次', 403);
+    await requireStore().deleteBatch(actor, batchId);
+    return { deleted: true };
+  }
+
+  async function batchStudents(actor, batch) {
+    const rows = await requireStore().getStudentsByIds(actor, batch.studentIds || []);
+    return new Map(rows.map((row) => [String(row.id), row]));
+  }
+
+  /** 单条录入：项目/状态/成绩解析 + 学员归属校验（与网关双重校验） */
+  async function saveEntry(actor, batchId, payload) {
+    const s = requireStore();
+    const batch = await s.getBatch(actor, batchId);
+    if (!batch) throw new StoreError('NOT_FOUND', '批次不存在', 404);
+    const studentId = String(payload.studentId || '').trim();
+    const projectId = String(payload.projectId || '').trim();
+    if (!(batch.studentIds || []).map(String).includes(studentId)) throw badRequest('该学员不在当前批次', 'studentId');
+    if (!(batch.projectIds || []).includes(projectId)) throw badRequest('该项目不在当前批次', 'projectId');
+    if (isProjectHidden(projectId)) throw badRequest('该项目当前已暂停体测，无需录入', 'projectId');
+    const students = await batchStudents(actor, batch);
+    assertStudentOwnedByActor(students.get(studentId) || { id: studentId }, actor);
+    const status = validateStatus(payload.status, payload.note);
+    const attemptNo = newEntryAttemptNo(payload.attemptNo);
+    const parsed = status === 'measured' ? parseScore(projectId, payload.score) : null;
+    const now = new Date().toISOString();
+    const id = entryId(batch.id, studentId, projectId, attemptNo);
+    const entry = {
+      _id: id, id, batchId: batch.id, studentId, projectId, attemptNo, status,
+      rawInput: status === 'measured' ? String(payload.score ?? '').trim() : '',
+      value: parsed?.value ?? null, displayValue: parsed?.displayValue ?? '', unit: parsed?.unit ?? null,
+      inputUnit: parsed?.inputUnit ?? null, note: String(payload.note || '').trim().slice(0, 300),
+      measuredBy: actor.id, measuredAt: status === 'measured' ? now : null,
+      schemaVersion: 1, isTestData: false, createdBy: actor.id, createdAt: now, updatedAt: now, revision: 1
+    };
+    const result = await s.saveEntry(actor, entry, { onlyIfEmpty: payload.onlyIfEmpty === true });
+    if (result?.skipped) return { skipped: true };
+    return { entry: result?.entry || entry };
+  }
+
+  async function deleteEntry(actor, batchId, entryIdValue) {
+    const s = requireStore();
+    const batch = await s.getBatch(actor, batchId);
+    if (!batch) throw new StoreError('NOT_FOUND', '批次不存在', 404);
+    const entry = await s.getEntry(actor, entryIdValue);
+    if (!entry || String(entry.batchId) !== String(batch.id)) throw new StoreError('NOT_FOUND', '录入记录不存在', 404);
+    const students = await batchStudents(actor, batch);
+    assertStudentOwnedByActor(students.get(String(entry.studentId)) || { id: entry.studentId }, actor);
+    await s.deleteEntry(actor, entryIdValue);
+    return { deleted: true };
+  }
+
+  /** 校验并筛出真正需要补全的出生日期/年龄（空白绝不覆盖已有资料） */
+  function normalizeBatchProfileUpdates(actor, batch, students, rows) {
+    if (!Array.isArray(rows) || !rows.length) return { pending: [], skipped: 0 };
+    const batchStudentSet = new Set((batch.studentIds || []).map(String));
+    const seen = new Set();
+    const pending = [];
+    for (const row of rows) {
+      const studentId = String(row?.studentId || '').trim();
+      const prefix = row?.row ? `第 ${row.row} 行 · ` : '';
+      if (!studentId || !batchStudentSet.has(studentId)) throw new ScoreError(`${prefix}学员不属于本批次`);
+      const existing = students.get(studentId);
+      if (!isStudentOwnedByCoach(existing, actor.id) && !isVenueManagerActor(actor)) {
+        throw new ScoreError(`${prefix}只能补全本人名下学员的基础资料`);
+      }
+      if (seen.has(studentId)) continue;
+      seen.add(studentId);
+      const patch = {};
+      if (row?.birthDate !== undefined && row?.birthDate !== null && String(row.birthDate).trim() !== '') {
+        const text = String(row.birthDate).trim();
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+        if (!match) throw new ScoreError(`${prefix}出生日期格式须为 YYYY-MM-DD`);
+        const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+        const probe = new Date(Date.UTC(y, m - 1, d));
+        if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) {
+          throw new ScoreError(`${prefix}出生日期「${text}」不是有效日期`);
+        }
+        if (text !== String(existing?.birthDate || '').trim()) {
+          patch.birthDate = text;
+        }
+      } else if (row?.age !== undefined && row?.age !== null && String(row.age).trim() !== '') {
+        const parsedAge = Number(String(row.age).trim());
+        if (!Number.isInteger(parsedAge) || parsedAge < 2 || parsedAge > 95) {
+          throw new ScoreError(`${prefix}年龄须为 2–95 之间的整数`);
+        }
+        // 已有精确出生日期时，不用粗略年龄反向覆盖
+        if (!String(existing?.birthDate || '').trim() && Number(existing?.age || 0) !== parsedAge) {
+          patch.age = parsedAge;
+        }
+      }
+      if (Object.keys(patch).length) {
+        pending.push({ row: row?.row || 0, studentId, studentName: existing?.name || '', patch });
+      }
+    }
+    return { pending, skipped: rows.length - pending.length };
+  }
+
+  /** CSV 预检：逐行校验归属、项目、成绩格式与可选资料补全，返回真正需要写入的行 */
+  async function previewSheet(actor, batchId, payload) {
+    const s = requireStore();
+    const batch = await s.getBatch(actor, batchId);
+    if (!batch) throw new StoreError('NOT_FOUND', '批次不存在', 404);
+    const rows = Array.isArray(payload.entries) ? payload.entries : null;
+    if (!rows) throw badRequest('缺少成绩行');
+    const students = await batchStudents(actor, batch);
+    const existing = new Set((await s.listEntries(actor, batch.id)).map((entry) => entryId(batch.id, entry.studentId, entry.projectId, entry.attemptNo || 1)));
+    const pending = [];
+    for (const row of rows) {
+      const studentId = String(row?.studentId || '');
+      const projectId = String(row?.projectId || '');
+      const project = getProject(projectId);
+      const prefix = row?.row ? `第 ${row.row} 行 · ` : '';
+      if (!(batch.studentIds || []).map(String).includes(studentId)) throw new ScoreError(`${prefix}学员不属于本批次`);
+      if (!isStudentOwnedByCoach(students.get(studentId), actor.id) && !isVenueManagerActor(actor)) throw new ScoreError(`${prefix}只能上传本人名下学员的成绩`);
+      if (!(batch.projectIds || []).includes(projectId)) throw new ScoreError(`${prefix}项目不属于本批次`);
+      if (isProjectHidden(projectId)) throw new ScoreError(`${prefix}${project?.name || projectId}：该项目当前已暂停体测，无需录入`);
+      const id = entryId(batch.id, studentId, projectId, 1);
+      if (existing.has(id)) continue;
+      try { parseScore(projectId, row.score); }
+      catch (error) { throw new ScoreError(`${prefix}${project?.name || projectId}：${error.message}`); }
+      existing.add(id);
+      pending.push({ row: row.row, studentId, projectId, score: row.score });
+    }
+    const profileCheck = normalizeBatchProfileUpdates(actor, batch, students, payload.profileUpdates);
+    return {
+      entries: pending,
+      skipped: rows.length - pending.length,
+      total: rows.length,
+      profileUpdates: profileCheck.pending.map((item) => ({
+        row: item.row,
+        studentId: item.studentId,
+        studentName: item.studentName,
+        ...(item.patch.birthDate ? { birthDate: item.patch.birthDate } : {}),
+        ...(item.patch.age !== undefined ? { age: item.patch.age } : {})
+      })),
+      profileSkipped: profileCheck.skipped
+    };
+  }
+
+  /** 批量补全学员出生日期/年龄（单次最多 100 人，空白不覆盖已有资料） */
+  async function saveProfilesBatch(actor, batchId, payload) {
+    const s = requireStore();
+    if (typeof s.updateStudentProfile !== 'function') {
+      throw new StoreError('NOT_SUPPORTED', '当前存储后端不支持修改学员基础资料', 501);
+    }
+    const rows = Array.isArray(payload.profileUpdates) ? payload.profileUpdates : null;
+    if (!rows) throw badRequest('缺少资料补全行');
+    if (rows.length > 100) throw badRequest('单次最多批量补全 100 名学员资料');
+    const batch = await s.getBatch(actor, batchId);
+    if (!batch) throw new StoreError('NOT_FOUND', '批次不存在', 404);
+    const students = await batchStudents(actor, batch);
+    const { pending, skipped } = normalizeBatchProfileUpdates(actor, batch, students, rows);
+    let updated = 0;
+    const failed = [];
+    for (const item of pending) {
+      try {
+        await s.updateStudentProfile(actor, item.studentId, item.patch);
+        updated += 1;
+      } catch (error) {
+        failed.push({ row: item.row, studentId: item.studentId, message: error?.message || '更新学员资料失败' });
+      }
+    }
+    return { updated, skipped, failed };
+  }
+
+  /** 批量写入：单次最多 50 条，前端按 50 分块调用 */
+  async function saveEntriesBatch(actor, batchId, payload) {
+    const s = requireStore();
+    const rows = Array.isArray(payload.entries) ? payload.entries : null;
+    if (!rows) throw badRequest('缺少成绩行');
+    if (rows.length > BATCH_ENTRY_CHUNK) throw badRequest(`单次最多上传 ${BATCH_ENTRY_CHUNK} 条成绩`);
+    const batch = await s.getBatch(actor, batchId);
+    if (!batch) throw new StoreError('NOT_FOUND', '批次不存在', 404);
+    const students = await batchStudents(actor, batch);
+    const now = new Date().toISOString();
+    const documents = rows.map((row) => {
+      const studentId = String(row.studentId || '');
+      const projectId = String(row.projectId || '');
+      const prefix = row.row ? `第 ${row.row} 行 · ` : '';
+      if (!(batch.studentIds || []).map(String).includes(studentId)) throw new ScoreError(`${prefix}学员不属于本批次`);
+      if (!isStudentOwnedByCoach(students.get(studentId), actor.id) && !isVenueManagerActor(actor)) throw new ScoreError(`${prefix}只能上传本人名下学员的成绩`);
+      if (!(batch.projectIds || []).includes(projectId)) throw new ScoreError(`${prefix}项目不属于本批次`);
+      if (isProjectHidden(projectId)) throw new ScoreError(`${prefix}该项目当前已暂停体测`);
+      const parsed = parseScore(projectId, row.score);
+      const id = entryId(batch.id, studentId, projectId, 1);
+      return {
+        _id: id, id, batchId: batch.id, studentId, projectId, attemptNo: 1, status: 'measured',
+        rawInput: String(row.score ?? '').trim(), value: parsed.value, displayValue: parsed.displayValue,
+        unit: parsed.unit, inputUnit: parsed.inputUnit, note: '', measuredBy: actor.id, measuredAt: now,
+        schemaVersion: 1, isTestData: false, createdBy: actor.id, createdAt: now, updatedAt: now, revision: 1
+      };
+    });
+    const result = await s.saveEntriesBatch(actor, batch.id, documents, { onlyIfEmpty: payload.onlyIfEmpty !== false });
+    return result;
+  }
+
+  /* --------------------------- 业绩看板数据 --------------------------- */
+  async function performanceSnapshot(actor, url) {
+    const scope = performanceScopeFor(actor);
+    if (!scope) throw new StoreError('FORBIDDEN', '当前账号无权访问业绩看板', 403);
+    const selection = readPerformanceSelection(url.searchParams);
+    if (performanceUpstream) return performanceUpstream.fetchSnapshot({ scope, ...selection });
+    if (config.performanceMock) {
+      return sanitizePerformanceSnapshot(await config.performanceMock({ scope, ...selection }), scope);
+    }
+    throw new StoreError('NOT_CONFIGURED', '业绩数据源尚未配置', 503);
+  }
+
+  /* --------------------------- 静态资源 --------------------------- */
+  /** 业绩看板四端受保护静态资源：先会话鉴权，再按角色白名单放行，最后设置严格 CSP 与同源嵌入响应头 */
+  async function servePerformanceStatic(request, response, pathname) {
+    let actor;
+    try {
+      actor = await resolvePerformanceActor(request, response, { fresh: true });
+    } catch (error) {
+      if (error?.status === 401) return perfFailText(response, 401, '请先登录后再访问业绩看板');
+      if (error?.status === 403) return perfFailText(response, 403, error?.message || '无权访问该页面');
+      throw error;
+    }
+    const relative = parsePerformanceRelative(pathname);
+    if (!relative) return perfFailText(response, 404, '页面不存在');
+    if (!canRoleAccessPerformanceAsset(relative, actor.role)) return perfFailText(response, 403, '当前角色无权访问该页面');
+    if (!performanceDir) return perfFailText(response, 404, '页面不存在');
+    const rootNormalized = normalize(performanceDir);
+    const file = normalize(join(performanceDir, relative));
+    if (!file.startsWith(rootNormalized + '/') && file !== rootNormalized) return perfFailText(response, 404, '页面不存在');
+    let content;
+    try { content = await readFile(file); }
+    catch { return perfFailText(response, 404, '页面不存在'); }
+    response.writeHead(200, {
+      'Content-Type': MIME[extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': PERFORMANCE_CSP,
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Referrer-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+    });
+    response.end(content);
+  }
+
+  async function serveStatic(request, response, pathname, url) {
+    if (isPerformanceStaticPath(pathname)) return servePerformanceStatic(request, response, pathname);
+    if (isTvPath(pathname)) return serveTvStatic(request, response, pathname);
+    if (pathname === '/report/' && config.reportDir) {
+      response.writeHead(308, { Location: '../report' + (url?.search || ''), 'Cache-Control': 'no-store' });
+      return response.end();
+    }
+    if (
+      request.method === 'GET' &&
+      pathname === '/report' &&
+      config.reportDir &&
+      wecomEnabled &&
+      isWecomUserAgent(request.headers['user-agent']) &&
+      url?.searchParams?.get('manual') !== '1' &&
+      !url?.searchParams?.has('sso_error')
+    ) {
+      if (!(await hasValidReportSession(request))) {
+        return startWecomOAuth(request, response);
+      }
+    }
+    const reportFiles = {
+      '/report': 'index.html',
+      '/report/report.css': 'report.css', '/report/report.js': 'report.js'
+    };
+    if (config.reportDir && Object.hasOwn(reportFiles, pathname)) {
+      const file = reportFiles[pathname];
+      const content = await readFile(join(config.reportDir, file));
+      const storage = config.reportUpstream?.storageOrigin;
+      response.writeHead(200, {
+        'Content-Type': MIME[extname(file)],
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': CSP.replace("connect-src 'self'", storage ? "connect-src 'self' " + storage : "connect-src 'self'")
+          .replace("img-src 'self' data:", "img-src 'self' data: blob:; media-src 'self' blob:")
+      });
+      return response.end(request.method === 'HEAD' ? undefined : content);
+    }
+    const route = pathname.replace(/\/$/, '');
+    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control';
+    if (protectedShell) {
+      await resolvePerformanceActor(request, response, { fresh: true });
+    } else if (/^\/(overview|assessment|students|coaches)(\/|$)/.test(route)) {
+      const actor = await resolveBusinessActor(request, response);
+      if (/^\/coaches(\/|$)/.test(route)) requireVenueManager(actor);
+    }
+    const indexFile = join(staticDir, 'index.html');
+    const relative = pathname === '/' ? '/index.html' : pathname;
+    const file = normalize(join(staticDir, relative));
+    let content = null;
+    let served = file;
+    if (staticDir && file.startsWith(normalize(staticDir))) {
+      try { content = await readFile(file); }
+      catch { content = null; }
+    }
+    if (!content && !extname(pathname)) {
+      try { content = await readFile(indexFile); served = indexFile; }
+      catch { content = null; }
+    }
+    if (!content) {
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return response.end('页面不存在');
+    }
+    if (protectedShell && served === indexFile) {
+      content = content.toString('utf8').replace('<head>', '<head><base href="/assessment/">');
+    }
+    const immutable = served.includes('/assets/');
+    const headers = {
+      'Content-Type': MIME[extname(served)] || 'application/octet-stream',
+      'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': route === '/social-media'
+        ? CSP
+          .replace("connect-src 'self'", "connect-src 'self' http://127.0.0.1:8787")
+          .replace("frame-src 'self'", "frame-src 'self' http://127.0.0.1:8787")
+        : CSP,
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'same-origin'
+    };
+    if (route === '/social-media') {
+      headers['Permissions-Policy'] = 'loopback-network=(self "http://127.0.0.1:8787"), local-network-access=(self "http://127.0.0.1:8787")';
+    }
+    response.writeHead(200, headers);
+    response.end(content);
+  }
+
+  /* ---------------------------- 路由 ---------------------------- */
+  return async function handler(request, response) {
+    const url = new URL(request.url || '/', 'http://localhost');
+    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|social-media|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
+      ? (url.pathname.slice('/assessment'.length) || '/') : url.pathname;
+    const method = request.method || 'GET';
+    try {
+      if (!path.startsWith('/api/')) {
+        if (method !== 'GET' && method !== 'HEAD') throw new StoreError('METHOD_NOT_ALLOWED', '请求方法无效', 405);
+        return await serveStatic(request, response, path, url);
+      }
+
+      if (path === '/api/health') return ok(response, { ok: true, configured: Boolean(store) });
+
+      // 最小权限全局守卫：report_only 免登会话仅允许访问白名单接口，其余一切管理接口一律 403
+      const isReportOnlyAllowedApi = (
+        path === '/api/auth/login' ||
+        path === '/api/auth/logout' ||
+        path === '/api/auth/me' ||
+        path === '/api/auth/wecom/start' ||
+        path === '/api/auth/wecom/callback' ||
+        path === '/api/report' ||
+        path.startsWith('/api/report/')
+      );
+      if (!isReportOnlyAllowedApi) {
+        const reqCookies = parseCookies(request.headers.cookie || '');
+        const isTvDeviceSnapshot = path === '/api/tv/snapshot' && Boolean(reqCookies[TV_DEVICE_COOKIE]);
+        if (!isTvDeviceSnapshot && reqCookies[SESSION_COOKIE]) {
+          const verified = verifySessionV2(reqCookies[SESSION_COOKIE], secret, nowFn());
+          if (verified.valid && verified.payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY) {
+            throw new StoreError('FORBIDDEN', '企业微信快捷报单会话仅限访问业绩上报，请使用账号密码登录管理中枢', 403);
+          }
+        }
+      }
+
+      if (path === '/api/auth/login' && method === 'POST') return await handleLogin(request, response);
+      if (path === '/api/auth/logout' && method === 'POST') {
+        response.setHeader('Set-Cookie', clearAllSessionCookies(request));
+        return ok(response, { ok: true });
+      }
+      if (path === '/api/auth/me' && method === 'GET') return await handleMe(request, response);
+      if (path === '/api/auth/change-password' && method === 'POST') return await handleChangePassword(request, response);
+      if (path === '/api/auth/wecom/start' && method === 'GET') {
+        if (!wecomEnabled) throw new StoreError('NOT_FOUND', '接口不存在', 404);
+        return startWecomOAuth(request, response);
+      }
+      if (path === '/api/auth/wecom/callback' && method === 'GET') {
+        return await handleWecomCallback(request, response, url);
+      }
+
+      // 业绩看板：只读同源快照，角色口径由服务端固定映射（admin=director / manager=manager），忽略前端传入的 scope/role
+      if (path === '/api/performance/snapshot' && method === 'GET') {
+        const actor = await resolvePerformanceActor(request, response, { fresh: true });
+        return ok(response, await performanceSnapshot(actor, url));
+      }
+
+      if (['/api/report', '/api/report/revoke', '/api/report/proof', '/api/report/proof/view'].includes(path)) {
+        const actor = await resolveReportActor(request, response);
+        const upstream = config.reportUpstream;
+        if (!upstream) throw new StoreError('REPORT_UNAVAILABLE', '业绩上报服务暂不可用', 503);
+        if (path === '/api/report' && method === 'GET') return ok(response, await upstream.operate('context', actor.id));
+        if (method !== 'POST') throw new StoreError('METHOD_NOT_ALLOWED', '请求方法无效', 405);
+        if (request.headers['sec-fetch-site'] === 'cross-site' ||
+            !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
+          throw new StoreError('FORBIDDEN', '请从本站上报页面提交', 403);
+        }
+        const input = await body(request);
+        if (path === '/api/report/proof/view') return ok(response, await upstream.readProof(actor.id, reportId(input?.id)));
+        if (path === '/api/report/proof') return ok(response, await upstream.signProof(actor.id, input));
+        if (path === '/api/report/revoke') return ok(response, await upstream.operate('revoke', actor.id, { id: reportId(input?.id) }));
+        return ok(response, await upstream.operate('submit', actor.id, reportInput(input, actor.id)));
+      }
+
+      // 办公室实时电视大屏：一次性配对、经理口径快照、隔离测试喜报、总监设备授权管理
+      if (path === '/api/tv/pair' && method === 'POST') {
+        const ip = requestIp(request);
+        const blocked = tvPairLimiter.checkIp(ip);
+        if (blocked) throw new StoreError(blocked.code, '配对尝试过于频繁，请 10 分钟后再试', 429);
+        const payload = await body(request);
+        const code = validatePairCode(payload.code);
+        const rawToken = generateDeviceToken();
+        const tokenHash = sha256Hex(rawToken);
+        const pairCodeHash = sha256Hex(code);
+        let redeemed;
+        try {
+          redeemed = await requireTvUpstream().redeemPair({ pairCodeHash, newTokenHash: tokenHash });
+        } catch (error) {
+          if (error?.status === 401) tvPairLimiter.failIp(ip);
+          throw error;
+        }
+        const cookieToken = makeTvDeviceToken({ deviceId: redeemed.id, tokenHash, secret, now: nowFn() });
+        tvDeviceCache.set(redeemed.id, { tokenHash, valid: true, id: String(redeemed.id), label: String(redeemed.label || '') });
+        response.setHeader('Set-Cookie', tvDeviceCookie(cookieToken, { secure: isSecureRequest(request) }));
+        return ok(response, { device: { id: redeemed.id, label: redeemed.label, paired_at: redeemed.paired_at } });
+      }
+      if (path === '/api/tv/snapshot' && method === 'GET') {
+        await resolveTvViewer(request, response);
+        const afterSeq = readAfterSeq(url.searchParams);
+        const initial = readInitialSnapshot(url.searchParams);
+        const since = readSnapshotSince(url.searchParams);
+        if (since && !initial) throw new StoreError('INVALID_INPUT', 'since 参数仅用于首次快照', 400, 'since');
+        return ok(response, await requireTvUpstream().fetchSnapshot({ afterSeq, initial, since }));
+      }
+      if (path === '/api/tv/test-celebration' && method === 'POST') {
+        const actor = await resolvePerformanceActor(request, response, { fresh: true });
+        const validated = validateTestCelebrationPayload(await body(request), actor);
+        return ok(response, await requireTvUpstream().emitTestEvent(validated));
+      }
+      if (path === '/api/tv/devices' && method === 'GET') {
+        const actor = await resolvePerformanceActor(request, response, { fresh: true });
+        if (!actor.isAdmin) throw new StoreError('FORBIDDEN', '只有总监可以管理电视设备授权', 403);
+        return ok(response, await requireTvUpstream().manageDevices('list', {}));
+      }
+      if (path === '/api/tv/devices' && method === 'POST') {
+        const actor = await resolvePerformanceActor(request, response, { fresh: true });
+        if (!actor.isAdmin) throw new StoreError('FORBIDDEN', '只有总监可以生成电视配对码', 403);
+        const payload = await body(request);
+        const label = validateDeviceLabel(payload.label);
+        const pairCode = generatePairCode();
+        const pairCodeHash = sha256Hex(pairCode);
+        const pairExpiresAt = new Date(nowFn() + (config.tvPairTtlMs ?? TV_PAIR_TTL_MS)).toISOString();
+        const created = await requireTvUpstream().manageDevices('create', {
+          label,
+          pair_code_hash: pairCodeHash,
+          pair_expires_at: pairExpiresAt,
+          created_by: actor.id
+        });
+        return ok(response, { device: created.device, pairCode, pairExpiresAt });
+      }
+      const tvRevokeMatch = path.match(/^\/api\/tv\/devices\/([^/]+)\/revoke$/);
+      if (tvRevokeMatch && method === 'POST') {
+        const actor = await resolvePerformanceActor(request, response, { fresh: true });
+        if (!actor.isAdmin) throw new StoreError('FORBIDDEN', '只有总监可以撤销电视设备授权', 403);
+        const id = validateDeviceId(decodeURIComponent(tvRevokeMatch[1]));
+        const revoked = await requireTvUpstream().manageDevices('revoke', { id, revoked_by: actor.id });
+        tvDeviceCache.clear(id);
+        return ok(response, revoked);
+      }
+
+      // 任务盯办：全部强制会话鉴权，教练一律 403，经理严格以服务端 actor.id 为准
+      if (path === '/api/tasks' && method === 'GET') {
+        const actor = await resolveTasksActor(request, response);
+        return ok(response, await requireTasksUpstream().listForActor(actor));
+      }
+      if (path === '/api/tasks' && method === 'POST') {
+        const actor = await resolveTasksActor(request, response);
+        if (!actor.isAdmin) throw new StoreError('FORBIDDEN', '只有总监可以新建任务', 403);
+        const validated = validateCreateTaskPayload(await body(request), actor);
+        return ok(response, await requireTasksUpstream().mutateDirector('create', validated));
+      }
+      const taskSubmitMatch = path.match(/^\/api\/tasks\/([^/]+)\/submit$/);
+      if (taskSubmitMatch && method === 'POST') {
+        const actor = await resolveTasksActor(request, response);
+        if (actor.isAdmin) {
+          throw new StoreError('FORBIDDEN', '总监请直接使用「确认关闭」或「直接关闭」操作任务', 403);
+        }
+        const taskId = validateTaskId(decodeURIComponent(taskSubmitMatch[1]));
+        const validated = validateManagerSubmitPayload(await body(request));
+        return ok(response, await requireTasksUpstream().submitManager(taskId, actor, validated));
+      }
+      const taskReviewMatch = path.match(/^\/api\/tasks\/([^/]+)\/review$/);
+      if (taskReviewMatch && method === 'POST') {
+        const actor = await resolveTasksActor(request, response);
+        if (!actor.isAdmin) throw new StoreError('FORBIDDEN', '只有总监可以验收任务', 403);
+        const taskId = validateTaskId(decodeURIComponent(taskReviewMatch[1]));
+        const validated = validateReviewTaskPayload(await body(request));
+        return ok(response, await requireTasksUpstream().mutateDirector('review', { id: taskId, ...validated }));
+      }
+      const taskPatchMatch = path.match(/^\/api\/tasks\/([^/]+)$/);
+      if (taskPatchMatch && method === 'PATCH') {
+        const actor = await resolveTasksActor(request, response);
+        if (!actor.isAdmin) throw new StoreError('FORBIDDEN', '只有总监可以编辑或调度任务', 403);
+        const { action, payload: mutatePayload } = validateDirectorPatchPayload(decodeURIComponent(taskPatchMatch[1]), await body(request));
+        return ok(response, await requireTasksUpstream().mutateDirector(action, mutatePayload));
+      }
+
+      if (path === '/api/hub/overview' && method === 'GET') return ok(response, await hubOverview(await resolveBusinessActor(request, response)));
+      if (path === '/api/hub/students' && method === 'GET') return ok(response, await hubStudents(await resolveBusinessActor(request, response), url));
+      if (path === '/api/hub/students/profile-roster' && method === 'GET') return ok(response, await hubProfileRoster(await resolveBusinessActor(request, response), url));
+      if (path === '/api/hub/students/batch-profile' && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await hubBatchUpdateStudentProfiles(actor, await body(request)));
+      }
+      const studentMatch = path.match(/^\/api\/hub\/students\/([^/]+)$/);
+      if (studentMatch && method === 'GET') return ok(response, await hubStudentDetail(await resolveBusinessActor(request, response), decodeURIComponent(studentMatch[1])));
+      if (studentMatch && method === 'PATCH') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await hubUpdateStudentProfile(actor, decodeURIComponent(studentMatch[1]), await body(request)));
+      }
+
+      if (path === '/api/hub/admin/coaches' && method === 'GET') return ok(response, await adminCoaches(await resolveBusinessActor(request, response)));
+      const resetMatch = path.match(/^\/api\/hub\/admin\/coaches\/([^/]+)\/reset-password$/);
+      if (resetMatch && method === 'POST') return ok(response, await adminResetPassword(await resolveBusinessActor(request, response, { fresh: true }), decodeURIComponent(resetMatch[1])));
+      const toggleMatch = path.match(/^\/api\/hub\/admin\/coaches\/([^/]+)\/toggle-web-access$/);
+      if (toggleMatch && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await adminToggleAccess(actor, decodeURIComponent(toggleMatch[1]), await body(request)));
+      }
+
+      if (path === '/api/assessment/bootstrap' && method === 'GET') return ok(response, await bootstrap(await resolveBusinessActor(request, response)));
+      if (path === '/api/assessment/batches' && method === 'POST') return ok(response, await createBatch(await resolveBusinessActor(request, response, { fresh: true }), await body(request)));
+      const batchMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)$/);
+      if (batchMatch && method === 'GET') return ok(response, await loadBatchDetail(await resolveBusinessActor(request, response), decodeURIComponent(batchMatch[1])));
+      if (batchMatch && method === 'DELETE') return ok(response, await deleteBatch(await resolveBusinessActor(request, response, { fresh: true }), decodeURIComponent(batchMatch[1])));
+
+      const syncMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)\/sync(\/status)?$/);
+      if (syncMatch && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        const batchId = decodeURIComponent(syncMatch[1]);
+        const payload = await body(request);
+        const s = requireStore();
+        if (!s.submitSync || !s.syncStatus) throw new StoreError('SYNC_UNAVAILABLE', '当前环境尚未连接测评同步服务', 503);
+        return ok(response, syncMatch[2]
+          ? await s.syncStatus(actor, batchId, payload.jobIds)
+          : await s.submitSync(actor, batchId, payload.studentIds));
+      }
+
+      const entryMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)\/entries$/);
+      if (entryMatch && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await saveEntry(actor, decodeURIComponent(entryMatch[1]), await body(request)));
+      }
+      const entryDeleteMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)\/entries\/([^/]+)$/);
+      if (entryDeleteMatch && method === 'DELETE') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await deleteEntry(actor, decodeURIComponent(entryDeleteMatch[1]), decodeURIComponent(entryDeleteMatch[2])));
+      }
+      const previewMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)\/preview-sheet$/);
+      if (previewMatch && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await previewSheet(actor, decodeURIComponent(previewMatch[1]), await body(request)));
+      }
+      const batchUploadMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)\/entries-batch$/);
+      if (batchUploadMatch && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await saveEntriesBatch(actor, decodeURIComponent(batchUploadMatch[1]), await body(request)));
+      }
+      const profileBatchMatch = path.match(/^\/api\/assessment\/batches\/([^/]+)\/profile-batch$/);
+      if (profileBatchMatch && method === 'POST') {
+        const actor = await resolveBusinessActor(request, response, { fresh: true });
+        return ok(response, await saveProfilesBatch(actor, decodeURIComponent(profileBatchMatch[1]), await body(request)));
+      }
+
+      throw new StoreError('NOT_FOUND', '接口不存在', 404);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return send(response, 404, { success: false, code: 'NOT_FOUND', message: '页面不存在' });
+      return fail(response, error);
+    }
+  };
+}
+
+export { studentLevelOptions };

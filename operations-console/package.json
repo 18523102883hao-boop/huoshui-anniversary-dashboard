@@ -1,0 +1,35 @@
+{
+  "name": "coachmate-assessment-console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "28° 活水泳训 · 网页端管理中枢 v2.0（体测录入 / 学员名册 / 教练团队）",
+  "scripts": {
+    "start": "node scripts/split-local.mjs",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "preview:web": "vite preview --config web/vite.config.ts",
+    "typecheck": "tsc -p web/tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "npm run build:web && playwright test --config e2e/playwright.config.ts",
+    "test:split": "playwright test --config e2e/split.playwright.config.ts"
+  },
+  "dependencies": {
+    "@cloudbase/node-sdk": "3.18.3",
+    "lucide-react": "^1.83.0",
+    "pg": "8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
