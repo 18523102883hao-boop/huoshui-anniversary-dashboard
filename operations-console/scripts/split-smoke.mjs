@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 
-const origin = 'http://127.0.0.1:45882';
+const origin = 'http://127.0.0.1:' + (process.env.LOCAL_SPLIT_PORT || '45882');
 const browser = await chromium.launch({
   executablePath: process.env.LOCAL_CHROME,
   args: ['--no-proxy-server', '--disable-background-networking',
@@ -50,6 +50,22 @@ try {
   await get('/assessment/report', 200, 'operations');
   await get('/assessment/tv', 200, 'operations');
   await get(api('tv/devices'), 200, 'operations');
+  const created = await request.post(api('tv/devices'), { data: { label: 'Synthetic TV' } });
+  assert.equal(created.status(), 200);
+  const { device, pairCode } = (await created.json()).data;
+  const tv = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+  await tv.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  const tvPage = await tv.newPage();
+  await tvPage.goto('/assessment/tv');
+  await tvPage.locator('#pairCode').fill(pairCode);
+  await tvPage.locator('#pairSubmit').click();
+  await tvPage.locator('#totalSales').waitFor();
+  assert.equal((await tv.request.get(api('tv/snapshot'))).status(), 200);
+  assert.equal((await request.post(api('tv/devices/' + device.id + '/revoke'))).status(), 200);
+  assert.equal((await tv.request.get(api('tv/snapshot'))).status(), 401);
+  await tv.close();
+  console.log('PASS separate TV device pairing and revocation through the split ingress');
+
   await request.post(api('auth/logout'));
   await login('13800000004', '000004');
   await page.getByLabel('当前密码').fill('000004');
