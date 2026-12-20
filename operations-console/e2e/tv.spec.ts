@@ -58,7 +58,7 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
     });
     await tvContext.route('**/*', (route) => {
       const url = new URL(route.request().url());
-      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && ['4182', '8787'].includes(url.port)
+      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === new URL(String(baseURL)).port
         ? route.continue()
         : route.abort();
     });
@@ -192,7 +192,7 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
     });
     await tvContext.route('**/*', (route) => {
       const url = new URL(route.request().url());
-      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && ['4182', '8787'].includes(url.port)
+      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === new URL(String(baseURL)).port
         ? route.continue()
         : route.abort();
     });
@@ -443,7 +443,7 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
     });
     await tvContext.route('**/*', (route) => {
       const url = new URL(route.request().url());
-      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && ['4182', '8787'].includes(url.port)
+      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === new URL(String(baseURL)).port
         ? route.continue()
         : route.abort();
     });

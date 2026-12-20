@@ -14,7 +14,7 @@ export function signSession(payload, secret) {
 }
 
 /** 签发 v2 会话令牌（payload 只放最小必要信息，绝不放手机号原文或口令） */
-export function makeSessionV2({ user, tokenVersion = 1, isDefaultPassword = false, authScope = 'full', secret, now = Date.now(), ttlMs = SESSION_TTL_MS, persistentReport = false }) {
+export function makeSessionV2({ user, tokenVersion = 1, isDefaultPassword = false, authScope = 'full', secret, now = Date.now(), ttlMs = SESSION_TTL_MS, persistentReport = false, wecomUserId = null }) {
   if (!user?.id) throw new Error('签发会话缺少用户编号');
   const scope = authScope === 'report_only' ? 'report_only' : 'full';
   const persistent = persistentReport && scope === 'report_only';
@@ -30,6 +30,7 @@ export function makeSessionV2({ user, tokenVersion = 1, isDefaultPassword = fals
     tv: scope === 'report_only' && !persistent ? 0 : (Number(tokenVersion) || 1),
     isDefaultPwd: scope === 'report_only' ? false : isDefaultPassword === true,
     ...(scope === 'report_only' ? { authScope: 'report_only' } : {}),
+    ...(scope === 'report_only' && !persistent && wecomUserId ? { wecomUserId } : {}),
     jti: randomUUID(),
     iat: now,
     exp: persistent ? null : now + ttlMs

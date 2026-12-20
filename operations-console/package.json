@@ -10,6 +10,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "preview:web": "vite preview --config web/vite.config.ts",
     "typecheck": "tsc -p web/tsconfig.json",
+    "pretest": "npm run build:web",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "npm run build:web && playwright test --config e2e/playwright.config.ts",
     "test:split": "playwright test --config e2e/split.playwright.config.ts",

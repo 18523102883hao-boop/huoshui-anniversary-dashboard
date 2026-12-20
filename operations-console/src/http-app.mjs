@@ -157,6 +157,17 @@ export function createHandler({ store, initError = null, config = {} }) {
     return clearedSessionCookie({ secure, path: '/' });
   }
 
+  async function verifyWecomBinding(payload) {
+    if (!config.revocations) return;
+    if (!payload.wecomUserId || !config.reportUpstream?.resolveWecomActor) {
+      throw new StoreError('AUTH_REQUIRED', '企微授权已失效，请重新登录', 401);
+    }
+    const actor = await config.reportUpstream.resolveWecomActor({ wecomUserId: payload.wecomUserId });
+    if (String(actor.actorId) !== payload.uid) {
+      throw new StoreError('AUTH_REQUIRED', '企微授权已失效，请重新登录', 401);
+    }
+  }
+
   /**
    * 仅检查请求是否已携带有效报单会话（不修改响应头，用于决定企微入口是否触发 OAuth 跳转）。
    */
@@ -167,7 +178,8 @@ export function createHandler({ store, initError = null, config = {} }) {
     const payload = verified.payload;
     if (payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY && payload.exp !== null) {
       try {
-        return Boolean(await config.reportUpstream?.operate('context', payload.uid));
+        await verifyWecomBinding(payload);
+        return true;
       } catch {
         return false;
       }
@@ -254,6 +266,7 @@ export function createHandler({ store, initError = null, config = {} }) {
         phoneMask: ''
       },
       tokenVersion: 0,
+      wecomUserId: member.userid,
       isDefaultPassword: false,
       authScope: WECOM_AUTH_SCOPE_REPORT_ONLY,
       secret,
@@ -308,19 +321,19 @@ export function createHandler({ store, initError = null, config = {} }) {
         throw new StoreError('FORBIDDEN', '企业微信快捷报单会话仅限访问业绩上报，请使用账号密码登录管理中枢', 403);
       }
       if (!persistentReport) {
-        if (config.revocations) await config.reportUpstream.operate('context', payload.uid);
+        await verifyWecomBinding(payload);
         return {
-        id: String(payload.uid),
-        name: String(payload.name || '未命名'),
-        role: 'coach',
-        isAdmin: false,
-        isManager: false,
-        webRole: '',
-        phone: '',
-        phoneMask: '',
-        isDefaultPassword: false,
-        tokenVersion: 0,
-        authScope: WECOM_AUTH_SCOPE_REPORT_ONLY
+          id: String(payload.uid),
+          name: String(payload.name || '未命名'),
+          role: 'coach',
+          isAdmin: false,
+          isManager: false,
+          webRole: '',
+          phone: '',
+          phoneMask: '',
+          isDefaultPassword: false,
+          tokenVersion: 0,
+          authScope: WECOM_AUTH_SCOPE_REPORT_ONLY
         };
       }
     }
