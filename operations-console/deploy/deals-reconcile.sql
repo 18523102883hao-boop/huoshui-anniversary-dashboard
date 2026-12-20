@@ -1,7 +1,49 @@
--- Apply after report-upstream.sql. Only the dedicated sync credential may commit.
+-- Apply after report-upstream.sql and report-products.sql.
 BEGIN;
 
-CREATE OR REPLACE FUNCTION public.assessment_replace_deals(
+DO $role$
+BEGIN
+  IF to_regprocedure('assessment_private.report_has_withdrawal(date)') IS NULL THEN
+    RAISE EXCEPTION 'Apply the current report-upstream.sql before deals-reconcile.sql';
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'assessment_deals_writer') THEN
+    CREATE ROLE assessment_deals_writer NOLOGIN NOINHERIT;
+  END IF;
+END
+$role$;
+GRANT assessment_deals_writer TO authenticator;
+GRANT USAGE ON SCHEMA public TO assessment_deals_writer;
+
+-- Retire the previous entry point so old clients cannot certify an unsafe day.
+DO $legacy$
+BEGIN
+  IF to_regprocedure('public.assessment_replace_deals(date,date,timestamptz,jsonb,jsonb,jsonb)') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.assessment_replace_deals(date,date,timestamptz,jsonb,jsonb,jsonb)
+      FROM PUBLIC, anon, authenticated, service_role, assessment_deals_writer;
+  END IF;
+END
+$legacy$;
+
+CREATE TABLE IF NOT EXISTS assessment_private.report_withdrawal_observations (
+  day date NOT NULL,
+  observed_at timestamptz NOT NULL,
+  source_rows jsonb NOT NULL,
+  PRIMARY KEY (day, observed_at)
+);
+REVOKE ALL ON assessment_private.report_withdrawal_observations
+  FROM PUBLIC, anon, authenticated, assessment_deals_writer;
+
+-- Keep the original observation even when a correction replaces the window.
+INSERT INTO assessment_private.report_withdrawal_observations (day,observed_at,source_rows)
+  SELECT w.day,w.observed_at,w.source_rows FROM assessment_private.deals_sync_windows w
+  WHERE assessment_private.report_has_withdrawal(w.day)
+  ON CONFLICT DO NOTHING;
+
+-- Invalidate saved handoffs from before the withdrawal guard on upgrade.
+DELETE FROM assessment_private.report_reconciled_days r
+  WHERE assessment_private.report_has_withdrawal(r.day);
+
+CREATE OR REPLACE FUNCTION public.assessment_replace_deals_v2(
   p_since date, p_until date, p_observed_at timestamptz, p_rows jsonb, p_manifest jsonb, p_anomalies jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $sync$
 DECLARE
@@ -10,6 +52,7 @@ DECLARE
   actual jsonb;
   previous assessment_private.deals_sync_windows%ROWTYPE;
   row_count integer;
+  withdrawal boolean;
 BEGIN
   IF p_since IS NULL OR p_until IS NULL OR p_until < p_since OR p_until - p_since > 31
      OR p_observed_at IS NULL OR p_observed_at > statement_timestamp() + interval '1 minute'
@@ -70,14 +113,23 @@ BEGIN
   GET DIAGNOSTICS row_count = ROW_COUNT;
 
   FOR day_key IN SELECT p_since + n FROM generate_series(0, p_until-p_since) n LOOP
+    SELECT jsonb_agg(item ORDER BY item) INTO actual
+      FROM jsonb_array_elements(p_rows) item WHERE (item->>'deal_date')::date = day_key;
+    withdrawal := assessment_private.report_has_withdrawal(day_key);
+    IF withdrawal THEN
+      INSERT INTO assessment_private.report_withdrawal_observations (day,observed_at,source_rows)
+        SELECT w.day,w.observed_at,w.source_rows FROM assessment_private.deals_sync_windows w WHERE w.day = day_key
+        UNION ALL SELECT day_key,p_observed_at,actual
+        ON CONFLICT DO NOTHING;
+    END IF;
     INSERT INTO assessment_private.deals_sync_windows (day,observed_at,source_rows)
-      SELECT day_key,p_observed_at,jsonb_agg(item ORDER BY item)
-      FROM jsonb_array_elements(p_rows) item WHERE (item->>'deal_date')::date = day_key
+      VALUES (day_key,p_observed_at,actual)
       ON CONFLICT (day) DO UPDATE SET observed_at = excluded.observed_at, source_rows = excluded.source_rows;
 
     -- A corrected source can make a previously handed-off day provisional again.
     DELETE FROM assessment_private.report_reconciled_days WHERE day = day_key;
-    IF day_key < (p_observed_at AT TIME ZONE 'Asia/Shanghai')::date AND EXISTS (
+    IF NOT withdrawal
+       AND day_key < (p_observed_at AT TIME ZONE 'Asia/Shanghai')::date AND EXISTS (
        SELECT FROM assessment_private.report_settings s WHERE s.singleton AND s.starts_on <= day_key
     ) AND NOT EXISTS (
       SELECT FROM (
@@ -105,6 +157,6 @@ BEGIN
   RETURN jsonb_build_object('rows',row_count);
 END
 $sync$;
-REVOKE ALL ON FUNCTION public.assessment_replace_deals(date,date,timestamptz,jsonb,jsonb,jsonb) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.assessment_replace_deals(date,date,timestamptz,jsonb,jsonb,jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.assessment_replace_deals_v2(date,date,timestamptz,jsonb,jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.assessment_replace_deals_v2(date,date,timestamptz,jsonb,jsonb,jsonb) TO assessment_deals_writer;
 COMMIT;

@@ -303,14 +303,14 @@ def reconcile(reports, since, until, print_report):
         raise RuntimeError('验收基准不符，未写库：' + '；'.join(mismatches))
 
 
-def apply_deals(deals, anomalies, since, until, observed_at, manifest):
+def apply_deals(deals, anomalies, since, until, observed_at, manifest, writer_token):
     if not deals:
         raise RuntimeError('来源为空，保留原数据与待对账状态')
-    result = postgrest_request('POST', '/rest/v1/rpc/assessment_replace_deals', payload={
+    result = postgrest_request('POST', '/rest/v1/rpc/assessment_replace_deals_v2', payload={
         'p_since': since.isoformat(), 'p_until': until.isoformat(),
         'p_rows': deals, 'p_anomalies': anomalies,
         'p_observed_at': observed_at, 'p_manifest': manifest,
-    })
+    }, extra_headers={'Authorization': 'Bearer ' + writer_token})
     if result != {'rows': len(deals)}:
         raise RuntimeError('写入回执不可确认，请核对水位后重跑')
     print(f'原子替换 {len(deals)} 条逐单明细并更新同步元信息')
@@ -330,6 +330,9 @@ def main():
     args = parser.parse_args()
     if args.apply and args.manifest is None:
         parser.error('--apply 必须提供独立核对的 --manifest')
+    writer_token = os.environ.get('OPERATIONS_DEALS_WRITER_TOKEN', '').strip()
+    if args.apply and not writer_token:
+        parser.error('--apply 必须配置专用 OPERATIONS_DEALS_WRITER_TOKEN')
     manifest = json.loads(args.manifest.read_text(encoding='utf-8')) if args.manifest else None
     require_sync_configuration()
     configure_reconciliation(os.environ.get('OPERATIONS_RECONCILIATION_CONFIG'))
@@ -366,7 +369,7 @@ def main():
         raise RuntimeError('员工花名册校验失败，未写库：'
                            + json.dumps(anomalies['unknown_staff'], ensure_ascii=False))
     if args.apply:
-        apply_deals(deals, anomalies, since, until, observed.isoformat(), manifest)
+        apply_deals(deals, anomalies, since, until, observed.isoformat(), manifest, writer_token)
     else:
         print('预览完成，未写库')
     return 0

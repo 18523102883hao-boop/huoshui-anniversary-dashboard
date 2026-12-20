@@ -77,6 +77,20 @@ CREATE TABLE IF NOT EXISTS assessment_private.report_deals (
 CREATE INDEX IF NOT EXISTS report_deals_by_day ON assessment_private.report_deals (deal_date)
 WHERE revoked_at IS NULL AND NOT is_test;
 
+CREATE INDEX IF NOT EXISTS report_withdrawals_by_day ON assessment_private.report_deals (deal_date)
+WHERE revoked_at IS NOT NULL AND NOT is_test;
+
+-- No common transaction identity exists. A day with a formal withdrawal stays
+-- provisional until a business-approved cross-source mapping can certify it.
+CREATE OR REPLACE FUNCTION assessment_private.report_has_withdrawal(p_day date)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
+  SELECT EXISTS (
+    SELECT FROM assessment_private.report_deals
+    WHERE deal_date = p_day AND revoked_at IS NOT NULL AND NOT is_test
+  )
+$$;
+REVOKE ALL ON FUNCTION assessment_private.report_has_withdrawal(date) FROM PUBLIC;
+
 REVOKE ALL ON assessment_private.report_settings, assessment_private.report_reconciled_days, assessment_private.report_staff,
   assessment_private.report_products, assessment_private.report_deals
   FROM PUBLIC, anon, authenticated, assessment_report_writer, assessment_director_reader, assessment_manager_reader;
@@ -173,11 +187,16 @@ BEGIN
   END IF;
 
   IF p_action = 'revoke' THEN
+    -- Same transaction lock as deals-reconcile.sql.
+    PERFORM pg_advisory_xact_lock(283572621, 1);
     UPDATE assessment_private.report_deals d SET revoked_at = coalesce(d.revoked_at,statement_timestamp())
       WHERE d.id = (p_input->>'id')::uuid AND d.actor_id = p_actor_id AND d.deal_date = today
       RETURNING * INTO deal;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'Only own reports from today can be revoked' USING ERRCODE = 'P0002';
+    END IF;
+    IF NOT deal.is_test THEN
+      DELETE FROM assessment_private.report_reconciled_days WHERE day = deal.deal_date;
     END IF;
     UPDATE assessment_private.tv_celebration_events SET revoked_at = deal.revoked_at WHERE seq = deal.event_seq;
     RETURN assessment_private.report_receipt(deal,today);
@@ -319,7 +338,7 @@ BEGIN
       least(today,end_day - 1)::timestamp, '1 day'::interval) d
   ), provisional AS (
     SELECT day FROM business_days
-    WHERE day = today OR NOT EXISTS (
+    WHERE day = today OR assessment_private.report_has_withdrawal(day) OR NOT EXISTS (
       SELECT FROM assessment_private.report_reconciled_days r
       JOIN assessment_private.deals_sync_windows w ON (w.day,w.observed_at) = (r.day,r.synced_at)
       WHERE r.day = business_days.day
