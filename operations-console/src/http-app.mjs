@@ -163,9 +163,15 @@ export function createHandler({ store, initError = null, config = {} }) {
   async function hasValidReportSession(request) {
     const token = parseCookies(request.headers.cookie || '')[SESSION_COOKIE];
     const verified = verifySessionV2(token, secret, nowFn());
-    if (!verified.valid) return false;
+    if (!verified.valid || await config.revocations?.has(token)) return false;
     const payload = verified.payload;
-    if (payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY) return true;
+    if (payload.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY && payload.exp !== null) {
+      try {
+        return Boolean(await config.reportUpstream?.operate('context', payload.uid));
+      } catch {
+        return false;
+      }
+    }
     if (!store) return false;
     try {
       let state = sessionCache.get(payload.uid);
@@ -290,7 +296,7 @@ export function createHandler({ store, initError = null, config = {} }) {
   async function resolveActor(request, response, { fresh = false, allowReportOnly = false } = {}) {
     const token = parseCookies(request.headers.cookie || '')[SESSION_COOKIE];
     const verified = verifySessionV2(token, secret, nowFn());
-    if (!verified.valid) {
+    if (!verified.valid || await config.revocations?.has(token)) {
       response.setHeader('Set-Cookie', clearAllSessionCookies(request));
       throw new StoreError('AUTH_REQUIRED', '请先登录后再操作', 401);
     }
@@ -301,7 +307,9 @@ export function createHandler({ store, initError = null, config = {} }) {
       if (!allowReportOnly) {
         throw new StoreError('FORBIDDEN', '企业微信快捷报单会话仅限访问业绩上报，请使用账号密码登录管理中枢', 403);
       }
-      if (!persistentReport) return {
+      if (!persistentReport) {
+        if (config.revocations) await config.reportUpstream.operate('context', payload.uid);
+        return {
         id: String(payload.uid),
         name: String(payload.name || '未命名'),
         role: 'coach',
@@ -313,7 +321,8 @@ export function createHandler({ store, initError = null, config = {} }) {
         isDefaultPassword: false,
         tokenVersion: 0,
         authScope: WECOM_AUTH_SCOPE_REPORT_ONLY
-      };
+        };
+      }
     }
     let state = fresh ? null : sessionCache.get(payload.uid);
     if (!state) {
@@ -1515,7 +1524,7 @@ export function createHandler({ store, initError = null, config = {} }) {
         return await serveStatic(request, response, path, url);
       }
 
-      if (path === '/api/health') return ok(response, { ok: true, configured: Boolean(store) });
+      if (path === '/api/health') return ok(response, { ok: true, configured: Boolean(store), ...(config.release ? { release: config.release } : {}) });
 
       // 最小权限全局守卫：report_only 免登会话仅允许访问白名单接口，其余一切管理接口一律 403
       const isReportOnlyAllowedApi = (
@@ -1540,6 +1549,12 @@ export function createHandler({ store, initError = null, config = {} }) {
 
       if (path === '/api/auth/login' && method === 'POST') return await handleLogin(request, response);
       if (path === '/api/auth/logout' && method === 'POST') {
+        for (const cookie of String(request.headers.cookie || '').split(';')) {
+          const part = cookie.trim();
+          if (!part.startsWith(SESSION_COOKIE + '=')) continue;
+          const token = parseCookies(part)[SESSION_COOKIE];
+          if (verifySessionV2(token, secret, nowFn()).valid) await config.revocations?.revoke(token);
+        }
         response.setHeader('Set-Cookie', clearAllSessionCookies(request));
         return ok(response, { ok: true });
       }

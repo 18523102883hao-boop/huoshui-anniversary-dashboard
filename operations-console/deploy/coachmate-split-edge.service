@@ -1,0 +1,18 @@
+[Unit]
+Description=coachmate-split-edge
+After=network-online.target
+
+[Service]
+User=coachmate
+Group=coachmate
+WorkingDirectory=/opt/coachmate-operations/operations-console
+EnvironmentFile=/etc/coachmate-split-edge.env
+ExecStart=/usr/bin/node src/edge.mjs
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

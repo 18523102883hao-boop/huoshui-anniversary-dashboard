@@ -21,5 +21,5 @@ export function probeSocialService(signal: AbortSignal): Promise<boolean> {
   return fetch(LOOPBACK, {
     mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
     cache: 'no-store', redirect: 'error', signal
-  }).then(() => true, () => false);
+  }).then((response) => response.ok, () => false);
 }

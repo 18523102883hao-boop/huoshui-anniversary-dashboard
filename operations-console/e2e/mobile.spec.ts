@@ -10,7 +10,7 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
 
     await login(page, ACCOUNTS.admin);
     // 默认首页为全宽手机版业绩看板
-    await expect(page).toHaveURL(/#\/performance$/);
+    await expect(page).toHaveURL(/\/assessment\/performance\/?$/);
     const iframe = page.locator('iframe[title="业绩看板"]');
     await expect(iframe).toHaveAttribute('src', '/assessment/performance/boss-m.html');
     await expect(iframe.contentFrame().locator('#dashboard')).toBeVisible();
@@ -22,7 +22,7 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await expect(bottomNav).toBeVisible();
     await expect(bottomNav.getByRole('link', { name: '盯办' })).toBeVisible();
     await bottomNav.getByRole('link', { name: '总览' }).click();
-    await expect(page).toHaveURL(/#\/overview$/);
+    await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
     await expect(page.getByText('总监视角 · 全馆数据')).toBeVisible();
     await expectNoHorizontalOverflow(page);
     await shot(page, '17b-mobile-dashboard');
@@ -74,7 +74,7 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
 
   test('普通教练：移动端默认进体测总览且看不到业绩/社媒/教练团队', async ({ page }) => {
     await login(page, ACCOUNTS.coach);
-    await expect(page).toHaveURL(/#\/overview$/);
+    await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
     await page.getByRole('button', { name: '打开导航' }).click();
     await expect(page.locator('.sidebar.open')).toBeVisible();
     await expect(page.locator('.sidebar-nav').getByRole('link', { name: '教练团队' })).toHaveCount(0);

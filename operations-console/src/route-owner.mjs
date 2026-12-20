@@ -1,0 +1,21 @@
+const prefix = /^\/(?:assessment|console)(?=\/|$)/;
+const operations = /^\/(?:ops-assets|performance|tasks|social-media|report|tv-control|tv)(?:\/|$)/;
+const assessment = /^\/(?:assessment-assets|overview|assessment|students|coaches)(?:\/|$)/;
+const operationsApi = /^\/api\/(?:performance|tasks|report|tv|auth\/wecom)(?:\/|$)/;
+const assessmentApi = /^\/api\/(?:health$|auth\/(?:login|logout|me|change-password)$|hub(?:\/|$)|assessment(?:\/|$))/;
+
+export function routeOwner(pathname) {
+  const path = pathname.replace(prefix, '') || '/';
+  if (operations.test(path) || operationsApi.test(path)) return 'operations';
+  if (path === '/' || assessment.test(path) || assessmentApi.test(path)) return 'assessment';
+  return null;
+}
+
+export function ownedHandler(owner, handler) {
+  return (request, response) => {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    if (routeOwner(path) === owner || path === '/api/health') return handler(request, response);
+    response.writeHead(404, { 'Cache-Control': 'no-store' });
+    response.end('Not found');
+  };
+}

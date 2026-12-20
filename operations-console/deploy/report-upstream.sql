@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS assessment_private.report_settings (
   starts_on date,
   accepting boolean NOT NULL DEFAULT false
 );
+ALTER TABLE assessment_private.report_settings
+  ADD COLUMN IF NOT EXISTS accepting_2027 boolean NOT NULL DEFAULT false;
 INSERT INTO assessment_private.report_settings (singleton) VALUES (true) ON CONFLICT DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS assessment_private.report_reconciled_days (
@@ -23,36 +25,15 @@ CREATE TABLE IF NOT EXISTS assessment_private.report_reconciled_days (
   synced_at timestamptz NOT NULL
 );
 
-CREATE OR REPLACE FUNCTION assessment_private.report_track_reconciliation()
-RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $track$
-DECLARE
-  start_day date;
-  end_day date;
-  synced timestamptz;
-BEGIN
-  IF NEW.key IS DISTINCT FROM 'deals_last_sync' THEN RETURN NEW; END IF;
-  BEGIN
-    start_day := (NEW.value::jsonb->>'range_start')::date;
-    end_day := (NEW.value::jsonb->>'range_end')::date;
-    synced := (NEW.value::jsonb->>'synced_at')::timestamptz;
-  EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN
-    RETURN NEW;
-  END;
-  IF NOT isfinite(start_day) OR NOT isfinite(end_day) OR NOT isfinite(synced) THEN RETURN NEW; END IF;
-  INSERT INTO assessment_private.report_reconciled_days (day,synced_at)
-    SELECT day::date,synced FROM assessment_private.report_settings cfg
-    CROSS JOIN LATERAL generate_series(greatest(start_day,cfg.starts_on)::timestamp,
-      least(end_day,(synced AT TIME ZONE 'Asia/Shanghai')::date-1)::timestamp, '1 day') day
-    WHERE cfg.singleton AND cfg.starts_on IS NOT NULL AND start_day IS NOT NULL AND end_day IS NOT NULL AND synced IS NOT NULL
-    ON CONFLICT (day) DO UPDATE SET synced_at = greatest(report_reconciled_days.synced_at, EXCLUDED.synced_at);
-  RETURN NEW;
-END
-$track$;
-REVOKE ALL ON FUNCTION assessment_private.report_track_reconciliation()
-  FROM PUBLIC, anon, authenticated, assessment_report_writer, assessment_director_reader, assessment_manager_reader;
+-- Legacy metadata-only writes cannot certify a trading day.
 DROP TRIGGER IF EXISTS assessment_report_reconciled ON public.wecom_sync_meta;
-CREATE TRIGGER assessment_report_reconciled AFTER INSERT OR UPDATE OF value ON public.wecom_sync_meta
-  FOR EACH ROW EXECUTE FUNCTION assessment_private.report_track_reconciliation();
+DROP FUNCTION IF EXISTS assessment_private.report_track_reconciliation();
+CREATE TABLE IF NOT EXISTS assessment_private.deals_sync_windows (
+  day date PRIMARY KEY,
+  observed_at timestamptz NOT NULL,
+  source_rows jsonb NOT NULL
+);
+REVOKE ALL ON assessment_private.deals_sync_windows FROM PUBLIC;
 
 CREATE TABLE IF NOT EXISTS assessment_private.report_staff (
   actor_id text PRIMARY KEY,
@@ -129,6 +110,15 @@ $receipt$;
 REVOKE ALL ON FUNCTION assessment_private.report_receipt(assessment_private.report_deals,date)
   FROM PUBLIC, anon, authenticated, assessment_report_writer, assessment_director_reader, assessment_manager_reader;
 
+CREATE OR REPLACE FUNCTION assessment_private.report_intake_open(
+  business_day date, starts_on date, accepting boolean, accepting_2027 boolean
+) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $open$
+  SELECT coalesce(accepting AND business_day >= starts_on AND
+     ((business_day >= DATE '2026-12-01' AND business_day < DATE '2027-01-01') OR
+      (accepting_2027 AND business_day >= DATE '2027-01-01' AND business_day < DATE '2028-01-01')),false);
+$open$;
+REVOKE ALL ON FUNCTION assessment_private.report_intake_open(date,date,boolean,boolean) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.assessment_report(p_action text, p_actor_id text, p_input jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $report$
 DECLARE
@@ -153,8 +143,9 @@ BEGIN
     RAISE EXCEPTION 'Reporting account not mapped' USING ERRCODE = '42501';
   END IF;
 
-  -- The current monthly source and manager targets are defined for the December pilot.
-  SELECT accepting AND starts_on <= today AND today < DATE '2027-01-01' INTO can_submit FROM assessment_private.report_settings WHERE singleton;
+  -- Formal annual reporting and formal intake approval are configured independently.
+  SELECT assessment_private.report_intake_open(today, starts_on, accepting, accepting_2027)
+    INTO can_submit FROM assessment_private.report_settings WHERE singleton;
   IF p_action = 'context' THEN
     RETURN jsonb_build_object('name', reporter.name, 'today', today, 'accepting', coalesce(can_submit,false) OR reporter.is_test,
       'isTest', reporter.is_test, 'products', coalesce((SELECT jsonb_agg(
@@ -216,7 +207,7 @@ BEGIN
   IF submitted_key IS NULL THEN
     RAISE EXCEPTION 'Request key required' USING ERRCODE = '22023';
   END IF;
-    -- Serialize retries even if the first response is lost after commit.
+  -- Serialize retries even if the first response is lost after commit.
   PERFORM pg_advisory_xact_lock(hashtextextended(p_actor_id || ':' || submitted_key::text, 0));
   SELECT * INTO deal FROM assessment_private.report_deals d
     WHERE d.actor_id = p_actor_id AND d.request_id = submitted_key;
@@ -313,9 +304,9 @@ DECLARE
   period_start date := CASE WHEN p_view = 'year' THEN DATE '2027-01-01' ELSE DATE '2026-12-01' END;
   period_end date := CASE WHEN p_view = 'year' THEN DATE '2028-01-01' ELSE DATE '2027-01-01' END;
   clipped date := greatest(period_start,least(today,period_end - 1));
-  first_day date := CASE p_range WHEN 'yesterday' THEN greatest(period_start,clipped - 1)
-    WHEN 'week' THEN greatest(period_start,date_trunc('week',clipped)::date) ELSE period_start END;
-  end_day date := CASE p_range WHEN 'yesterday' THEN first_day + 1
+  first_day date := CASE p_range WHEN 'yesterday' THEN greatest(period_start,today - 1)
+    WHEN 'week' THEN greatest(period_start,date_trunc('week',today)::date) ELSE period_start END;
+  end_day date := CASE p_range WHEN 'yesterday' THEN least(period_end,today)
     WHEN 'week' THEN clipped + 1 ELSE period_end END;
   merged jsonb;
   pending_days jsonb;
@@ -329,7 +320,9 @@ BEGIN
   ), provisional AS (
     SELECT day FROM business_days
     WHERE day = today OR NOT EXISTS (
-      SELECT FROM assessment_private.report_reconciled_days r WHERE r.day = business_days.day
+      SELECT FROM assessment_private.report_reconciled_days r
+      JOIN assessment_private.deals_sync_windows w ON (w.day,w.observed_at) = (r.day,r.synced_at)
+      WHERE r.day = business_days.day
     )
   ), selected AS (
     SELECT entry AS data

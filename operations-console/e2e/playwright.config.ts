@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 4182;
+const PORT = 45892;
+if (!process.env.LOCAL_COACHMATE_CONSOLE) throw new Error('Set LOCAL_COACHMATE_CONSOLE to the isolated assessment console');
 
 /**
  * Phase 6 验收配置：
@@ -18,6 +19,7 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     launchOptions: {
+      executablePath: process.env.LOCAL_CHROME,
       args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
         ...(process.platform === 'darwin' ? ['--single-process', '--no-zygote'] : [])]
     },
@@ -37,7 +39,8 @@ export default defineConfig({
     }
   ],
   webServer: {
-    command: `node ../scripts/mock-server.mjs ${PORT}`,
+    command: `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT}`,
+    cwd: new URL('..', import.meta.url).pathname,
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,
     timeout: 30_000

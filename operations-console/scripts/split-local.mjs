@@ -1,6 +1,7 @@
 import { createServer, request } from 'node:http';
 import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { routeOwner } from '../src/route-owner.mjs';
 import { createHandler as operationsHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from '../test/support/memory-store.mjs';
 import { performanceSeed } from '../test/support/performance-seed.mjs';
@@ -39,13 +40,6 @@ const surfaces = {
   })
 };
 
-function chooseSurface(url) {
-  const path = url.pathname.replace(/^\/assessment(?=\/|$)/, '') || '/';
-  const operationsPath = /^\/(?:ops-assets|performance|tasks|social-media|report|tv-control|tv)(?:\/|$)/;
-  const operationsApi = /^\/api\/(?:performance|tasks|report|tv|auth\/wecom)(?:\/|$)/;
-  return operationsPath.test(path) || operationsApi.test(path) ? 'operations' : 'assessment';
-}
-
 function listen(server, targetPort = 0) {
   return new Promise((done, reject) => {
     server.once('error', reject);
@@ -55,7 +49,7 @@ function listen(server, targetPort = 0) {
 const backends = Object.fromEntries(await Promise.all(Object.entries(surfaces).map(async ([key, handler]) => {
   const server = createServer((incoming, response) => {
     const url = new URL(incoming.url, 'http://' + host);
-    if (chooseSurface(url) !== key) {
+    if (routeOwner(url.pathname) !== key) {
       response.writeHead(404, { 'Cache-Control': 'no-store' });
       return response.end('Route belongs to the other local backend');
     }
@@ -65,7 +59,8 @@ const backends = Object.fromEntries(await Promise.all(Object.entries(surfaces).m
 })));
 const edge = createServer((incoming, response) => {
   const url = new URL(incoming.url, 'http://' + host);
-  const owner = chooseSurface(url);
+  const owner = routeOwner(url.pathname);
+  if (!owner) return response.writeHead(404).end();
   const upstream = request({
     host, port: backends[owner], path: incoming.url, method: incoming.method,
     headers: { ...incoming.headers, 'x-forwarded-proto': 'http' }

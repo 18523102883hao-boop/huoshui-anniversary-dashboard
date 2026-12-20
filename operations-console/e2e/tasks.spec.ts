@@ -16,8 +16,7 @@ async function loginManager(page: Page, account: { phone: string; initialPasswor
     data: { phone: account.phone, password: MANAGER_NEW_PW }
   });
   if (tryNew.ok()) {
-    await page.goto('/#/tasks');
-    await page.reload();
+    await page.goto('/assessment/tasks');
     await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
     return false;
   }
@@ -28,6 +27,7 @@ async function loginManager(page: Page, account: { phone: string; initialPasswor
   await page.getByLabel('确认新密码').fill(MANAGER_NEW_PW);
   await page.getByRole('button', { name: '修改并进入' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page).toHaveURL(/\/assessment\/performance$/);
   await gotoDesktopTab(page, '任务盯办');
   await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
   return true;
@@ -41,7 +41,7 @@ test.describe('任务盯办 · 双端全链路验收', () => {
       // 1. 总监登录进入「任务盯办」并截图自查
       await login(page, ACCOUNTS.admin);
       await gotoDesktopTab(page, '任务盯办');
-      await expect(page).toHaveURL(/#\/tasks$/);
+      await expect(page).toHaveURL(/\/assessment\/tasks$/);
       await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
       await expect(page.getByRole('button', { name: '新建任务' })).toBeVisible();
       await expect(page.getByLabel('待我验收区')).toBeVisible();
@@ -181,7 +181,7 @@ test.describe('任务盯办 · 双端全链路验收', () => {
     const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });
     await expect(bottomNav).toBeVisible();
     await bottomNav.getByRole('link', { name: '盯办' }).click();
-    await expect(page).toHaveURL(/#\/tasks$/);
+    await expect(page).toHaveURL(/\/assessment\/tasks$/);
     await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
     await expect(page.getByRole('button', { name: '新建任务' })).toBeVisible();
     await expectNoHorizontalOverflow(page);

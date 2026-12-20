@@ -1,6 +1,9 @@
 import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownedHandler } from './src/route-owner.mjs';
+import { createSessionRevocations } from './src/session-revocations.mjs';
 import { createHandler } from './src/http-app.mjs';
 import { createGatewayStore } from './src/gateway-store.mjs';
 import { createCloudbaseStore } from './src/cloudbase-store.mjs';
@@ -19,7 +22,7 @@ import { StoreError } from './src/store-utils.mjs';
  */
 const root = fileURLToPath(new URL('.', import.meta.url));
 const env = process.env;
-const port = Number(env.PORT || 4178);
+const port = Number(env.PORT || 4179);
 const gatewayBase = String(env.ASSESSMENT_GATEWAY_BASE || '').trim();
 const gatewaySecret = String(env.ASSESSMENT_GATEWAY_SECRET || '').trim();
 const cloudEnv = String(env.CLOUDBASE_ENV || '').trim();
@@ -141,11 +144,14 @@ const config = {
   tvUpstream,
   wecomSso,
   sessionTtlMs: 12 * 60 * 60 * 1000,
-  sessionCacheTtlMs: 30 * 1000
+  sessionCacheTtlMs: 0,
+  tvDeviceCacheTtlMs: 0,
+  localPublicMount: true
 };
 
 function createStore() {
   if (!config.secret) throw new StoreError('NOT_CONFIGURED', '网页后台未配置会话密钥，请联系运维', 503);
+  config.revocations = createSessionRevocations(env.SESSION_REVOCATION_DIR);
   if (gatewayBase && gatewaySecret) return createGatewayStore({ baseUrl: gatewayBase, secret: gatewaySecret });
   if (cloudEnv && cloudSecretId && cloudSecretKey) {
     return createCloudbaseStore({ env: cloudEnv, secretId: cloudSecretId, secretKey: cloudSecretKey, sessionToken: cloudToken, includeTestData });
@@ -158,7 +164,10 @@ let initError = null;
 try { store = createStore(); }
 catch (error) { initError = error; }
 
-const server = createServer(createHandler({ store, initError, config }));
+try { config.release = JSON.parse(readFileSync(join(config.staticDir, 'release.json'), 'utf8')); }
+catch { config.release = null; }
+
+const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
   console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
 });

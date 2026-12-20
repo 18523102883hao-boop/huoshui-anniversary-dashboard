@@ -1,0 +1,19 @@
+[Unit]
+Description=coachmate-operations
+After=network-online.target
+
+[Service]
+User=coachmate
+Group=coachmate
+WorkingDirectory=/opt/coachmate-operations/operations-console
+EnvironmentFile=/etc/coachmate-operations.env
+ExecStart=/usr/bin/node server.mjs
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/coachmate-console
+
+[Install]
+WantedBy=multi-user.target

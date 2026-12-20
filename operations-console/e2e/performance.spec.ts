@@ -22,6 +22,7 @@ async function enterManager(page: Page, mobile: boolean) {
   await page.getByLabel('确认新密码').fill('SyntheticManager2026');
   await page.getByRole('button', { name: '修改并进入' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page).toHaveURL(/\/assessment\/performance$/);
 }
 
 type Box = { x: number; y: number; width: number; height: number };

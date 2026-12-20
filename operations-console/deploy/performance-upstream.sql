@@ -135,9 +135,9 @@ BEGIN
   period_end := CASE WHEN p_view = 'year' THEN DATE '2028-01-01' ELSE DATE '2027-01-01' END;
   clipped_today := greatest(period_start, least(local_today, period_end - 1));
   month_start := date_trunc('month', clipped_today)::date;
-  start_day := CASE p_range WHEN 'yesterday' THEN greatest(period_start, clipped_today - 1)
-    WHEN 'week' THEN greatest(period_start, date_trunc('week', clipped_today)::date) ELSE period_start END;
-  end_day := CASE p_range WHEN 'yesterday' THEN start_day + 1 WHEN 'week' THEN clipped_today + 1 ELSE period_end END;
+  start_day := CASE p_range WHEN 'yesterday' THEN greatest(period_start, prior_day)
+    WHEN 'week' THEN greatest(period_start, date_trunc('week', local_today)::date) ELSE period_start END;
+  end_day := CASE p_range WHEN 'yesterday' THEN least(period_end, local_today) WHEN 'week' THEN least(period_end, local_today + 1) ELSE period_end END;
 
   RETURN (
     WITH staff_rows AS MATERIALIZED (

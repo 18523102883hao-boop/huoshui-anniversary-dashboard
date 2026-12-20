@@ -5,14 +5,16 @@
   "type": "module",
   "description": "28° 活水泳训 · 网页端管理中枢 v2.0（体测录入 / 学员名册 / 教练团队）",
   "scripts": {
-    "start": "node scripts/split-local.mjs",
+    "start": "node server.mjs",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
     "preview:web": "vite preview --config web/vite.config.ts",
     "typecheck": "tsc -p web/tsconfig.json",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "npm run build:web && playwright test --config e2e/playwright.config.ts",
-    "test:split": "playwright test --config e2e/split.playwright.config.ts"
+    "test:split": "playwright test --config e2e/split.playwright.config.ts",
+    "package": "bash deploy/build-release.sh",
+    "start:synthetic": "node scripts/split-local.mjs"
   },
   "dependencies": {
     "@cloudbase/node-sdk": "3.18.3",

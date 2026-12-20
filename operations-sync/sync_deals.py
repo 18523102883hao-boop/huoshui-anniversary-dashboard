@@ -29,7 +29,6 @@ CHECK_START, CHECK_END = '', ''
 EXPECTED = {}
 UNSIGNED_OVERRIDES = {}
 KNOWN_ACCOUNT_FORMS = {}
-MERGE_HEADERS = {'Prefer': 'resolution=merge-duplicates,return=minimal'}
 
 
 def configure_reconciliation(config_path):
@@ -304,18 +303,17 @@ def reconcile(reports, since, until, print_report):
         raise RuntimeError('验收基准不符，未写库：' + '；'.join(mismatches))
 
 
-def apply_deals(deals, anomalies, since, until, synced_at):
-    total = len(deals)
-    for start in range(0, total, 200):
-        batch = [{**deal, 'synced_at': synced_at} for deal in deals[start:start + 200]]
-        postgrest_request('POST', '/rest/v1/wecom_deals?on_conflict=dept,staff_raw,deal_date,slot',
-                          payload=batch, extra_headers=MERGE_HEADERS)
-    meta = {'synced_at': synced_at, 'range_start': since.isoformat(), 'range_end': until.isoformat(),
-            'rows': total, 'anomalies': anomalies}
-    postgrest_request('POST', '/rest/v1/wecom_sync_meta?on_conflict=key',
-                      payload={'key': 'deals_last_sync', 'value': meta, 'updated_at': synced_at},
-                      extra_headers=MERGE_HEADERS)
-    print(f'已写入 {total} 条逐单明细并更新同步元信息')
+def apply_deals(deals, anomalies, since, until, observed_at, manifest):
+    if not deals:
+        raise RuntimeError('来源为空，保留原数据与待对账状态')
+    result = postgrest_request('POST', '/rest/v1/rpc/assessment_replace_deals', payload={
+        'p_since': since.isoformat(), 'p_until': until.isoformat(),
+        'p_rows': deals, 'p_anomalies': anomalies,
+        'p_observed_at': observed_at, 'p_manifest': manifest,
+    })
+    if result != {'rows': len(deals)}:
+        raise RuntimeError('写入回执不可确认，请核对水位后重跑')
+    print(f'原子替换 {len(deals)} 条逐单明细并更新同步元信息')
 
 
 def main():
@@ -327,15 +325,22 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', action='store_true', help='只读预览（默认）')
     mode.add_argument('--apply', action='store_true', help='校验通过后写入隔离表')
+    parser.add_argument('--manifest', type=Path, help='独立核对的逐日部门/员工笔数与金额分 JSON')
     parser.add_argument('--report', action='store_true', help='输出逐人对账和按日明细分布')
     args = parser.parse_args()
+    if args.apply and args.manifest is None:
+        parser.error('--apply 必须提供独立核对的 --manifest')
+    manifest = json.loads(args.manifest.read_text(encoding='utf-8')) if args.manifest else None
     require_sync_configuration()
     configure_reconciliation(os.environ.get('OPERATIONS_RECONCILIATION_CONFIG'))
-    today = datetime.now(ZoneInfo('Asia/Shanghai')).date()
+    observed = datetime.now(ZoneInfo('Asia/Shanghai'))
+    today = observed.date()
     until = args.until or today
     if args.days is not None and args.days < 0:
         parser.error('--days 不能为负数')
     since = args.since or (until - timedelta(days=args.days or 0))
+    if until > today or (until - since).days > 31:
+        parser.error('区间至多 32 天且不可包含未来日期')
     if since > until:
         parser.error('--since 不能晚于 --until')
 
@@ -361,8 +366,7 @@ def main():
         raise RuntimeError('员工花名册校验失败，未写库：'
                            + json.dumps(anomalies['unknown_staff'], ensure_ascii=False))
     if args.apply:
-        synced_at = datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds')
-        apply_deals(deals, anomalies, since, until, synced_at)
+        apply_deals(deals, anomalies, since, until, observed.isoformat(), manifest)
     else:
         print('预览完成，未写库')
     return 0

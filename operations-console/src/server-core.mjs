@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 /**
  * 网页会话 v2：HMAC-SHA256 签名 + 过期校验 + tokenVersion。
@@ -30,6 +30,7 @@ export function makeSessionV2({ user, tokenVersion = 1, isDefaultPassword = fals
     tv: scope === 'report_only' && !persistent ? 0 : (Number(tokenVersion) || 1),
     isDefaultPwd: scope === 'report_only' ? false : isDefaultPassword === true,
     ...(scope === 'report_only' ? { authScope: 'report_only' } : {}),
+    jti: randomUUID(),
     iat: now,
     exp: persistent ? null : now + ttlMs
   };

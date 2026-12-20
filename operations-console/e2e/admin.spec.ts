@@ -15,7 +15,7 @@ test.describe('总监（admin）全链路', () => {
     await page.getByRole('button', { name: '登录', exact: true }).click();
 
     // 1. 登录后默认直达全宽全高业绩看板
-    await expect(page).toHaveURL(/#\/performance$/);
+    await expect(page).toHaveURL(/\/assessment\/performance\/?$/);
     const iframe = page.locator('iframe[title="业绩看板"]');
     await expect(iframe).toBeVisible();
     await expect(iframe).toHaveAttribute('src', '/assessment/performance/boss.html');
@@ -60,7 +60,7 @@ test.describe('总监（admin）全链路', () => {
 
     // 4. 切换到独立「体测总览」
     await gotoDesktopTab(page, '体测总览');
-    await expect(page).toHaveURL(/#\/overview$/);
+    await expect(page).toHaveURL(/\/assessment\/overview(?:#\/overview)?$/);
     await expect(page.getByRole('heading', { level: 1 })).toContainText('杨馆长');
     await expect(page.getByText('您当前正在使用初始密码')).toBeVisible();
     await expect(page.getByText('总监视角 · 全馆数据')).toBeVisible();

@@ -25,7 +25,6 @@ import argparse
 import json
 import re
 import os
-import shutil
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -132,14 +131,10 @@ def apply_records_via_postgrest(records):
 
 
 def cli_path():
-    configured = os.environ.get('WECOM_CLI') or shutil.which('wecom-cli')
-    if configured:
-        return configured
-    bundled = Path.home() / '.workbuddy/binaries/node/cli-connector-packages/lib/node_modules/@wecom/cli/node_modules'
-    for binary in bundled.glob('@wecom/cli-*/bin/wecom-cli'):
-        if os.access(binary, os.X_OK):
-            return str(binary)
-    raise RuntimeError('未找到 wecom-cli；请安装或设置 WECOM_CLI')
+    configured = os.environ.get('WECOM_CLI')
+    if not configured or not Path(configured).is_absolute() or not os.access(configured, os.X_OK):
+        raise RuntimeError('WECOM_CLI 必须是已授权的绝对可执行文件路径')
+    return configured
 
 
 def database_query(sql):
@@ -373,6 +368,7 @@ def main():
                     help="回溯天数：0=只同步当天（默认），1=含昨天，以此类推")
     ap.add_argument("--dry-run", action="store_true", help="只预览不写库")
     ap.add_argument('--apply', action='store_true', help='原子写入 Supabase worklogs')
+    ap.add_argument('--plan', type=Path, help='可选私有预览文件，要求路径当前不存在')
     args = ap.parse_args()
     require_sync_configuration()
     if args.days < 0 or (args.apply and args.dry_run):
@@ -448,10 +444,10 @@ def main():
            "count": len(sqls), "sqls": sqls,
            "people": people, "dates": dates,
            "unknown": sorted(unknown)}
-    with open("/tmp/sync_workload_plan.json", "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=2)
-
-    print("\n→ 已生成 %d 条写入计划：/tmp/sync_workload_plan.json" % len(sqls))
+    if args.plan:
+        with os.fdopen(os.open(args.plan, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as f:
+            json.dump(out, f, ensure_ascii=False, indent=2)
+    print("已生成 %d 条写入计划" % len(sqls))
     if args.apply:
         if unknown:
             raise RuntimeError("有无法识别的员工，未写库")

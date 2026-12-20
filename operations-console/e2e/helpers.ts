@@ -7,11 +7,17 @@ export const ACCOUNTS = {
 };
 
 export async function login(page: Page, account: { phone: string; password: string }) {
-  await page.goto('/');
+  await page.goto('/assessment/');
   await expect(page.locator('.login-card')).toBeVisible();
   await page.getByLabel('手机号').fill(account.phone);
   await page.getByLabel('密码', { exact: true }).fill(account.password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
+  if (['13800000004', '13800000005'].includes(account.phone) && account.password === account.phone.slice(-6)) {
+    await expect(page.getByRole('dialog')).toBeVisible();
+    return;
+  }
+  const home = account.phone === ACCOUNTS.coach.phone ? 'overview' : 'performance';
+  await expect(page).toHaveURL(new RegExp('(?:/|#/)'+ home +'$'));
   await expect(page.locator('.app-main')).toBeVisible();
 }
 

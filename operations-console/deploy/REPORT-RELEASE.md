@@ -11,7 +11,7 @@
 
 ## 安装和启用
 
-1. 在本地运行 `npm test`、`npm run typecheck`、`npm run build:web`、`npm run test:e2e` 及 `bash deploy/build-release.sh`。用 `tar -tzf` 核对包里含 `tv/`、`report/` 和三个新增上报 SQL 文件。上传包及校验文件到 CVM，执行 `sha256sum -c`。
+1. 在本地运行 `npm test`、`npm run typecheck`、`npm run build:web`、`LOCAL_COACHMATE_CONSOLE=<隔离体测目录> npm run test:e2e` 及 `bash deploy/build-release.sh`。用 `tar -tzf` 核对包里含 `tv/`、`report/` 和三个新增上报 SQL 文件。上传包及校验文件到 CVM，执行 `sha256sum -c`。
 2. 在隔离数据库先演练迁移和回滚。生产仅依次应用 `tv-upstream.sql`、`report-upstream.sql`、`report-products.sql`，每步使用 `psql -v ON_ERROR_STOP=1 -f …`。上报迁移依赖既有业绩快照，不需要重跑会收回旧匿名权限的 `performance-upstream.sql`。日后更新快照基线时，在同一变更窗口重新应用上报迁移并验证电视及管理中枢。
 3. 保持 `report_settings.starts_on` 为空且 `accepting=false`，导入员工映射并核对产品目录。先发布包、验证备份和服务重启，记录 CVM 备份时间戳；见 [现行部署步骤](DEPLOY-V2.md)。本变更未修改 CloudBase 网关。部署前后独立采样未登录页面、健康检查和现有管理中枢。
 4. 用隔离测试员工验证 H5 登录、选择动态目录、照片及 15 秒以内 MP4 上传/下载、一次测试喜报、同键重试只发一次、当日撤销，以及匿名和其他员工无法读取凭证。对比提交前后的正式金额和笔数，确认测试单未入正式账。抽取昨日及以前的历史核对数据，并用隔离数据验证今天快报到次日覆盖的过程。禁止在生产中模拟修改系统时间或正式日报数据。
@@ -38,18 +38,18 @@
 
 ### 部署步骤（不包含自动发布）
 
-1. 在 `apps/assessment-console` 本地运行 `npm test`、`npm run typecheck`、`npm run build:web`、`npm run test:e2e`，再运行 `bash deploy/build-release.sh` 生成候选包；用 `tar -tzf` 核对包含 `tv/`、`report/`、`deploy/tv-upstream.sql`、`deploy/report-upstream.sql`、`deploy/report-products.sql`、`deploy/report-test-db.sql`。不执行生产上传或发布。
+1. 在 `operations-console` 本地运行 `npm test`、`npm run typecheck`、`npm run build:web`、`LOCAL_COACHMATE_CONSOLE=<隔离体测目录> npm run test:e2e`，再运行 `bash deploy/build-release.sh` 生成候选包；用 `tar -tzf` 核对包含 `tv/`、`report/`、`deploy/tv-upstream.sql`、`deploy/report-upstream.sql`、`deploy/report-products.sql`、`deploy/report-test-db.sql`。不执行生产上传或发布。
 2. 生产/隔离数据库执行前先备份 `assessment_private.report_products`、`report_deals`、`tv_celebration_events`、`report_staff`、`report_settings`、`report_reconciled_days` 及现有函数定义/ACL。按顺序在数据库执行（隔离库先演练并重放一次验证幂等）：
    - `psql -v ON_ERROR_STOP=1 -f deploy/tv-upstream.sql`：新增私有 `assessment_private.tv_snapshot(bigint, timestamptz)` 与公开 `assessment_tv_snapshot_recent(bigint, timestamptz)`，保留旧 `assessment_tv_snapshot(bigint)`；同时将电视快照政策目标更新为经理口径 140% 档（部门 172,340 / 全馆 344,680）。
    - `psql -v ON_ERROR_STOP=1 -f deploy/report-upstream.sql`：为 `report_products` 增加 `allow_custom_name`（`IF NOT EXISTS`），重写 `assessment_report` 的 context/submit 逻辑。
    - `psql -v ON_ERROR_STOP=1 -f deploy/report-products.sql`：为会籍部/泳训部/定金插入 `group='其他'、name='其他产品'、allow_custom_name=true`（已有行按 `dept,name` 幂等更新）。
    - 若线上启用了 Edge Function bridge / 企微 SSO / 隔离测试上报，随后重新应用对应脚本恢复最小权限与桥接逻辑：`report-bridge.sql`、`report-wecom-sso.sql`；隔离测试库若启用 `report-test-db.sql` 也必须再应用（其中转发的输入白名单已同步保留 `customProductName`）。原因是 `report-upstream.sql` 会按基础迁移重新授权 `assessment_report_writer`，必须由启用模式脚本再次收回。
 3. 执行只读核对：确认 `assessment_tv_snapshot`、`assessment_tv_snapshot_recent` 权限矩阵与 `assessment_private.tv_snapshot` 未对 `anon/authenticated/manager` 暴露直接执行；确认 `SELECT dept, category, product_group, name, enabled, allow_custom_name FROM assessment_private.report_products ORDER BY dept, product_group, name;` 中三个部门的「其他产品」均 `enabled=true, allow_custom_name=true`，旧产品均为 `false`；确认 `report_deals` 与 `tv_celebration_events` 行数未减少。
-4. 上传候选包与 `.sha256` 到 CVM，校验后按 `DEPLOY-V2.md` 使用 `deploy-v2.sh` 部署并记录备份时间戳；`curl -fsS http://127.0.0.1:4178/api/health`，用实际 `/assessment/tv` 页面资源版本 `tv-app.js?v=20261219tv1`、配对/快照接口、`/assessment/report` 做只读与隔离测试员工烟测（禁止用真实客户资料或正式财务数据做破坏性验收）。
+4. 从私有制品解包后按 [运行手册](DEPLOY-V2.md) 启动独立候选，使用隔离浏览器和合成数据验证。
 5. 电视端验收点：首次打开/刷新后只补播最近窗口中未展示过的事件，超过窗口的旧单不弹；断网/502 恢复后补播断线期间事件；渲染异常不吞事件并自动重试；测试单与正式单展示、播放策略和撤销行为保持原语义。H5 验收点：旧产品仍可正常提交，选择「其他产品」后出现课程名称必填框，价格沿用成交金额，提交后 H5 记录、电视弹窗和快照均显示自定义课程名，撤销后恢复。
 
 ### 回滚步骤
 
-1. 应用回滚优先使用现有 `sudo bash /root/deploy/rollback-v2.sh "<备份时间戳>"` 恢复上一版应用目录并重启 `coachmate-assessment-console`，复查 `/assessment/api/health`、登录、电视快照和既有上报。新 SQL 为向后兼容的增量：旧客户端仍调用旧 `assessment_tv_snapshot(bigint)`，旧请求不带 `customProductName` 仍可提交旧产品；恢复旧版应用时无需回滚数据库结构，也无需删除任何历史 `report_deals`/`tv_celebration_events`。
+1. 暂停正式写入和新调度，恢复已核对的前版制品及入口配置，复查验证流量落点、登录、电视快照与报单。保留逐单、撤销、喜报、凭证和对账材料。
 2. 若旧版 H5 不应再显示「其他产品」，在数据库执行 `UPDATE assessment_private.report_products SET enabled = false WHERE allow_custom_name;`（只隐藏入口，不删除目录行、历史报单和事件）；需要恢复时 `UPDATE assessment_private.report_products SET enabled = true WHERE allow_custom_name;`。
 3. 若需回退新增 RPC/列本身，从部署前备份恢复函数定义或使用数据库备份；不要在未导出对账数据前直接 DROP 私有表或删除事件。回滚后电视页面需重新加载以取得旧版本 `tv-app.js`（HTML 为 `no-store`，脚本 URL 带版本参数）。

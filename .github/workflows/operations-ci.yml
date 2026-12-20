@@ -1,0 +1,31 @@
+name: Operations CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  operations-console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: operations-console/package-lock.json
+      - working-directory: operations-console
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+          npm run package
+          mkdir -p "$RUNNER_TEMP/operations"
+          tar -xzf .release/coachmate-operations-*.tar.gz -C "$RUNNER_TEMP/operations"
+          cd "$RUNNER_TEMP/operations/operations-console"
+          node server.mjs &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:4179/api/health > health.json
+          node -e 'if(require("./health.json").data.release.revision!==process.env.GITHUB_SHA) process.exit(1)'
+          asset="$(node -e 'process.stdout.write(require("node:fs").readFileSync("dist-web/index.html","utf8").match(/src="([^"]+\.js)"/)[1])')"
+          curl -fsS "http://127.0.0.1:4179$asset" > /dev/null

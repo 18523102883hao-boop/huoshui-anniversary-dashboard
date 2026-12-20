@@ -4,7 +4,7 @@ import { ACCOUNTS, expectNoHorizontalOverflow, gotoDesktopTab, login, openDeskto
 test.describe('普通教练 · 行级隔离验收', () => {
   test('默认进体测总览，侧边栏无业绩/社媒/教练团队，总览只显示本人学员数', async ({ page }) => {
     await login(page, ACCOUNTS.coach);
-    await expect(page).toHaveURL(/#\/overview$/);
+    await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
     await expect(page.getByRole('heading', { level: 1 })).toContainText('陈教练');
     await expect(page.getByText('教练视角 · 本人学员')).toBeVisible();
 
@@ -44,15 +44,15 @@ test.describe('普通教练 · 行级隔离验收', () => {
 
   test('直接访问 /coaches 与 /tasks 被重定向并提示无权限', async ({ page }) => {
     await login(page, ACCOUNTS.coach);
-    await page.goto('/#/coaches');
+    await page.goto('/assessment/overview#/coaches');
     await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('教练团队');
     await expect(page.locator('.toast', { hasText: '仅总监与经理可访问' })).toBeVisible();
-    await expect(page).toHaveURL(/#\/overview$/);
+    await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
 
-    await page.goto('/#/tasks');
+    await page.goto('/assessment/overview#/tasks');
     await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('任务盯办');
     await expect(page.locator('.toast', { hasText: '当前账号无权访问该模块' })).toBeVisible();
-    await expect(page).toHaveURL(/#\/overview$/);
+    await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
     expect((await page.request.get('/tasks')).status()).toBe(403);
     expect((await page.request.get('/assessment/tasks')).status()).toBe(403);
     expect((await page.request.get('/api/tasks')).status()).toBe(403);
