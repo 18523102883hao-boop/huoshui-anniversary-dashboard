@@ -25,7 +25,7 @@ const sharedConfig = {
 };
 const surfaces = {
   assessment: assessmentHandler({
-    store, config: { ...sharedConfig, staticDir: join(coachmateDir, 'dist-web') }
+    store, config: { ...sharedConfig, staticDir: join(coachmateDir, 'dist-split') }
   }),
   operations: operationsHandler({
     store,
@@ -53,7 +53,14 @@ function listen(server, targetPort = 0) {
   });
 }
 const backends = Object.fromEntries(await Promise.all(Object.entries(surfaces).map(async ([key, handler]) => {
-  const server = createServer(handler);
+  const server = createServer((incoming, response) => {
+    const url = new URL(incoming.url, 'http://' + host);
+    if (chooseSurface(url) !== key) {
+      response.writeHead(404, { 'Cache-Control': 'no-store' });
+      return response.end('Route belongs to the other local backend');
+    }
+    return handler(incoming, response);
+  });
   return [key, await listen(server)];
 })));
 const edge = createServer((incoming, response) => {
