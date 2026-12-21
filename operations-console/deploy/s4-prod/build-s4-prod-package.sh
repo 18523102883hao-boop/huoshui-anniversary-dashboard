@@ -101,10 +101,10 @@ fi
   printf 'RELEASE_ARTIFACT=%s\n' "$(basename "$artifact")"
   printf 'RELEASE_ARTIFACT_SHA256=%s\n' "$(shasum -a 256 "$artifact" | awk '{print $1}')"
 } >"$out/release-meta.env"
-chmod 755 "$out/deploy-s4-prod.sh" "$out/verify-s4-session.sh" "$out/configure-advisor-env.sh" "$out/install-local-runtime.sh" "$out/run-local-advisor-bridge.sh" "$out/local/run-local-advisor-bridge.sh"
+chmod 755 "$out/deploy-s4-prod.sh" "$out/verify-s4-session.sh" "$out/configure-advisor-env.sh" "$out/install-local-runtime.sh" "$out/local/run-local-advisor-bridge.sh"
 chmod 755 "$out/mint-advisor-bridge-token.mjs" 2>/dev/null || true
 find "$out" -type f -exec chmod 644 {} +
-chmod 755 "$out/deploy-s4-prod.sh" "$out/verify-s4-session.sh" "$out/configure-advisor-env.sh" "$out/install-local-runtime.sh" "$out/run-local-advisor-bridge.sh" "$out/local/run-local-advisor-bridge.sh" "$out/mint-advisor-bridge-token.mjs"
+chmod 755 "$out/deploy-s4-prod.sh" "$out/verify-s4-session.sh" "$out/configure-advisor-env.sh" "$out/install-local-runtime.sh" "$out/local/run-local-advisor-bridge.sh" "$out/mint-advisor-bridge-token.mjs"
 find "$out" -type d -exec chmod 755 {} +
 
 (

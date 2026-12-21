@@ -29,14 +29,14 @@
 
 | 项目 | 值 |
 | --- | --- |
-| Git 合并提交 | `75f297c8dd1fd9f80c26fe25cb9e1bd8f088434a` |
-| 应用制品 | `coachmate-operations-75f297c8dd1f.tar.gz` |
-| 制品 SHA-256 | `49fdaefde3e67204e339c43566e558662480ae4dc6a445991903a2a4b71030b7` |
-| 入口 HTML `dist-web/index.html` SHA-256（`release.json.build`） | `1c17f5c3144836dfe739dad6c7bb57947510186860ad34ff56447cffcd84989b` |
+| Git 构建提交 | 以包内 `release-meta.env` 的 `RELEASE_REVISION` 为准（deploy 脚本强制读取并校验，不再硬编码） |
+| 应用制品 | `coachmate-operations-<rev12>.tar.gz`（见 `release-meta.env` 的 `RELEASE_ARTIFACT`） |
+| 制品 SHA-256 | 见 `release-meta.env` 的 `RELEASE_ARTIFACT_SHA256`（脚本据此校验制品） |
+| 入口 HTML `dist-web/index.html` SHA-256（`release.json.build`） | 见 `release-meta.env` 的 `RELEASE_BUILD`（脚本据此校验包内构建） |
 | 当前生产基线（4179） | `490a1abd841b7ddb36d0c9d479111a2eaf4092de`（目录 `/opt/coachmate-operations-490a1abd841b`） |
 | 4178（CoachMate，未改动） | `4ab997cedeb5e9dc2609cff36d79bc3b483da851`（以部署前基线比对为准） |
 | TV4 `tv-app.js` SHA-256（不得变化） | `79fbb154db8eab5e35600eff7fe7a39c9a0a1417d5876850aac26a54ad86cebd` |
-| 上线包 | `s4-prod-75f297c8dd1f.tar.gz`（含应用制品、部署/回滚脚本、db SQL、本手册；解压后的包目录内 `MANIFEST.sha256` 可校验全部文件） |
+| 上线包 | `s4-prod-<rev12>.tar.gz`（含应用制品、`release-meta.env`、部署/回滚脚本、db SQL、本手册、本机历史修复/桥接脚本与 local 运行时；解压后目录内 `MANIFEST.sha256` 可校验全部文件） |
 
 本地已完成（不在生产执行）：`npm ci`、`npm run typecheck`、`npm test`（129/129）、`npm run package`、PGlite 隔离库 `node test/advisor-db.mjs`（61/61）、本手册配套 SQL 在 PGlite 上的包装/迁移两次/备份快照/权限核对/数据导出/回滚/回滚核对演练全部通过。
 

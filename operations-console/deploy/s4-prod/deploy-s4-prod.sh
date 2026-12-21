@@ -44,6 +44,8 @@ new_rev='75f297c8dd1fd9f80c26fe25cb9e1bd8f088434a'
 new_build='1c17f5c3144836dfe739dad6c7bb57947510186860ad34ff56447cffcd84989b'   # dist-web/index.html SHA-256
 want_sha='49fdaefde3e67204e339c43566e558662480ae4dc6a445991903a2a4b71030b7'    # 应用制品 tar.gz SHA-256
 meta_file="${S4_RELEASE_META:-$upload/release-meta.env}"
+meta_required=0
+case "${1:-}" in ''|deploy|--preflight-only|preflight) meta_required=1 ;; esac
 if [ -f "$meta_file" ]; then
   meta_get() { grep -m1 -E "^${1}=" "$meta_file" 2>/dev/null | cut -d= -f2- | tr -d '\r\n' || true; }
   m_rev="$(meta_get RELEASE_REVISION)"
@@ -55,6 +57,8 @@ if [ -f "$meta_file" ]; then
   new_rev="$m_rev"
   new_build="$m_build"
   want_sha="$m_sha"
+elif [ "$meta_required" = 1 ]; then
+  die "缺少 release-meta.env（${meta_file}）：请使用 build-s4-prod-package.sh 生成的完整上线包目录，不能跳过制品/构建校验"
 fi
 new_short="${new_rev:0:12}"
 old_expected_revs='490a1abd841b7ddb36d0c9d479111a2eaf4092de 75f297c8dd1fd9f80c26fe25cb9e1bd8f088434a'  # 允许的部署前基线（Stage 3 / S4 首版）
