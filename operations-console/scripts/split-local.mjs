@@ -6,6 +6,7 @@ import { createHandler as operationsHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from '../test/support/memory-store.mjs';
 import { performanceSeed } from '../test/support/performance-seed.mjs';
 import { createTasksMock } from '../test/support/tasks-mock.mjs';
+import { createManagerReportsMock } from '../test/support/manager-reports-mock.mjs';
 import { createReportMock } from '../test/support/report-mock.mjs';
 import { createTvMock } from '../src/tv-mock.mjs';
 import { demoSeed } from '../test/support/demo-seed.mjs';
@@ -35,7 +36,9 @@ const surfaces = {
       reportDir: join(operationsDir, 'report'), reportUpstream: reports,
       performanceDir: join(operationsDir, 'performance'),
       performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
-      tasksUpstream: createTasksMock(), tvUpstream: tv, tvDir: join(operationsDir, 'tv')
+      tasksUpstream: createTasksMock(),
+      managerReportsUpstream: createManagerReportsMock(),
+      tvUpstream: tv, tvDir: join(operationsDir, 'tv')
     }
   })
 };

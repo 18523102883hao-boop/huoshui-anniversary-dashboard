@@ -11,7 +11,7 @@ import {
 } from './auth-core.mjs';
 import {
   isStudentOwnedByCoach, assertStudentOwnedByActor, sliceBatchForActor, canActorViewBatch,
-  canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor,
+  canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor, isAdminActor,
   resolveWebRole, mustChangePasswordBeforeUse
 } from './rbac-core.mjs';
 import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
@@ -111,6 +111,9 @@ export function createHandler({ store, initError = null, config = {} }) {
   const tasksUpstream = config.tasksUpstream && typeof config.tasksUpstream.listForActor === 'function'
     ? config.tasksUpstream
     : (config.tasksMock && typeof config.tasksMock.listForActor === 'function' ? config.tasksMock : null);
+  const managerReportsUpstream = config.managerReportsUpstream && typeof config.managerReportsUpstream.fetchOverview === 'function'
+    ? config.managerReportsUpstream
+    : (config.managerReportsMock && typeof config.managerReportsMock.fetchOverview === 'function' ? config.managerReportsMock : null);
   const tvUpstream = config.tvUpstream && typeof config.tvUpstream.fetchSnapshot === 'function'
     ? config.tvUpstream
     : (config.tvMock && typeof config.tvMock.fetchSnapshot === 'function' ? config.tvMock : null);
@@ -425,6 +428,18 @@ export function createHandler({ store, initError = null, config = {} }) {
       throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
     }
     return actor;
+  }
+  /** 经理日报仅总监可用：严格校验 fresh 会话与 isAdminActor，严禁复用放行经理的 resolvePerformanceActor，严禁凭 webRole 缺失推定总监 */
+  async function resolveDirectorActor(request, response) {
+    const actor = await resolveActor(request, response, { fresh: true });
+    if (!isAdminActor(actor)) {
+      throw new StoreError('FORBIDDEN', '仅总监可访问该模块', 403);
+    }
+    return actor;
+  }
+  function requireManagerReportsUpstream() {
+    if (!managerReportsUpstream) throw new StoreError('NOT_CONFIGURED', '经理日报数据源尚未配置', 503);
+    return managerReportsUpstream;
   }
   function requireTasksUpstream() {
     if (!tasksUpstream) throw new StoreError('NOT_CONFIGURED', '任务盯办数据源尚未配置', 503);
@@ -1478,8 +1493,11 @@ export function createHandler({ store, initError = null, config = {} }) {
       return response.end(request.method === 'HEAD' ? undefined : content);
     }
     const route = pathname.replace(/\/$/, '');
+    const directorOnlyShell = route === '/manager-reports' || route.startsWith('/manager-reports/');
     const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control';
-    if (protectedShell) {
+    if (directorOnlyShell) {
+      await resolveDirectorActor(request, response);
+    } else if (protectedShell) {
       await resolvePerformanceActor(request, response, { fresh: true });
     } else if (/^\/(overview|assessment|students|coaches)(\/|$)/.test(route)) {
       const actor = await resolveBusinessActor(request, response);
@@ -1502,7 +1520,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       return response.end('页面不存在');
     }
-    if (protectedShell && served === indexFile) {
+    if ((protectedShell || directorOnlyShell) && served === indexFile) {
       content = content.toString('utf8').replace('<head>', '<head><base href="/assessment/">');
     }
     const immutable = served.includes('/assets/');
@@ -1528,7 +1546,7 @@ export function createHandler({ store, initError = null, config = {} }) {
   /* ---------------------------- 路由 ---------------------------- */
   return async function handler(request, response) {
     const url = new URL(request.url || '/', 'http://localhost');
-    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|social-media|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
+    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
       ? (url.pathname.slice('/assessment'.length) || '/') : url.pathname;
     const method = request.method || 'GET';
     try {
@@ -1579,6 +1597,15 @@ export function createHandler({ store, initError = null, config = {} }) {
       }
       if (path === '/api/auth/wecom/callback' && method === 'GET') {
         return await handleWecomCallback(request, response, url);
+      }
+
+      // 经理日报 & 管理动作：仅总监只读聚合（严禁接受前端角色/范围参数）
+      if (path === '/api/manager-reports/overview' && method === 'GET') {
+        await resolveDirectorActor(request, response);
+        const dateParams = url.searchParams.getAll('date');
+        if (dateParams.length > 1) throw badRequest('日期参数不能重复', 'date');
+        const requestedDate = dateParams.length === 1 ? dateParams[0] : null;
+        return ok(response, await requireManagerReportsUpstream().fetchOverview({ date: requestedDate }));
       }
 
       // 业绩看板：只读同源快照，角色口径由服务端固定映射（admin=director / manager=manager），忽略前端传入的 scope/role

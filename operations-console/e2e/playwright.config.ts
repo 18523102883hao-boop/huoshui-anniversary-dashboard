@@ -1,7 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const PORT = 45892;
-if (!process.env.LOCAL_COACHMATE_CONSOLE) throw new Error('Set LOCAL_COACHMATE_CONSOLE to the isolated assessment console');
+const useMockServer = process.env.E2E_USE_MOCK_SERVER === '1';
+if (!process.env.LOCAL_COACHMATE_CONSOLE && !useMockServer) {
+  throw new Error('Set LOCAL_COACHMATE_CONSOLE to the isolated assessment console');
+}
 
 /**
  * Phase 6 验收配置：
@@ -9,7 +12,7 @@ if (!process.env.LOCAL_COACHMATE_CONSOLE) throw new Error('Set LOCAL_COACHMATE_C
  * - 桌面 1440×900 与移动端 390×844 两套视口分别截图目检。
  */
 export default defineConfig({
-  outputDir: '../../../.local-tmp/assessment-e2e-results',
+  outputDir: '../../.local-tmp/assessment-e2e-results',
   testDir: '.',
   timeout: 60_000,
   expect: { timeout: 10_000 },
@@ -29,17 +32,19 @@ export default defineConfig({
   projects: [
     {
       name: 'desktop',
-      testMatch: /(admin|coach|performance|tasks|tv|report|report-bridge|wecom-sso)\.spec\.ts/,
+      testMatch: /(admin|coach|performance|tasks|manager-reports|tv|report|report-bridge|wecom-sso)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } }
     },
     {
       name: 'mobile',
-      testMatch: /(mobile|performance|tasks)\.spec\.ts/,
+      testMatch: /(mobile|performance|tasks|manager-reports)\.spec\.ts/,
       use: { ...devices['Pixel 7'], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }
     }
   ],
   webServer: {
-    command: `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT}`,
+    command: useMockServer && !process.env.LOCAL_COACHMATE_CONSOLE
+      ? `node scripts/mock-server.mjs ${PORT}`
+      : `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT}`,
     cwd: new URL('..', import.meta.url).pathname,
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,

@@ -10,6 +10,7 @@ import { createHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from '../test/support/memory-store.mjs';
 import { performanceSeed } from '../test/support/performance-seed.mjs';
 import { createTasksMock } from '../test/support/tasks-mock.mjs';
+import { createManagerReportsMock } from '../test/support/manager-reports-mock.mjs';
 import { createReportMock } from '../test/support/report-mock.mjs';
 import { createTvMock } from '../src/tv-mock.mjs';
 import { demoSeed } from '../test/support/demo-seed.mjs';
@@ -18,6 +19,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const port = Number(process.argv[2] || process.env.MOCK_PORT || 4178);
 const store = createMemoryStore(demoSeed());
 const tasksMock = createTasksMock();
+const managerReportsMock = createManagerReportsMock();
 const tvMock = createTvMock({ overlay: (snapshot) => reports.overlay(snapshot) });
 const reports = createReportMock(tvMock);
 const handler = createHandler({
@@ -32,6 +34,7 @@ const handler = createHandler({
     reportDir: join(root, 'report'),
     reportUpstream: reports,
     tasksUpstream: tasksMock,
+    managerReportsUpstream: managerReportsMock,
     tvUpstream: tvMock,
     localPublicMount: true,
     performanceDir: join(root, 'performance'),

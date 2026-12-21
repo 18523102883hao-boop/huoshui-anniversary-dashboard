@@ -43,7 +43,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 }
 
 import type {
-  TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
+  ManagerReportsOverview, TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
   TvCreateDeviceResponse, TvDeviceItem, TvDevicesResponse, TvSnapshotLite, TvTestCelebrationResponse
 } from './types';
 
@@ -74,6 +74,13 @@ export const tasksApi = {
     api.post<TaskSubmitResult>(`/api/tasks/${encodeURIComponent(id)}/submit`, payload),
   review: (id: string, payload: { decision: 'approve' | 'reject'; reviewNote: string }) =>
     api.post<TaskMutateResult>(`/api/tasks/${encodeURIComponent(id)}/review`, payload)
+};
+
+export const managerReportsApi = {
+  overview: (date?: string) => {
+    const query = date ? `?date=${encodeURIComponent(date)}` : '';
+    return api.get<ManagerReportsOverview>(`/api/manager-reports/overview${query}`);
+  }
 };
 
 export const tvApi = {

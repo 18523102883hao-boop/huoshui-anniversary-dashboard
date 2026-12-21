@@ -40,11 +40,11 @@ test.describe('总监（admin）全链路', () => {
     expect(layoutMetrics.outerScrollDelta).toBeLessThanOrEqual(2); // 无双层外层滚动条
     await shot(page, '02-desktop-performance-fullwidth');
 
-    // 2. 鼠标移到左边缘热区自动滑出浮层抽屉（不挤压业绩看板宽度），且 7 项菜单顺序严格一致
+    // 2. 鼠标移到左边缘热区自动滑出浮层抽屉（不挤压业绩看板宽度），且 9 项菜单顺序严格一致（含总监专属「经理日报」）
     await page.mouse.move(4, 240);
     await expect(page.locator('.sidebar')).toHaveClass(/desktop-open/);
     const labels = await page.locator('.sidebar-nav .nav-item').allTextContents();
-    expect(labels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
+    expect(labels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '经理日报', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
     const frameWidthWithOverlay = await iframe.evaluate((el) => el.getBoundingClientRect().width);
     expect(frameWidthWithOverlay).toBeGreaterThanOrEqual(layoutMetrics.viewportW - 2); // 浮层覆盖不挤压主画布
     await shot(page, '02b-desktop-overlay-nav');

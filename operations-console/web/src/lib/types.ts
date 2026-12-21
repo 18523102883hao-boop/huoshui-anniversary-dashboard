@@ -364,3 +364,127 @@ export interface TvSnapshotLite {
   staff: { id: string; name: string; role: string; active: boolean; is_test: boolean }[];
   tv: { latest_seq: number };
 }
+
+export type ManagerReportSourceKey = 'snapshot' | 'managerReports' | 'reportDeals' | 'tasks';
+export type ManagerReportSourceHealth = 'fresh' | 'stale' | 'degraded';
+
+export interface ManagerReportSourceStatus {
+  status: ManagerReportSourceHealth;
+  latestDate: string | null;
+  syncedAt: string | null;
+}
+
+export interface ManagerReportRedBanner {
+  id: string;
+  kind: 'daily_diff' | 'mtd_diff' | 'target_diff' | 'cross_day_shift' | 'report_unmatched' | 'daily_variance';
+  severity: 'danger' | 'warning';
+  date: string;
+  dept: string;
+  managerName: string;
+  headline: string;
+  diffAmount: string | null;
+  details: {
+    managerReported?: string | null;
+    systemCalculated?: string | null;
+    dealClues: string[];
+    crossDayDates: string[];
+  };
+}
+
+export interface ManagerTdlSlot {
+  key: 'weekly_focus' | 'daily_method' | 'daily_summary' | 'tomorrow_plan' | 'max_three_items';
+  label: string;
+  status: 'green' | 'yellow' | 'red';
+  hit: boolean;
+  reason: string;
+}
+
+export interface ManagerCardItem {
+  dept: string;
+  managerName: string;
+  submission: {
+    submittedYesterday: boolean;
+    reportedToday: boolean;
+    latestReportDate: string | null;
+    missingRecent5d: string[];
+  };
+  workTypes3d: { label: string; count: number }[];
+  tdlFiveGrid: {
+    slots: ManagerTdlSlot[];
+  };
+  anchoredPlan: {
+    targetDate: string | null;
+    isToday: boolean;
+    anchorLabel: string;
+    summary: string;
+    fullText: string;
+  };
+  effort: {
+    hoursFilled: boolean;
+    estimatedHours: string | null;
+    saturationFilled: boolean;
+    saturation: string | null;
+  };
+  latestTodayWork: string;
+  selfReportSummary: {
+    reportDate: string;
+    dailyReported: string;
+    dailySystem: string;
+    dailyDiff: string | null;
+    mtdReported: string;
+    mtdSystem: string;
+    mtdDiff: string | null;
+  } | null;
+  frontlineAlerts: {
+    missedYesterday: string[];
+    zeroDealStreak3d: { name: string; days: number; lastDealDate: string | null }[];
+    highActivityLowSales: { name: string; mtdSales: string; mtdSalesDisplay: string; highlightMetric: string }[];
+  };
+  topAlertText: string;
+  topAlertTone: 'danger' | 'warning' | 'ok';
+  primaryBannerId: string | null;
+  copyablePrompt: string;
+}
+
+export interface ManagerReportsTaskItem {
+  id: string;
+  category: 'overdue' | 'due_today' | 'pending_review';
+  title: string;
+  assigneeName: string;
+  dueDate: string | null;
+}
+
+export interface ManagerReportsOverview {
+  asOfDate: string;
+  generatedAt: string;
+  freshness: {
+    overall: 'ok' | 'needs_review' | 'degraded';
+    sources: Record<ManagerReportSourceKey, ManagerReportSourceStatus>;
+  };
+  referenceTargets: {
+    locked100: string;
+    locked140: string;
+    directorRef140: string;
+  } | null;
+  reconciliation: {
+    discrepancyCount: number;
+    redBanners: ManagerReportRedBanner[];
+    unreconciledCount: number;
+    excludedDeposits: {
+      count: number;
+      totalAmount: string;
+    };
+  };
+  managers: ManagerCardItem[];
+  tasks28deg: {
+    degraded: boolean;
+    excludedNon28degCount: number;
+    counts: {
+      dueToday: number;
+      overdue: number;
+      pendingReview: number;
+      urgentDrafts: number;
+    };
+    items: ManagerReportsTaskItem[];
+  };
+}
