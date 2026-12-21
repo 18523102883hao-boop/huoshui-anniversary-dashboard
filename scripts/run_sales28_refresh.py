@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Sales 28 自包含经营事实包刷新脚本。
+
+可与 sync_manager_reports.py、build_sales28_daily_facts.py 一同拷贝到独立目录
+（如 /Users/Zhuanz/.local/share/huoshui-sync/）脱离仓库直接运行：
+1. 优先从同目录导入 sync_manager_reports 与 build_sales28_daily_facts；
+2. 除非 --skip-sync 或 --dry-run，先执行经理日报同步（--days <days> --apply）；
+   若企微同步失败（如 850003 授权过期、超时等），不崩溃退出，而是脱敏记录
+   manager_sync_status="failed" 与 manager_sync_error，强制 is_green=false 并继续生成降级事实包；
+3. 原子写入（同目录 .tmp + os.replace）latest-daily-facts.{md,json} 或 latest-weekly-facts.{md,json}；
+4. 仅在无法写出目标文件时返回非 0；正常完成或同步失败降级写盘成功均返回 0（适配 Orca --precheck）。
+"""
+
+import argparse
+from datetime import date, datetime
+import json
+import os
+from pathlib import Path
+import sys
+from zoneinfo import ZoneInfo
+
+# 确保同目录优先导入，支持脱离仓库独立部署
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import build_sales28_daily_facts as facts_mod  # noqa: E402
+import sync_manager_reports as sync_mod  # noqa: E402
+
+SHANGHAI_TZ = ZoneInfo('Asia/Shanghai')
+DEFAULT_OUT_DIR = Path('/Users/Zhuanz/.orca/bots/sales-28/memory')
+DEFAULT_ENV_FILE = Path.home() / '.orca/bots/hermes/.secrets/task-ingester.env'
+
+
+def _atomic_write_text(target_path, content):
+    """同目录先写 .tmp 再 os.replace 原子替换，异常时清理临时文件。"""
+    target = Path(target_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.parent / f'.{target.name}.{os.getpid()}.tmp'
+    try:
+        tmp_path.write_text(content, encoding='utf-8')
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _collect_known_secrets(env_file=None):
+    secrets = []
+    for mod in (sync_mod, facts_mod):
+        file_env = mod.load_env_file(env_file)
+        for key in (
+            'TASK_INGEST_API_KEY', 'TASK_INGEST_TOKEN',
+            'OPERATIONS_SUPABASE_KEY', 'OPERATIONS_MANAGER_REPORTS_WRITER_TOKEN',
+            'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_DIRECTOR_TOKEN',
+            'OPERATIONS_SUPABASE_DIRECTOR_TOKEN', 'PERFORMANCE_UPSTREAM_DIRECTOR_TOKEN',
+        ):
+            for source in (os.environ, file_env):
+                val = source.get(key)
+                if val and len(val) >= 6:
+                    secrets.append(val)
+    return tuple(dict.fromkeys(secrets))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--mode', choices=('daily', 'weekly'), default='daily', help='刷新模式：daily 或 weekly')
+    parser.add_argument('--date', type=date.fromisoformat,
+                        default=datetime.now(SHANGHAI_TZ).date(),
+                        help='基准自然日 YYYY-MM-DD（默认上海今天）')
+    parser.add_argument('--days', type=int, default=14, help='经理日报回溯同步天数（默认 14）')
+    parser.add_argument('--out-dir', type=Path, default=DEFAULT_OUT_DIR,
+                        help='输出目录（默认 /Users/Zhuanz/.orca/bots/sales-28/memory）')
+    parser.add_argument('--env-file', type=Path, default=DEFAULT_ENV_FILE,
+                        help='本地凭据 env 文件路径（默认 ~/.orca/bots/hermes/.secrets/task-ingester.env）')
+    parser.add_argument('--skip-sync', action='store_true', help='跳过第 1 步经理日报同步')
+    parser.add_argument('--dry-run', action='store_true', help='仅预览不执行同步写库且不写入目标目录')
+    return parser
+
+
+def run_refresh(
+    *,
+    mode='daily',
+    as_of_date=None,
+    days=14,
+    out_dir=DEFAULT_OUT_DIR,
+    env_file=DEFAULT_ENV_FILE,
+    skip_sync=False,
+    dry_run=False,
+):
+    effective_date = as_of_date or datetime.now(SHANGHAI_TZ).date()
+    secrets = _collect_known_secrets(env_file=env_file)
+
+    # 第 1 步：经理日报同步（失败降级不崩溃）
+    manager_sync_status = 'skipped' if skip_sync else ('dry_run' if dry_run else 'ok')
+    manager_sync_error = None
+    if not skip_sync and not dry_run:
+        try:
+            sync_mod.run_sync(
+                days=days,
+                until_date=effective_date,
+                apply=True,
+                env_file=env_file,
+            )
+            manager_sync_status = 'ok'
+        except Exception as exc:  # noqa: BLE001 - 需捕获任意企微/网络故障以生成降级告警包
+            manager_sync_status = 'failed'
+            manager_sync_error = facts_mod.redact_secrets(
+                f'{type(exc).__name__}: {exc}', secrets
+            )[:300]
+
+    # 第 2 步：拉取数据并构建事实包（即使上游部分失败也不丢降级告警写盘）
+    try:
+        bundle = facts_mod.fetch_live_bundle(effective_date, env_file=env_file)
+    except Exception as exc:  # noqa: BLE001
+        bundle = {
+            'staff': [],
+            'wecom_deals': [],
+            'worklogs': [],
+            'targets': [],
+            'settings': [],
+            'wecom_sync_meta': [],
+            'report_deals': None,
+            'report_deals_source': 'unavailable',
+            'report_pending_days': [],
+            'manager_reports': None,
+            'manager_reports_source': 'unavailable',
+            'manager_reports_meta': {},
+            'tasks_payload': None,
+            'tasks_source': 'unavailable',
+            'source_errors': [facts_mod.redact_secrets(f'数据拉取失败：{type(exc).__name__}', secrets)],
+            '_secrets': secrets,
+        }
+
+    bundle['_secrets'] = tuple(dict.fromkeys(list(bundle.get('_secrets') or ()) + list(secrets)))
+    facts = facts_mod.build_daily_facts(
+        bundle,
+        effective_date,
+        mode=mode,
+        manager_sync_status=manager_sync_status,
+        manager_sync_error=manager_sync_error,
+    )
+    md_text = facts_mod.redact_secrets(facts_mod.render_markdown(facts), secrets)
+    json_text = facts_mod.redact_secrets(json.dumps(facts, ensure_ascii=False, indent=2) + '\n', secrets)
+
+    stem = f'latest-{mode}-facts'
+    json_target = Path(out_dir) / f'{stem}.json'
+    md_target = Path(out_dir) / f'{stem}.md'
+    if not dry_run:
+        _atomic_write_text(json_target, json_text)
+        _atomic_write_text(md_target, md_text)
+
+    return facts, json_target, md_target
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.days < 0:
+        parser.error('--days 不能为负数')
+    secrets = _collect_known_secrets(env_file=args.env_file)
+    try:
+        facts, json_target, md_target = run_refresh(
+            mode=args.mode,
+            as_of_date=args.date,
+            days=args.days,
+            out_dir=args.out_dir,
+            env_file=args.env_file,
+            skip_sync=args.skip_sync,
+            dry_run=args.dry_run,
+        )
+    except OSError as exc:
+        print(facts_mod.redact_secrets(f'刷新写盘失败：{type(exc).__name__}: {exc}', secrets), file=sys.stderr)
+        return 1
+
+    summary = (
+        f'Sales 28 刷新完成：mode={facts["mode"]} date={facts["as_of_date"]} '
+        f'generated_at={facts["generated_at"]} '
+        f'manager_sync_status={facts["manager_sync_status"]} '
+        f'overall_status={facts["overall_status"]} is_green={facts["is_green"]}'
+    )
+    print(facts_mod.redact_secrets(summary, secrets))
+    if args.dry_run:
+        print('（dry-run 模式，未执行写库且未写入目标目录）')
+    else:
+        print(f'JSON: {json_target}')
+        print(f'MD:   {md_target}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
