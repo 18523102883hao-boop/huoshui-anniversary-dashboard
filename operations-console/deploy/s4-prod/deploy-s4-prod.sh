@@ -305,7 +305,7 @@ capture_baseline() {
   base_4178_asset_sha=""
   if [ -n "$base_4178_asset" ]; then
     local tmp_asset="$dir/baseline-4178-asset.js"
-    curl_fetch "$origin$base_4178_asset" "$tmp_asset" || die "无法获取 4178 入口资产基线（$base_4178_asset）"
+    curl_fetch "$origin$base_4178_asset" "$tmp_asset" || die "无法获取 4178 入口资产基线（${base_4178_asset}）"
     base_4178_asset_sha="$(sha256_file "$tmp_asset")"
   fi
 }

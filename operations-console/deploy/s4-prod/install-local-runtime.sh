@@ -41,7 +41,7 @@ for name in build_sales28_daily_facts.py sync_manager_reports.py run_sales28_ref
   cp -p "$src_local/huoshui-sync/$name" "$sync_dir/$name"
   chmod 644 "$sync_dir/$name"
 done
-say "已更新同步/刷新脚本：$sync_dir（旧文件已备份 *.bak-$stamp）"
+say "已更新同步/刷新脚本：${sync_dir}（旧文件已备份 *.bak-${stamp}）"
 
 # 3) launchd plist
 plist_src="$script_dir/launchd/com.hao.sales28-advisor-bridge.plist"
@@ -49,7 +49,7 @@ plist_dst="$HOME/Library/LaunchAgents/com.hao.sales28-advisor-bridge.plist"
 if [ -f "$plist_src" ]; then
   mkdir -p "$HOME/Library/LaunchAgents"
   cp -p "$plist_src" "$plist_dst"
-  say "已安装 launchd 配置：$plist_dst（未自动加载）"
+  say "已安装 launchd 配置：${plist_dst}（未自动加载）"
 fi
 
 advisor_env="$HOME/.config/sales28-advisor/advisor.env"
@@ -60,7 +60,7 @@ if [ "$load_launchd" = 1 ]; then
     launchctl enable "gui/$(id -u)/com.hao.sales28-advisor-bridge" >/dev/null 2>&1 || true
     say "已加载并启动 com.hao.sales28-advisor-bridge（真实 Orca responder，出站 HMAC 拉取）"
   else
-    say "未找到已配置的 $advisor_env：跳过加载 Worker（先用 mint-advisor-bridge-token.mjs 生成并配置生产 ADVISOR_*）"
+    say "未找到已配置的 ${advisor_env}：跳过加载 Worker（先用 mint-advisor-bridge-token.mjs 生成并配置生产 ADVISOR_*）"
   fi
 fi
 say "LOCAL_RUNTIME_INSTALL_OK"

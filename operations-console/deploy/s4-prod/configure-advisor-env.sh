@@ -37,7 +37,7 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup="/root/s4-advisor-env-backup-$stamp.env"
 "${SUDO[@]}" cp -p "$env_file" "$backup"
 "${SUDO[@]}" chmod 600 "$backup"
-say "已备份环境文件 → $backup（仅 root 可读）"
+say "已备份环境文件 → ${backup}（仅 root 可读）"
 
 token_value=''
 hmac_value=''
@@ -102,7 +102,7 @@ os.replace(tmp, path)
 print('ADVISOR_ENV_PATCH_OK mode=' + ('remove' if remove else 'set'))
 PY
 # 通过环境变量安全传递值（避免出现在命令行参数）；上面 python 读取 S4_TOKEN_VALUE/S4_HMAC_VALUE
-say "环境变量已更新：$env_file（未打印任何值）"
+say "环境变量已更新：${env_file}（未打印任何值）"
 "${SUDO[@]}" systemctl restart "$ops"
 cur_rev="$("$NODE_BIN" -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(String(d.revision||""));' "$(readlink -f /opt/coachmate-operations)/operations-console/dist-web/release.json")"
 cur_build="$("$NODE_BIN" -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(String(d.build||""));' "$(readlink -f /opt/coachmate-operations)/operations-console/dist-web/release.json")"
