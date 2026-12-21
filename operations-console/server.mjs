@@ -9,6 +9,7 @@ import { createGatewayStore } from './src/gateway-store.mjs';
 import { createCloudbaseStore } from './src/cloudbase-store.mjs';
 import { createPerformanceUpstream } from './src/performance-upstream.mjs';
 import { createTasksUpstream } from './src/tasks-upstream.mjs';
+import { createManagerReportsUpstream } from './src/manager-reports-upstream.mjs';
 import { createReportBridgeUpstream, createReportUpstream } from './src/report-upstream.mjs';
 import { createTvUpstream } from './src/tv-upstream.mjs';
 import { createWecomSso, DEFAULT_WECOM_PUBLIC_ORIGIN } from './src/wecom-sso.mjs';
@@ -33,6 +34,7 @@ const includeTestData = String(env.ASSESSMENT_CONSOLE_INCLUDE_TEST_DATA || '') =
 
 let performanceUpstream = null;
 let tasksUpstream = null;
+let managerReportsUpstream = null;
 let tvUpstream = null;
 let reportUpstream = null;
 let reportMode = 'disabled';
@@ -55,6 +57,17 @@ if (String(env.PERFORMANCE_UPSTREAM_BASE || '').trim()) {
     tasksUpstream = createTasksUpstream(upstreamOptions);
   } catch (error) {
     console.error(JSON.stringify({ event: 'tasks.upstream_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+  }
+  try {
+    // 经理日报上游只接收 directorToken，严禁传入 manager token，零新增 CVM 环境变量
+    managerReportsUpstream = createManagerReportsUpstream({
+      baseUrl: upstreamOptions.baseUrl,
+      apiKey: upstreamOptions.apiKey,
+      directorToken: upstreamOptions.tokens.director,
+      timeoutMs: upstreamOptions.timeoutMs
+    });
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'manager_reports.upstream_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
   }
   const bridgeUrl = String(env.ASSESSMENT_REPORT_BRIDGE_URL || '').trim();
   const bridgeKey = String(env.ASSESSMENT_REPORT_BRIDGE_KEY || '').trim();
@@ -141,6 +154,7 @@ const config = {
   reportUpstream,
   performanceUpstream,
   tasksUpstream,
+  managerReportsUpstream,
   tvUpstream,
   wecomSso,
   sessionTtlMs: 12 * 60 * 60 * 1000,
@@ -169,6 +183,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

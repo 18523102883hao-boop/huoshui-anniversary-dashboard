@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  BarChart3, CheckSquare, ClipboardList, KeyRound, LayoutDashboard, LogOut, Menu, MoreHorizontal, Pin, PinOff, Share2, Tv, UserCog, Users, Waves, X
+  BarChart3, CheckSquare, ClipboardList, FileText, KeyRound, LayoutDashboard, LogOut, Menu, MoreHorizontal, Pin, PinOff, Share2, Tv, UserCog, Users, Waves, X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ChangePasswordModal } from './ChangePasswordModal';
@@ -36,7 +36,7 @@ export function AppLayout({ children, fullBleed = false }: { children: ReactNode
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
 
-  const physicalMatch = /^\/assessment\/(performance|tasks|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
+  const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
   const physicalModule = true;
   const activeRoute = physicalMatch && !window.location.hash ? '/' + physicalMatch[1] : location.pathname;
 
@@ -92,10 +92,11 @@ export function AppLayout({ children, fullBleed = false }: { children: ReactNode
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [menuOpen, mobileOpen, pinned, desktopOpen]);
 
-  // 一级菜单固定顺序：业绩看板 → 任务盯办 → 社媒管理 → 体测总览 → 体测中心 → 学员名册 → 教练团队 → 电视大屏
+  // 一级菜单固定顺序：业绩看板 → 任务盯办 → 经理日报（仅总监）→ 社媒管理 → 体测总览 → 体测中心 → 学员名册 → 教练团队 → 电视大屏
   const items: NavItem[] = [
     { to: '/performance', label: '业绩看板', shortLabel: '业绩', icon: <BarChart3 size={17} />, roles: ['admin', 'manager'] },
     { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager'] },
+    { to: '/manager-reports', label: '经理日报', shortLabel: '日报', icon: <FileText size={17} />, roles: ['admin'] },
     { to: '/social-media', label: '社媒管理', shortLabel: '社媒', icon: <Share2 size={17} />, roles: ['admin', 'manager'] },
     { to: '/overview', label: '体测总览', shortLabel: '总览', icon: <LayoutDashboard size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/assessment', label: '体测中心', shortLabel: '体测', icon: <ClipboardList size={17} />, roles: ['admin', 'manager', 'coach'] },
@@ -103,13 +104,25 @@ export function AppLayout({ children, fullBleed = false }: { children: ReactNode
     { to: '/coaches', label: '教练团队', shortLabel: '团队', icon: <UserCog size={17} />, roles: ['admin', 'manager'] },
     { to: '/tv-control', label: '电视大屏', shortLabel: '大屏', icon: <Tv size={17} />, roles: ['admin', 'manager'] }
   ];
-  const visibleItems = items.filter((item) => (user ? item.roles.includes(user.role) : false));
+  const isDirector = Boolean(user && user.role === 'admin' && user.isAdmin === true);
+  const visibleItems = items.filter((item) => {
+    if (!user) return false;
+    if (item.to === '/manager-reports') return isDirector;
+    return item.roles.includes(user.role);
+  });
   const roleLabel = user?.role === 'admin' ? '总监' : user?.role === 'manager' ? '经理' : '教练';
   const currentItem = visibleItems.find((item) => item.to === activeRoute);
 
-  // 移动端底部精简导航：馆长/经理展示前 4 个核心入口（业绩/盯办/社媒/总览）+ 「更多」呼出完整 7 项抽屉；教练展示全部 3 项 + 「我的」
-  const bottomPrimaryItems = visibleItems.length > 4 ? visibleItems.slice(0, 4) : visibleItems;
-  const moreActive = visibleItems.length > 4 && visibleItems.slice(4).some((item) => item.to === activeRoute);
+  // 移动端底部快捷导航锁死 5 格防 360px 溢出：
+  // - 总监（A1）：业绩｜盯办｜日报｜总览｜更多（社媒收入「更多」抽屉）
+  // - 经理（零变化）：业绩｜盯办｜社媒｜总览｜更多
+  // - 教练：总览｜体测｜学员｜我的
+  const directorBottomPaths = ['/performance', '/tasks', '/manager-reports', '/overview'];
+  const bottomPrimaryItems = isDirector
+    ? directorBottomPaths.map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+    : (visibleItems.length > 4 ? visibleItems.slice(0, 4) : visibleItems);
+  const bottomPrimarySet = new Set(bottomPrimaryItems.map((item) => item.to));
+  const moreActive = visibleItems.length > 4 && visibleItems.some((item) => !bottomPrimarySet.has(item.to) && item.to === activeRoute);
 
   function togglePin() {
     cancelDesktopClose();

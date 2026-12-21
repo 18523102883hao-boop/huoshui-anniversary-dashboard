@@ -17,21 +17,24 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await expectNoHorizontalOverflow(page);
     await shot(page, '17-mobile-performance-home');
 
-    // 底部精简导航栏展示：业绩 / 盯办 / 社媒 / 总览 + 更多，一键切换到「体测总览」
+    // 底部精简导航栏展示：业绩 / 盯办 / 日报 / 总览 + 更多（方案 A1 锁死 5 格，社媒收入「更多」抽屉）
     const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });
     await expect(bottomNav).toBeVisible();
+    const bottomLabels = (await bottomNav.locator('.mobile-tab').allTextContents()).map((item) => item.trim());
+    expect(bottomLabels).toEqual(['业绩', '盯办', '日报', '总览', '更多']);
     await expect(bottomNav.getByRole('link', { name: '盯办' })).toBeVisible();
+    await expect(bottomNav.getByRole('link', { name: '日报' })).toBeVisible();
     await bottomNav.getByRole('link', { name: '总览' }).click();
     await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
     await expect(page.getByText('总监视角 · 全馆数据')).toBeVisible();
     await expectNoHorizontalOverflow(page);
     await shot(page, '17b-mobile-dashboard');
 
-    // 点击底部「更多」打开完整 8 项抽屉导航，验证顺序并跳转「体测中心」「学员名册」「教练团队」
+    // 点击底部「更多」打开完整 9 项抽屉导航，验证顺序并跳转「体测中心」「学员名册」「教练团队」
     await page.getByRole('button', { name: '更多菜单' }).click();
     await expect(page.locator('.sidebar.open')).toBeVisible();
     const drawerLabels = await page.locator('.sidebar-nav .nav-item').allTextContents();
-    expect(drawerLabels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
+    expect(drawerLabels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '经理日报', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
     await shot(page, '18-mobile-nav');
 
     await page.locator('.sidebar-nav').getByRole('link', { name: '体测中心' }).click();
@@ -80,6 +83,7 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await expect(page.locator('.sidebar-nav').getByRole('link', { name: '教练团队' })).toHaveCount(0);
     await expect(page.locator('.sidebar-nav').getByRole('link', { name: '业绩看板' })).toHaveCount(0);
     await expect(page.locator('.sidebar-nav').getByRole('link', { name: '任务盯办' })).toHaveCount(0);
+    await expect(page.locator('.sidebar-nav').getByRole('link', { name: '经理日报' })).toHaveCount(0);
     await expect(page.locator('.sidebar-nav').getByRole('link', { name: '社媒管理' })).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
     await shot(page, '21-mobile-coach-nav');

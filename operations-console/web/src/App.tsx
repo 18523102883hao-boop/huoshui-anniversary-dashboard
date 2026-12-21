@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { useToast } from './components/Toast';
@@ -10,6 +10,9 @@ import { SocialMediaPage } from './pages/SocialMediaPage';
 import { TasksPage } from './pages/TasksPage';
 import { TvControlPage } from './pages/TvControlPage';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
+
+// 总监专属页面拆分为独立异步 chunk，经理/教练浏览器绝不下载该代码包
+const ManagerReportsPage = lazy(() => import('./pages/ManagerReportsPage'));
 
 function CrossSurface({ path }: { path: string }) {
   useEffect(() => window.location.replace('/assessment' + path), [path]);
@@ -40,7 +43,15 @@ export function App() {
   const toast = useToast();
 
   useEffect(() => {
-    if (!user || user.role !== 'coach') return;
+    if (!user) return;
+    const isDirectorUser = user.role === 'admin' && user.isAdmin === true;
+    if (!isDirectorUser && location.pathname.startsWith('/manager-reports')) {
+      toast('「经理日报」仅总监可访问', 'error');
+      const fallback = user.role === 'manager' ? '/assessment/performance' : '/assessment/overview';
+      if (window.location.pathname !== fallback) window.location.replace(fallback);
+      return;
+    }
+    if (user.role !== 'coach') return;
     if (location.pathname.startsWith('/coaches')) {
       toast('「教练团队」仅总监与经理可访问', 'error');
       if (window.location.pathname !== '/assessment/overview') window.location.replace('/assessment/overview');
@@ -59,14 +70,17 @@ export function App() {
   if (!user) return <LoginPage />;
 
   const role = user.role;
-  const hasVenueAccess = role === 'admin' || role === 'manager';
-  const publicRoute = /^\/assessment\/(performance|tasks|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
+  const isDirector = role === 'admin' && user.isAdmin === true;
+  const hasVenueAccess = isDirector || role === 'manager';
+  const publicRoute = /^\/assessment\/(performance|tasks|manager-reports|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
   const route = publicRoute && !window.location.hash ? '/' + publicRoute[1] : location.pathname;
   const home = hasVenueAccess ? '/performance' : '/overview';
-  const ownRoutes = ['/performance', '/tasks', '/social-media', '/tv-control'];
-  const allRoutes = ['/performance', '/tasks', '/social-media', '/tv-control', '/overview', '/assessment', '/students', '/coaches'];
+  const ownRoutes = ['/performance', '/tasks', '/manager-reports', '/social-media', '/tv-control'];
+  const allRoutes = ['/performance', '/tasks', '/manager-reports', '/social-media', '/tv-control', '/overview', '/assessment', '/students', '/coaches'];
   const destination = allRoutes.includes(route) ? route : home;
-  const allowed = hasVenueAccess || ['/overview', '/assessment', '/students'].includes(destination);
+  const allowed = destination === '/manager-reports'
+    ? isDirector
+    : (hasVenueAccess || ['/overview', '/assessment', '/students'].includes(destination));
   const nextRoute = allowed ? destination : home;
 
 
@@ -91,6 +105,18 @@ export function App() {
         path="/tasks"
         element={hasVenueAccess ? <AppLayout><TasksPage /></AppLayout> : <Navigate to={home} replace />}
       />
+      {isDirector ? (
+        <Route
+          path="/manager-reports"
+          element={
+            <AppLayout>
+              <Suspense fallback={<div className="card"><SkeletonRows rows={4} /></div>}>
+                <ManagerReportsPage />
+              </Suspense>
+            </AppLayout>
+          }
+        />
+      ) : null}
       <Route
         path="/social-media"
         element={hasVenueAccess ? <AppLayout fullBleed><SocialMediaPage key={user.id} accountId={user.id} /></AppLayout> : <Navigate to={home} replace />}

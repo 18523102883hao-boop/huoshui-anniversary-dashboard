@@ -124,15 +124,27 @@ try {
   const admin = await signedIn('13800000000', '000000');
   let manager = await signedIn('13800000004', '000004');
   const dashboard = '/assessment/performance';
+  const managerReportsPage = '/assessment/manager-reports';
+  const managerReportsApi = '/assessment/api/manager-reports/overview';
+  assert.equal((await get(managerReportsPage)).status, 401);
+  assert.equal((await get(managerReportsApi)).status, 401);
   assert.equal((await get(dashboard, manager)).status, 403);
+  assert.equal((await get(managerReportsPage, manager)).status, 403);
+  assert.equal((await get(managerReportsApi, manager)).status, 403);
   const changed = await post('/assessment/api/auth/change-password',
     { currentPassword: '000004', newPassword: 'SyntheticManager42!' }, manager);
   assert.equal(changed.status, 200);
   assert.equal((await get(dashboard, manager)).status, 401);
   manager = changed.headers.getSetCookie()[0].split(';')[0];
   assert.equal((await get(dashboard, manager)).status, 200);
+  assert.equal((await get(managerReportsPage, manager)).status, 403);
+  assert.equal((await get(managerReportsApi, manager)).status, 403);
   assert.equal((await get('/assessment/performance/boss.html', manager)).status, 403);
   assert.equal((await get('/assessment/performance/boss-mgr/index.html', manager)).status, 200);
+  assert.equal((await get(managerReportsPage, admin)).status, 200);
+  assert.equal((await get('/console/manager-reports')).headers.get('location'), '/assessment/manager-reports');
+  assert.equal((await request(directA + managerReportsPage)).status, 404);
+  assert.equal((await request(directA + managerReportsApi)).status, 404);
 
   for (const [path, dir, cookie] of [['/assessment/', 'assessment-assets', admin], [dashboard, 'ops-assets', admin]]) {
     const html = await (await get(path, cookie)).text();
