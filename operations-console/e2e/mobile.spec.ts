@@ -30,11 +30,11 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await expectNoHorizontalOverflow(page);
     await shot(page, '17b-mobile-dashboard');
 
-    // 点击底部「更多」打开完整 9 项抽屉导航，验证顺序并跳转「体测中心」「学员名册」「教练团队」
+    // 体测由 CoachMate 提供，从其原有抽屉导航进入体测中心、学员名册和教练团队。
     await page.getByRole('button', { name: '更多菜单' }).click();
     await expect(page.locator('.sidebar.open')).toBeVisible();
     const drawerLabels = await page.locator('.sidebar-nav .nav-item').allTextContents();
-    expect(drawerLabels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '经理日报', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
+    expect(drawerLabels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
     await shot(page, '18-mobile-nav');
 
     await page.locator('.sidebar-nav').getByRole('link', { name: '体测中心' }).click();
