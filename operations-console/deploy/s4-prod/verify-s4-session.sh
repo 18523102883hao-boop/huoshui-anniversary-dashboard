@@ -75,6 +75,16 @@ request_with_cookie() {
   printf '%s' "${code:-000}"
 }
 
+root_tmp="$(mktemp)"
+root_code="$(curl -sS --max-time 20 -o "$root_tmp" -w '%{http_code}' "$origin/assessment/" 2>/dev/null || true)"
+if [ "$root_code" = "200" ] && grep -q '/assessment/ops-assets/' "$root_tmp"; then
+  printf '  OK  公网 ${origin}/assessment/ → 200 且由经营端 S4 首页承接\n'
+else
+  printf '  不符：${origin}/assessment/ 期望 200 且包含 /assessment/ops-assets/，实际 HTTP %s（可能仍落到 4178 或 nginx 根路由未切换）\n' "${root_code:-000}" >&2
+  failures=$((failures + 1))
+fi
+rm -f "$root_tmp"
+
 tmpdir="$(mktemp -d /tmp/s4-session.XXXXXX)"
 cleanup_dir() { rm -rf "$tmpdir"; cleanup; }
 trap cleanup_dir EXIT
@@ -130,8 +140,8 @@ fi
 
 say ""
 say "浏览器人工核验（需总监登录）："
-say "  1) 当前双仓分流下 /assessment/ 仍由 CoachMate 4178 承接；经营端 S4 首页（HashRouter 根路由）实际入口为："
-say "     ${origin}/assessment/performance#/   （旧版业绩看板仍为 ${origin}/assessment/performance）"
+say "  1) 经营首页（4179 S4 承接根路径）：${origin}/assessment/ ；旧版业绩看板直达：${origin}/assessment/performance"
+say "     （体测 / 学员 / 教练子路径 ${origin}/assessment/overview|assessment|students|coaches 仍由 CoachMate 4178 承接）"
 say "  2) 首页应渲染雷达/五档/全员摘要/今日待办；控制台执行 window.__S4_AUDIT__，确认 balance.moneyOk === true 且 balance.countOk === true。"
 say "  3) 打开旧看板 /assessment/performance，核对总实绩/目标/完成率与经营首页一致（同源 /api/performance/snapshot）。"
 say "  4) 参谋区安全降级：未配置 ADVISOR_* / 未启动 Worker 时，简报位显示「本期简报尚未接入」，不展示模拟数据；追问会超时并保留原问题可重试。"

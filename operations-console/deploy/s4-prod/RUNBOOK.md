@@ -45,7 +45,7 @@
 - 现行生产为**双仓分流**：nginx `/etc/nginx/conf.d/cqbuddy.conf` 中 `location = /assessment/` 指向 **4178 CoachMate**（体测端），`/assessment/overview|assessment|students|coaches` 也属 4178；经营端 4179 承接 `/assessment/performance`、`/assessment/tasks`、`/assessment/manager-reports`、`/assessment/tv`、`/assessment/report` 及对应 `/assessment/api/*`。
 - 本次合并提交 `75f297c` 的 `route-owner.mjs` 与 `test/s4-routing.test.mjs` **明确保持** `/assessment/` 归体测端（`routeOwner('/assessment/') === 'assessment'`）。因此：
   - **未改动 `/assessment/` 与 4178**；部署后 `/assessment/` 仍返回 4178 的原有页面；
-  - 经营端 S4 首页（HashRouter 根路由 `/`）在当前分流下的实际可达地址为 **`/assessment/performance#/`**；旧版业绩看板仍为 `/assessment/performance`（不带 `#/`）。
+  - 本轮收尾修复后：nginx `location = /assessment/` 指向经营端 4179，S4 经营首页即 **`/assessment/`**；旧版业绩看板直达仍为 `/assessment/performance`；体测/学员/教练子路径（`/assessment/overview|assessment|students|coaches`）继续由 4178 承接。未执行本轮部署前，旧配置仍把 `/assessment/` 指向 4178。
   - `S4-CHECKLIST` 中“总监登录默认落 `/assessment/` 经营首页”与现行双仓分流不一致；若要求 `/assessment/` 直接打开经营首页，需要另行审批修改 nginx 根路由或 CoachMate 4178（本次禁止触碰）。**部署脚本的冒烟以“4178 入口与基线完全一致 + 4179 新路由/新版本生效”为准。**
 - 参谋区安全降级（不配置 `ADVISOR_BRIDGE_TOKEN` / `ADVISOR_BRIDGE_HMAC_SECRET`、不启动 Worker / ingest）：
   - `GET /api/advisor/briefs/latest` 可只读调用（依赖既有 `PERFORMANCE_UPSTREAM_DIRECTOR_TOKEN` 与新迁移 RPC），无简报时返回 `brief:null`，前端显示「本期简报尚未接入」，不展示模拟数据；
@@ -192,7 +192,7 @@ S4_MANAGER_COOKIE_FILE=/root/manager.cookie bash /root/s4-prod-75f297c8dd1f/veri
 
 ### 7.3 浏览器人工核验（总监 / 经理 / 教练）
 
-1. **总监**：当前分流下打开 `${ORIGIN}/assessment/performance#/` 查看 S4 经营首页（注意 `/assessment/` 仍由 4178 承接，见第 0 节说明），确认雷达、五档、全员摘要、今日待办渲染；控制台执行 `window.__S4_AUDIT__`，确认 `balance.moneyOk === true && balance.countOk === true`。
+1. **总监**：打开 `${ORIGIN}/assessment/` 查看 S4 经营首页（本轮部署后根路径由 4179 承接；刷新应停留在经营首页；点击菜单「经营首页」不再跳业绩看板），确认雷达、五档、全员摘要、今日待办渲染；控制台执行 `window.__S4_AUDIT__`，确认 `balance.moneyOk === true && balance.countOk === true`。
 2. **新旧口径对照**：打开 `${ORIGIN}/assessment/performance`（旧版业绩看板），核对总实绩/目标/完成率与经营首页一致（两者同源 `/api/performance/snapshot`）。
 3. **参谋区安全降级**：参谋区显示「本期简报尚未接入」（或无模拟数据）；若提交追问，会入队后超时并保留原问题可重试；页面不出现任何模拟简报/模拟答复。
 4. **经理**：首页无 `Sales 28 / 经理日报 / 待审草稿箱 / 双部门合计`；直达 `/assessment/manager-reports`、`/assessment/api/advisor/*`、`/assessment/api/manager-reports/overview` 均为 403；`/assessment/api/tasks`、`/assessment/api/performance/snapshot` 正常且为经理口径。
