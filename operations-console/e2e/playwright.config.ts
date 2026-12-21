@@ -12,7 +12,7 @@ if (!process.env.LOCAL_COACHMATE_CONSOLE && !useMockServer) {
  * - 桌面 1440×900 与移动端 390×844 两套视口分别截图目检。
  */
 export default defineConfig({
-  outputDir: '../../../.local-tmp/assessment-e2e-results',
+  outputDir: '../../.local-tmp/assessment-e2e-results',
   testDir: '.',
   timeout: 60_000,
   expect: { timeout: 10_000 },

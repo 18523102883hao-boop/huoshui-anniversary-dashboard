@@ -80,8 +80,10 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await page.keyboard.press('Escape');
 
     // 6. 复制问话 Toast 提示
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.getByTestId('mgr-card-swim').getByRole('button', { name: '复制问话' }).click();
     await expect(page.locator('.toast')).toContainText('已复制问周经理话术');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('周经理');
 
     // 7. 1280×800 中宽屏零横向溢出
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -116,8 +118,10 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await page.keyboard.press('Escape');
 
     // 复制问话
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.getByTestId('mgr-mobile-card-swim').getByRole('button', { name: /一键复制问周经理/ }).click();
     await expect(page.locator('.toast')).toContainText('已复制问周经理话术');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('周经理');
 
     // 360×800 小屏零横向溢出
     await page.setViewportSize({ width: 360, height: 800 });
