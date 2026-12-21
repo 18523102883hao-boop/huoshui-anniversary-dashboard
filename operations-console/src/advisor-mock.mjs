@@ -32,7 +32,7 @@ import {
  */
 
 export const ADVISOR_MOCK_DEFAULT_TTL_MS = 60 * 1000;
-export const ADVISOR_MOCK_DEFAULT_LEASE_MS = 20 * 1000;
+export const ADVISOR_MOCK_DEFAULT_LEASE_MS = ADVISOR_LIMITS.leaseTtlMs;
 
 const MORNING_SNAPSHOT = Object.freeze({
   asOfDate: '2026-12-16',

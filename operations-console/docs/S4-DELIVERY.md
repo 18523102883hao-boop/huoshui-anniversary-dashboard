@@ -57,7 +57,7 @@
 | `GET /api/advisor/briefs/latest?kind=morning|weekly` | 总监 `resolveDirectorActor(fresh)` | 返回最新受限简报（只读预览）、绑定快照引用、回访对照；经理/教练/`report_only`/未登录一律 401/403 |
 | `POST /api/advisor/ask` | 总监 `resolveDirectorActor(fresh)` | 校验问题/幂等键/上下文/快照一致性；构造脱敏聚合事实包；入队返回 **202** `{jobId,status,idempotentReplay,needsVerification,expiresAt}`；同一幂等键不同上下文 409 |
 | `GET /api/advisor/jobs/:jobId` | 总监 `resolveDirectorActor(fresh)` | 仅返回本人任务视图（无 `factPack`/租约/actor 字段）；`succeeded` 携带答复/证据/预览建议；`failed/timed_out` 返回可重试错误 |
-| `POST /api/advisor/bridge/{claim,complete,fail,briefs,effects}` | 无 Cookie 会话；HMAC-SHA256（`timestamp\nnonce\nMETHOD\npath\nbodyHash`，60s 时间窗，独立共享密钥）+ 独立桥令牌 `ADVISOR_BRIDGE_TOKEN`；生产 `server.mjs` 只连真实 Supabase RPC，绝不导入 Mock | `claim` 领取 queued 并租约 25s；`complete` 校验答复/证据/预览结构、快照绑定一致、`is_green=false` 禁全绿误导；`fail` 标记可重试；`briefs` 以 `run_key` 幂等写入；`effects` 以 `(task_id,issued_date)` 幂等写入 |
+| `POST /api/advisor/bridge/{claim,complete,fail,briefs,effects}` | 无 Cookie 会话；HMAC-SHA256（`timestamp\nnonce\nMETHOD\npath\nbodyHash`，60s 时间窗，独立共享密钥）+ 独立桥令牌 `ADVISOR_BRIDGE_TOKEN`；生产 `server.mjs` 只连真实 Supabase RPC，绝不导入 Mock | `claim` 领取 queued 并租约 150s（覆盖真实 Orca/Claude responder 延迟）；`complete` 校验答复/证据/预览结构、快照绑定一致、`is_green=false` 禁全绿误导；`fail` 标记可重试；`briefs` 以 `run_key` 幂等写入；`effects` 以 `(task_id,issued_date)` 幂等写入 |
 
 ### 3.3 数据库迁移（最小权限）
 

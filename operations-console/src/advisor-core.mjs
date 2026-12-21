@@ -30,7 +30,7 @@ export const ADVISOR_LIMITS = Object.freeze({
   draftDetailMax: 1000,
   keyMax: 160,
   jobTtlMs: 15 * 60 * 1000,
-  leaseTtlMs: 25 * 1000,
+  leaseTtlMs: 150 * 1000,
   bridgeClockSkewMs: 60 * 1000
 });
 

@@ -370,7 +370,7 @@ BEGIN
     RETURN NULL;
   END IF;
   UPDATE assessment_private.advisor_jobs
-     SET status = 'leased', leased_by = v_worker, lease_until = now() + interval '25 seconds', updated_at = now()
+     SET status = 'leased', leased_by = v_worker, lease_until = now() + interval '150 seconds', updated_at = now()
    WHERE id = j.id
   RETURNING * INTO j;
   RETURN jsonb_build_object(

@@ -122,7 +122,7 @@ def load_env_file(env_file_path=None):
 
 
 def resolve_supabase_config(env_file=None):
-    """合并进程环境变量、env 文件及仓库 cloud.js 回退，解析只读配置与受控 RPC token。"""
+    """合并进程环境变量、env 文件及仓库 cloud.js 回退，解析最小权限 RPC 配置与令牌（匿名 key 仅作网关 apikey，不作 Bearer 读表）。"""
     file_env = load_env_file(env_file)
 
     def pick(*keys):
@@ -266,7 +266,7 @@ def parse_bool_setting(raw_value, default=False):
 
 
 def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, report_deals_json_path=None, env_file=None):
-    """只读拉取 Supabase 现有表及 3 个受控只读 RPC（绝不执行写操作，绝不泄露凭据）。"""
+    """只读调用最小权限事实表 RPC 与 3 个受控只读 RPC（绝不直读 public 表、绝不执行写操作、绝不泄露凭据）。"""
     base_url, api_key, rpc_token, secrets = resolve_supabase_config(env_file=env_file)
     month_start = as_of_date.replace(day=1)
     week_start = as_of_date - timedelta(days=7)
@@ -276,25 +276,34 @@ def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, 
     else:
         next_month_start = date(as_of_date.year, as_of_date.month + 1, 1)
 
-    def get(path):
-        try:
-            return http_json('GET', base_url + path, api_key)
-        except (HTTPError, URLError, ValueError, OSError) as exc:
-            raise RuntimeError(redact_secrets(f'Supabase GET 失败 {path.split("?")[0]}：{type(exc).__name__}', secrets)) from None
+    if not rpc_token:
+        raise RuntimeError('缺少最小权限只读令牌（TASK_INGEST_TOKEN / OPERATIONS_SUPABASE_DIRECTOR_TOKEN 等），拒绝使用匿名读权限')
+
+    # 经最小权限 RPC 一次性读取经营事实所需表字段（不再直读 public 表，不依赖 anon 读权限）
+    try:
+        tables = http_json(
+            'POST',
+            base_url + '/rest/v1/rpc/assessment_sync_facts_tables',
+            api_key,
+            bearer_token=rpc_token,
+            payload={'p_from': fetch_start.isoformat(), 'p_to': next_month_start.isoformat()},
+        )
+    except (HTTPError, URLError, ValueError, OSError) as exc:
+        raise RuntimeError(redact_secrets(f'Supabase 最小权限事实表 RPC 不可用：{type(exc).__name__}', secrets)) from None
+    if not isinstance(tables, dict):
+        raise RuntimeError('最小权限事实表 RPC 返回格式无效')
+
+    def table_rows(key):
+        value = tables.get(key)
+        return value if isinstance(value, list) else []
 
     bundle = {
-        'staff': get('/rest/v1/staff?select=id,name,role,active,is_test&limit=1000') or [],
-        'wecom_deals': get(
-            f'/rest/v1/wecom_deals?select=dept,staff_name,deal_date,slot,product,card_type,attribute,amount,synced_at'
-            f'&deal_date=gte.{fetch_start.isoformat()}&deal_date=lt.{next_month_start.isoformat()}&limit=5000'
-        ) or [],
-        'worklogs': get(
-            f'/rest/v1/worklogs?select=staff_name,log_date,metrics,created_at'
-            f'&log_date=gte.{fetch_start.isoformat()}&log_date=lt.{next_month_start.isoformat()}&limit=5000'
-        ) or [],
-        'targets': get('/rest/v1/targets?select=id,scope,dept,staff_id,metric,period,target_value&limit=1000') or [],
-        'settings': get('/rest/v1/settings?select=key,value&limit=100') or [],
-        'wecom_sync_meta': get('/rest/v1/wecom_sync_meta?select=key,value,updated_at&limit=20') or [],
+        'staff': table_rows('staff'),
+        'wecom_deals': table_rows('wecom_deals'),
+        'worklogs': table_rows('worklogs'),
+        'targets': table_rows('targets'),
+        'settings': table_rows('settings'),
+        'wecom_sync_meta': table_rows('wecom_sync_meta'),
         'report_deals': None,
         'report_deals_source': 'unavailable',
         'report_pending_days': [],

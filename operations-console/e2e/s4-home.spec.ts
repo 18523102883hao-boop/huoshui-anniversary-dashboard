@@ -80,6 +80,57 @@ test.describe('S4 经营首页与旧版看板保留', () => {
     await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
   });
 
+  test('经营首页导航/刷新/旧看板直达回归（桌面与手机同测）', async ({ page, isMobile }) => {
+    await login(page, ACCOUNTS.admin);
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
+    await expect(page.getByTestId('s4-home')).toBeVisible();
+    // 刷新首页仍停留在经营首页（不回跳旧业绩看板、不落到 4178）
+    await page.reload();
+    await expect(page.getByTestId('s4-home')).toBeVisible();
+    if (isMobile) {
+      await expect(page.locator('.s4-mobile-bar-title')).toHaveText('经营首页');
+    } else {
+      await expect(page.getByRole('heading', { level: 1, name: '经营首页' })).toBeVisible();
+    }
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
+
+    // 切到任务盯办，再点击「经营首页」必须回到经营首页而不是业绩看板
+    if (isMobile) {
+      await page.locator('.mobile-bottom-nav').getByRole('link', { name: /盯办/ }).click();
+    } else {
+      await gotoDesktopTab(page, '任务盯办');
+    }
+    await expect(page).toHaveURL(/\/assessment\/tasks$/);
+    await expect(page.getByRole('heading', { name: '任务盯办' }).first()).toBeVisible();
+    if (isMobile) {
+      await page.locator('.mobile-bottom-nav').getByRole('link', { name: /首页/ }).click();
+    } else {
+      await page.locator('.s4-sidebar').getByRole('link', { name: '经营首页' }).click();
+    }
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
+    await expect(page.getByTestId('s4-home')).toBeVisible();
+    await expect(page.locator('iframe[title="业绩看板"]')).toHaveCount(0);
+
+    // 旧版业绩看板深链直达与刷新保持（桌面 boss.html / 手机 boss-m.html）
+    const legacyFrame = isMobile ? '/assessment/performance/boss-m.html' : '/assessment/performance/boss.html';
+    await page.goto('/assessment/performance');
+    await expect(page).toHaveURL(/\/assessment\/performance\/?$/);
+    await expect(page.locator('iframe[title="业绩看板"]')).toHaveAttribute('src', legacyFrame);
+    await page.reload();
+    await expect(page.locator('iframe[title="业绩看板"]')).toHaveAttribute('src', legacyFrame);
+    await expect(page.getByTestId('s4-home')).toHaveCount(0);
+
+    // 从旧看板点击经营首页同样回到经营首页
+    if (isMobile) {
+      await page.locator('.mobile-bottom-nav').getByRole('link', { name: /首页/ }).click();
+    } else {
+      await page.locator('.s4-sidebar').getByRole('link', { name: '经营首页' }).click();
+    }
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
+    await expect(page.getByTestId('s4-home')).toBeVisible();
+    await expect(page.locator('iframe[title="业绩看板"]')).toHaveCount(0);
+  });
+
   test('经理：默认经营首页零总监泄漏，Sales 28 / 经理日报 API 与页面均 403', async ({ page, isMobile }) => {
     test.skip(isMobile, '桌面端执行一次经理硬隔离校验');
     const phone = '13800000004';

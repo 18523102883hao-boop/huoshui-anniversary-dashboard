@@ -347,7 +347,7 @@ def main():
     if since > until:
         parser.error('--since 不能晚于 --until')
 
-    staff = postgrest_request('GET', '/rest/v1/staff?select=name,role,active,is_test&limit=1000')
+    staff = postgrest_request('POST', '/rest/v1/rpc/assessment_sync_staff_roster', payload={})
     if not isinstance(staff, list) or not staff or len(staff) >= 1000:
         raise RuntimeError('无法完整读取花名册，未写库')
     roster = {row['name']: row for row in staff}
