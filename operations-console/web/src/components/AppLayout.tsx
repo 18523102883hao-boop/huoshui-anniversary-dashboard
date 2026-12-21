@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  BarChart3, CheckSquare, ClipboardList, FileText, KeyRound, LayoutDashboard, LogOut, Menu, MoreHorizontal, Pin, PinOff, Share2, Tv, UserCog, Users, Waves, X
+  BarChart3, CheckSquare, ClipboardList, FileText, Home, KeyRound, LayoutDashboard, LogOut, Menu, MoreHorizontal,
+  Share2, Tv, UserCog, Users, Waves, X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import centreLogo from '../assets/logo-swimming-centre.jpg';
 import type { Role } from '../lib/types';
 
-const HUB_TITLE = '28度泳训中心管理中枢';
-const CLOSE_DELAY_MS = 260;
+const HUB_TITLE = '28度泳训中心';
 
 interface NavItem {
   to: string;
@@ -21,59 +20,28 @@ interface NavItem {
 }
 
 /**
- * 双端自适应导航壳：
- * - 桌面端：左侧菜单默认完全隐藏（主内容区 100% 宽度铺满），左边缘热区与左上角轻量触发图标支持悬停/点击/键盘呼出浮层抽屉，
- *   移出带防抖延时自动收起，顶部图钉按钮支持临时固定。
- * - 手机端：顶部轻量栏 + 底部精简导航栏 + 完整 6 项侧滑抽屉，单手切换顺畅且不挤压正文。
+ * S4 全站统一浅色 Apple 气质导航壳（A1 桌面固定侧栏 / 平板顶部胶囊 / 手机底栏 + 侧滑抽屉）：
+ * - 2026-12 起默认首页为「经营首页」；「业绩看板」保留旧版独立入口与原样可视化；
+ * - 一级菜单保留全部原功能（任务盯办、经理日报仅总监、社媒管理、电视大屏、体测总览/中心/学员名册/教练团队）；
+ * - 权限以服务端 403 为准，前端仅做体验层菜单隔离；教练不加载此壳（仍由 CoachMate 承接）。
  */
-export function AppLayout({ children, fullBleed = false }: { children: ReactNode; fullBleed?: boolean }) {
+export function AppLayout({ children, fullBleed = false, home = false }: { children: ReactNode; fullBleed?: boolean; home?: boolean }) {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [pinned, setPinned] = useState(false);
-  const [desktopOpen, setDesktopOpen] = useState(false);
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
-  const physicalModule = true;
-  const activeRoute = physicalMatch && !window.location.hash ? '/' + physicalMatch[1] : location.pathname;
-
-  const menuRef = useRef<HTMLDivElement>(null);
-  const closeTimerRef = useRef<number | null>(null);
-
-  const cancelDesktopClose = useCallback(() => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, []);
-
-  const openDesktopDrawer = useCallback(() => {
-    cancelDesktopClose();
-    setDesktopOpen(true);
-  }, [cancelDesktopClose]);
-
-  const scheduleDesktopClose = useCallback(() => {
-    if (pinned || menuOpen) return;
-    cancelDesktopClose();
-    closeTimerRef.current = window.setTimeout(() => {
-      setDesktopOpen(false);
-      closeTimerRef.current = null;
-    }, CLOSE_DELAY_MS);
-  }, [pinned, menuOpen, cancelDesktopClose]);
-
-  useEffect(() => () => cancelDesktopClose(), [cancelDesktopClose]);
+  const activeRoute = physicalMatch && !window.location.hash ? '/' + physicalMatch[1] : (window.location.pathname.replace(/^\/assessment\/?$/, '/') || '/');
 
   useEffect(() => {
-    setMobileOpen(false);
+    setDrawerOpen(false);
     setMenuOpen(false);
-    if (!pinned) setDesktopOpen(false);
-  }, [location.pathname, pinned]);
+  }, [activeRoute]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) return undefined;
     const onClick = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
     };
@@ -85,24 +53,23 @@ export function AppLayout({ children, fullBleed = false }: { children: ReactNode
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (menuOpen) setMenuOpen(false);
-      if (mobileOpen) setMobileOpen(false);
-      if (!pinned && desktopOpen) setDesktopOpen(false);
+      if (drawerOpen) setDrawerOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [menuOpen, mobileOpen, pinned, desktopOpen]);
+  }, [menuOpen, drawerOpen]);
 
-  // 一级菜单固定顺序：业绩看板 → 任务盯办 → 经理日报（仅总监）→ 社媒管理 → 体测总览 → 体测中心 → 学员名册 → 教练团队 → 电视大屏
   const items: NavItem[] = [
+    { to: '/', label: '经营首页', shortLabel: '首页', icon: <Home size={17} />, roles: ['admin', 'manager'] },
     { to: '/performance', label: '业绩看板', shortLabel: '业绩', icon: <BarChart3 size={17} />, roles: ['admin', 'manager'] },
     { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager'] },
     { to: '/manager-reports', label: '经理日报', shortLabel: '日报', icon: <FileText size={17} />, roles: ['admin'] },
     { to: '/social-media', label: '社媒管理', shortLabel: '社媒', icon: <Share2 size={17} />, roles: ['admin', 'manager'] },
+    { to: '/tv-control', label: '电视大屏', shortLabel: '大屏', icon: <Tv size={17} />, roles: ['admin', 'manager'] },
     { to: '/overview', label: '体测总览', shortLabel: '总览', icon: <LayoutDashboard size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/assessment', label: '体测中心', shortLabel: '体测', icon: <ClipboardList size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/students', label: '学员名册', shortLabel: '学员', icon: <Users size={17} />, roles: ['admin', 'manager', 'coach'] },
-    { to: '/coaches', label: '教练团队', shortLabel: '团队', icon: <UserCog size={17} />, roles: ['admin', 'manager'] },
-    { to: '/tv-control', label: '电视大屏', shortLabel: '大屏', icon: <Tv size={17} />, roles: ['admin', 'manager'] }
+    { to: '/coaches', label: '教练团队', shortLabel: '团队', icon: <UserCog size={17} />, roles: ['admin', 'manager'] }
   ];
   const isDirector = Boolean(user && user.role === 'admin' && user.isAdmin === true);
   const visibleItems = items.filter((item) => {
@@ -111,206 +78,167 @@ export function AppLayout({ children, fullBleed = false }: { children: ReactNode
     return item.roles.includes(user.role);
   });
   const roleLabel = user?.role === 'admin' ? '总监' : user?.role === 'manager' ? '经理' : '教练';
-  const currentItem = visibleItems.find((item) => item.to === activeRoute);
+  const scopeText = isDirector ? '总监口径（全馆可见）' : '经理口径（本部门隔离）';
+  const currentItem = visibleItems.find((item) => item.to === activeRoute) || (home ? visibleItems[0] : undefined);
 
-  // 移动端底部快捷导航锁死 5 格防 360px 溢出：
-  // - 总监（A1）：业绩｜盯办｜日报｜总览｜更多（社媒收入「更多」抽屉）
-  // - 经理（零变化）：业绩｜盯办｜社媒｜总览｜更多
-  // - 教练：总览｜体测｜学员｜我的
-  const directorBottomPaths = ['/performance', '/tasks', '/manager-reports', '/overview'];
-  const bottomPrimaryItems = isDirector
-    ? directorBottomPaths.map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
-    : (visibleItems.length > 4 ? visibleItems.slice(0, 4) : visibleItems);
-  const bottomPrimarySet = new Set(bottomPrimaryItems.map((item) => item.to));
-  const moreActive = visibleItems.length > 4 && visibleItems.some((item) => !bottomPrimarySet.has(item.to) && item.to === activeRoute);
+  const mobilePrimary: NavItem[] = isDirector
+    ? (['/', '/tasks', '/manager-reports'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+    : (['/', '/tasks', '/performance'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item));
 
-  function togglePin() {
-    cancelDesktopClose();
-    setPinned((value) => {
-      const next = !value;
-      setDesktopOpen(next);
-      return next;
-    });
-  }
-
-  function renderNavLink(item: NavItem, className: string, content: ReactNode, onAfterClick?: () => void) {
-    const isActive = activeRoute === item.to;
-    // 社媒管理走物理路径以启用服务端专用 CSP（允许探测 127.0.0.1:8787）
-    if (item.to === '/social-media') {
-      return (
-        <a
-          key={item.to}
-          href="/assessment/social-media"
-          className={`${className}${isActive ? ' active' : ''}`}
-          aria-current={isActive ? 'page' : undefined}
-          onClick={onAfterClick}
-        >
-          {content}
-        </a>
-      );
-    }
-    if (physicalModule) {
-      const href = '/assessment' + item.to;
-      return (
-        <a
-          key={item.to}
-          href={href}
-          className={`${className}${isActive ? ' active' : ''}`}
-          aria-current={isActive ? 'page' : undefined}
-          onClick={onAfterClick}
-        >
-          {content}
-        </a>
-      );
-    }
-    return (
-      <NavLink
-        key={item.to}
-        to={item.to}
-        className={({ isActive: linkActive }) => `${className}${linkActive || isActive ? ' active' : ''}`}
-        onClick={onAfterClick}
-      >
-        {content}
-      </NavLink>
-    );
+  function hrefFor(item: NavItem): string {
+    return item.to === '/' ? '/assessment/' : `/assessment${item.to}`;
   }
 
   async function handleLogout() {
     setMenuOpen(false);
-    setMobileOpen(false);
-    setDesktopOpen(false);
+    setDrawerOpen(false);
     await logout();
-    if (physicalModule) {
-      window.location.replace('/assessment/');
-    } else {
-      navigate('/', { replace: true });
-    }
+    window.location.replace('/assessment/');
   }
 
-  const sidebarExpandedDesktop = pinned || desktopOpen;
+  function renderNavLink(item: NavItem, className: string, content: ReactNode, onAfterClick?: () => void) {
+    const isActive = activeRoute === item.to || (home && item.to === '/' && (activeRoute === '/' || activeRoute === ''));
+    return (
+      <a
+        key={item.to}
+        href={hrefFor(item)}
+        className={`${className}${isActive ? ' active' : ''}`}
+        aria-current={isActive ? 'page' : undefined}
+        onClick={onAfterClick}
+      >
+        {content}
+      </a>
+    );
+  }
+
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   return (
-    <div className={`app-shell${fullBleed ? ' app-shell-full-bleed' : ''}`}>
-      {/* 移动端顶部轻量栏（全站统一深蓝风） */}
-      <header className="mobile-bar">
-        <button type="button" className="icon-btn mobile-menu-btn" onClick={() => setMobileOpen((value) => !value)} aria-label="打开导航" aria-expanded={mobileOpen}>
-          {mobileOpen ? <X size={20} /> : <Menu size={20} />}
-        </button>
-        <img className="brand-mark" src={centreLogo} width={28} height={28} alt="" />
-        <strong className="brand-text mobile-brand-title">{HUB_TITLE}</strong>
-        {currentItem ? <span className="mobile-current-pill">{currentItem.label}</span> : null}
-      </header>
-
-      {/* 桌面端左边缘自动呼出热区（仅未固定且未展开时激活） */}
-      {!sidebarExpandedDesktop ? (
-        <div
-          className="sidebar-edge-zone"
-          data-testid="sidebar-edge-zone"
-          aria-hidden="true"
-          onMouseEnter={openDesktopDrawer}
-        />
-      ) : null}
-
-      {/* 桌面端左上角轻量触发按钮（悬停 / 点击 / 键盘回车均可展开浮层菜单） */}
-      {!sidebarExpandedDesktop ? (
-        <button
-          type="button"
-          className="sidebar-trigger-btn"
-          aria-label="展开导航菜单"
-          aria-expanded={sidebarExpandedDesktop}
-          title="展开导航菜单"
-          onMouseEnter={openDesktopDrawer}
-          onClick={openDesktopDrawer}
-        >
-          <Menu size={18} />
-        </button>
-      ) : null}
-
-      {mobileOpen ? <div className="overlay mobile-nav-overlay" style={{ zIndex: 44 }} onClick={() => setMobileOpen(false)} /> : null}
-
-      <aside
-        className={`sidebar${pinned ? ' pinned' : ''}${desktopOpen ? ' desktop-open' : ''}${mobileOpen ? ' open' : ''}`}
-        aria-label="主导航"
-        onMouseEnter={cancelDesktopClose}
-        onMouseLeave={scheduleDesktopClose}
-      >
-        <div className="sidebar-brand">
-          <img className="brand-mark" src={centreLogo} width={42} height={42} alt="" />
-          <strong className="brand-text" style={{ flex: 1, minWidth: 0 }}>{HUB_TITLE}</strong>
-          <button
-            type="button"
-            className={`icon-btn sidebar-pin-btn${pinned ? ' active' : ''}`}
-            onClick={togglePin}
-            aria-label={pinned ? '取消固定菜单' : '固定菜单'}
-            aria-pressed={pinned}
-            title={pinned ? '取消固定（恢复自动隐藏）' : '固定左侧菜单'}
-          >
-            {pinned ? <PinOff size={16} /> : <Pin size={16} />}
-          </button>
+    <div className={`s4-app${home ? ' s4-app-home' : ''}`}>
+      {/* ============ 桌面 A1：固定浅色侧栏 ============ */}
+      <aside className={`sidebar s4-sidebar pinned desktop-open${drawerOpen ? ' open' : ''}`} aria-label="主导航">
+        <div className="s4-brand">
+          <img className="s4-brand-logo" src={centreLogo} width={34} height={34} alt="" />
+          <div className="s4-brand-text">
+            <strong>{HUB_TITLE}</strong>
+            <span>管理中枢 · S4</span>
+          </div>
         </div>
-
-        <nav className="sidebar-nav" aria-label="一级导航">
-          {visibleItems.map((item) => renderNavLink(
-            item,
-            'nav-item',
-            <>
-              {item.icon}
-              <span>{item.label}</span>
-            </>,
-            () => {
-              setMobileOpen(false);
-              if (!pinned) setDesktopOpen(false);
-            }
-          ))}
-        </nav>
-
-        <div className="sidebar-footer" ref={menuRef} style={{ position: 'relative' }}>
-          <button type="button" className="user-chip" onClick={() => setMenuOpen((value) => !value)} aria-haspopup="menu" aria-expanded={menuOpen}>
-            <span className="avatar">{user?.name?.slice(0, 1) || '?'}</span>
-            <span style={{ minWidth: 0, flex: 1 }}>
-              <span className="user-chip-name" style={{ display: 'block' }}>{user?.name}</span>
-              <span className="user-chip-role">{roleLabel}</span>
-            </span>
-          </button>
-
-          {menuOpen ? (
-            <div role="menu" className="user-menu">
-              <div className="caption" style={{ padding: '8px 10px 6px' }}>{user?.phoneMask}</div>
-              <button type="button" role="menuitem" className="nav-item" style={{ height: 36 }} onClick={() => { setMenuOpen(false); setPasswordOpen(true); }}>
-                <KeyRound size={16} />
-                <span>修改密码</span>
-              </button>
-              <button type="button" role="menuitem" className="nav-item" style={{ height: 36, color: 'var(--status-danger)' }} onClick={() => void handleLogout()}>
-                <LogOut size={16} />
-                <span>退出登录</span>
-              </button>
-            </div>
-          ) : null}
+        <div className="s4-nav-group">
+          <div className="s4-nav-label">一级菜单</div>
+          <nav className="sidebar-nav s4-nav-list" aria-label="一级导航">
+            {visibleItems.map((item) => renderNavLink(
+              item,
+              'nav-item s4-nav-item',
+              <>{item.icon}<span>{item.label}</span></>,
+              closeDrawer
+            ))}
+          </nav>
+        </div>
+        <div className="s4-side-footer">
+          <div className="s4-mini-card">
+            <span>当前会话口径</span>
+            <strong>{scopeText}</strong>
+          </div>
+          <div className="s4-mini-card">
+            <span>登录账号</span>
+            <strong>{user?.name} · {roleLabel}</strong>
+          </div>
+          <div className="s4-user-area" ref={menuRef}>
+            <button type="button" className="s4-user-chip" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
+              <span className="s4-avatar">{user?.name?.slice(0, 1) || '?'}</span>
+              <span style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+                <strong>{user?.name}</strong>
+                <em>{roleLabel} · {user?.phoneMask}</em>
+              </span>
+            </button>
+            {menuOpen ? (
+              <div role="menu" className="s4-user-menu">
+                <button type="button" role="menuitem" className="s4-menu-item" onClick={() => { setMenuOpen(false); setPasswordOpen(true); }}>
+                  <KeyRound size={15} /><span>修改密码</span>
+                </button>
+                <button type="button" role="menuitem" className="s4-menu-item is-danger" onClick={() => void handleLogout()}>
+                  <LogOut size={15} /><span>退出登录</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       </aside>
 
-      <main className={`app-main${fullBleed ? ' full-bleed' : ''}${pinned ? ' pinned' : ''}`}>{children}</main>
+      {/* ============ 平板顶部胶囊导航（768–1079px） ============ */}
+      <header className="s4-tablet-topbar">
+        <div className="s4-tablet-brand">
+          <img className="s4-brand-logo" src={centreLogo} width={28} height={28} alt="" />
+          <strong>{currentItem?.label || '经营中枢'}</strong>
+        </div>
+        <nav className="s4-tablet-nav" aria-label="平板导航">
+          {visibleItems.slice(0, 6).map((item) => renderNavLink(item, 's4-tablet-pill', <>{item.icon}<span>{item.label}</span></>))}
+        </nav>
+        <button type="button" className="s4-icon-btn" aria-label="更多菜单" onClick={() => setDrawerOpen((v) => !v)}>
+          <MoreHorizontal size={18} />
+        </button>
+      </header>
 
-      {/* 移动端底部精简导航栏（全站统一深蓝风） */}
-      <nav className="mobile-bottom-nav" aria-label="底部快捷导航">
-        {bottomPrimaryItems.map((item) => renderNavLink(
+      {/* ============ 手机顶部栏（<768px，含安全区） ============ */}
+      <header className="mobile-bar s4-mobile-bar">
+        <button type="button" className="s4-icon-btn" onClick={() => setDrawerOpen((v) => !v)} aria-label={drawerOpen ? '关闭导航' : '打开导航'} aria-expanded={drawerOpen}>
+          {drawerOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
+        <img className="s4-brand-logo" src={centreLogo} width={28} height={28} alt="" />
+        <strong className="s4-mobile-bar-title">{currentItem?.label || '经营中枢'}</strong>
+        <button type="button" className="s4-avatar s4-avatar-btn" aria-label="账号与设置" onClick={() => setDrawerOpen(true)}>
+          {user?.name?.slice(0, 1) || '?'}
+        </button>
+      </header>
+
+      {drawerOpen ? <div className="overlay s4-drawer-overlay" onClick={closeDrawer} aria-hidden="true" /> : null}
+
+      {/* 手机/平板抽屉：完整菜单 + 账号动作 */}
+      <div className={`s4-drawer${drawerOpen ? ' open' : ''}`} role="dialog" aria-modal="true" aria-label="全部导航与账号" aria-hidden={!drawerOpen}>
+        <div className="s4-drawer-head">
+          <div className="s4-brand">
+            <img className="s4-brand-logo" src={centreLogo} width={34} height={34} alt="" />
+            <div className="s4-brand-text"><strong>{HUB_TITLE}</strong><span>管理中枢 · {roleLabel}口径</span></div>
+          </div>
+          <button type="button" className="s4-icon-btn" aria-label="关闭抽屉" onClick={closeDrawer}><X size={18} /></button>
+        </div>
+        <nav className="s4-drawer-nav" aria-label="全部导航">
+          {visibleItems.map((item) => renderNavLink(
+            item,
+            's4-drawer-item',
+            <><span className="s4-drawer-icon">{item.icon}</span><span>{item.label}</span>{item.to === '/' ? <span className="s4-badge s4-badge-info">默认</span> : null}</>,
+            closeDrawer
+          ))}
+        </nav>
+        <div className="s4-drawer-foot">
+          <div className="s4-mini-card"><span>当前登录</span><strong>{user?.name} · {roleLabel} · {user?.phoneMask}</strong></div>
+          <div className="s4-drawer-actions">
+            <button type="button" className="s4-btn s4-btn-secondary" onClick={() => { setDrawerOpen(false); setPasswordOpen(true); }}><KeyRound size={15} />修改密码</button>
+            <button type="button" className="s4-btn s4-btn-danger-ghost" onClick={() => void handleLogout()}><LogOut size={15} />退出登录</button>
+          </div>
+        </div>
+      </div>
+
+      <main className={`app-main${fullBleed ? ' full-bleed' : ''}${home ? ' s4-main-home' : ''}`}>{children}</main>
+
+      {/* ============ 手机底部 4 格单手导航（<768px，含安全区） ============ */}
+      <nav className="mobile-bottom-nav s4-mobile-bottom" aria-label="底部快捷导航">
+        {mobilePrimary.map((item) => renderNavLink(
           item,
           'mobile-tab',
-          <>
-            {item.icon}
-            <span>{item.shortLabel}</span>
-          </>,
-          () => setMobileOpen(false)
+          <>{item.icon}<span>{item.shortLabel}</span></>,
+          closeDrawer
         ))}
         <button
           type="button"
-          className={`mobile-tab${moreActive || mobileOpen ? ' active' : ''}`}
+          className={`mobile-tab${drawerOpen ? ' active' : ''}`}
           aria-label="更多菜单"
-          aria-expanded={mobileOpen}
-          onClick={() => setMobileOpen((value) => !value)}
+          aria-expanded={drawerOpen}
+          onClick={() => setDrawerOpen((v) => !v)}
         >
           <MoreHorizontal size={17} />
-          <span>{visibleItems.length > 4 ? '更多' : '我的'}</span>
+          <span>更多</span>
         </button>
       </nav>
 
@@ -322,7 +250,7 @@ export function AppLayout({ children, fullBleed = false }: { children: ReactNode
 /** 页面通用标题区：大标题 + 说明 + 右侧操作 */
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
-    <header style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 18, flexWrap: 'wrap', marginBottom: 22 }}>
+    <header className="s4-page-header" style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 18, flexWrap: 'wrap', marginBottom: 22 }}>
       <div style={{ minWidth: 0 }}>
         <h1 className="h1 page-header-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{title}</h1>
         {subtitle ? <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{subtitle}</div> : null}

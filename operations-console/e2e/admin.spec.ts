@@ -1,8 +1,8 @@
 import { expect, test } from './fixtures';
-import { ACCOUNTS, expectNoHorizontalOverflow, expectReadablePrimaryButton, expectTableHeaderNotOverlapping, gotoDesktopTab, login, openDesktopNav, shot } from './helpers';
+import { ACCOUNTS, expectNoHorizontalOverflow, expectReadablePrimaryButton, expectTableHeaderNotOverlapping, gotoDesktopTab, login, shot } from './helpers';
 
 test.describe('总监（admin）全链路', () => {
-  test('登录页：错误密码提示 → 默认直达全宽业绩看板 → 自动隐藏浮层菜单与图钉 → 独立体测总览', async ({ page }) => {
+  test('登录页：错误密码提示 → 默认经营首页 → 固定侧栏一级菜单 → 旧版业绩看板独立入口 → 独立体测总览', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.login-card')).toBeVisible();
     await page.getByLabel('手机号').fill(ACCOUNTS.admin.phone);
@@ -14,7 +14,19 @@ test.describe('总监（admin）全链路', () => {
     await page.getByLabel('密码', { exact: true }).fill(ACCOUNTS.admin.password);
     await page.getByRole('button', { name: '登录', exact: true }).click();
 
-    // 1. 登录后默认直达全宽全高业绩看板
+    // 1. 登录后默认进入独立经营首页（S4）
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
+    await expect(page.getByTestId('s4-home')).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await shot(page, '02-desktop-home');
+
+    // 2. 固定侧栏一级菜单顺序严格一致（经营首页首位 + 保留旧业绩看板与全部原功能）
+    await expect(page.locator('.sidebar')).toHaveClass(/pinned/);
+    const labels = await page.locator('.sidebar-nav .nav-item').allTextContents();
+    expect(labels.map((item) => item.trim())).toEqual(['经营首页', '业绩看板', '任务盯办', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
+
+    // 3. 旧版业绩看板保留独立入口与原样全宽可视化（主画布随固定侧栏缩进，无外层滚动条）
+    await gotoDesktopTab(page, '业绩看板');
     await expect(page).toHaveURL(/\/assessment\/performance\/?$/);
     const iframe = page.locator('iframe[title="业绩看板"]');
     await expect(iframe).toBeVisible();
@@ -23,40 +35,20 @@ test.describe('总监（admin）全链路', () => {
     const layoutMetrics = await page.evaluate(() => {
       const frame = document.querySelector('iframe.performance-frame')?.getBoundingClientRect();
       const sidebar = document.querySelector('.sidebar')?.getBoundingClientRect();
-      const main = document.querySelector('.app-main')?.getBoundingClientRect();
       return {
         viewportW: window.innerWidth,
         viewportH: window.innerHeight,
         frameW: frame?.width ?? 0,
         frameH: frame?.height ?? 0,
-        mainW: main?.width ?? 0,
-        sidebarRight: sidebar?.right ?? 0,
+        sidebarWidth: sidebar?.width ?? 0,
         outerScrollDelta: document.documentElement.scrollHeight - window.innerHeight
       };
     });
-    expect(layoutMetrics.frameW).toBeGreaterThanOrEqual(layoutMetrics.viewportW - 2);
+    expect(layoutMetrics.sidebarWidth).toBeGreaterThanOrEqual(200);
+    expect(layoutMetrics.frameW).toBeGreaterThanOrEqual(layoutMetrics.viewportW - layoutMetrics.sidebarWidth - 2);
     expect(layoutMetrics.frameH).toBeGreaterThanOrEqual(layoutMetrics.viewportH - 2);
-    expect(layoutMetrics.sidebarRight).toBeLessThanOrEqual(1); // 左侧菜单默认完全隐藏
-    expect(layoutMetrics.outerScrollDelta).toBeLessThanOrEqual(2); // 无双层外层滚动条
-    await shot(page, '02-desktop-performance-fullwidth');
-
-    // 2. 鼠标移到左边缘热区自动滑出浮层抽屉（不挤压业绩看板宽度），且 9 项菜单顺序严格一致（含总监专属「经理日报」）
-    await page.mouse.move(4, 240);
-    await expect(page.locator('.sidebar')).toHaveClass(/desktop-open/);
-    const labels = await page.locator('.sidebar-nav .nav-item').allTextContents();
-    expect(labels.map((item) => item.trim())).toEqual(['业绩看板', '任务盯办', '经理日报', '社媒管理', '体测总览', '体测中心', '学员名册', '教练团队', '电视大屏']);
-    const frameWidthWithOverlay = await iframe.evaluate((el) => el.getBoundingClientRect().width);
-    expect(frameWidthWithOverlay).toBeGreaterThanOrEqual(layoutMetrics.viewportW - 2); // 浮层覆盖不挤压主画布
-    await shot(page, '02b-desktop-overlay-nav');
-
-    // 3. 图钉固定 / 取消固定菜单
-    await page.getByRole('button', { name: '固定菜单' }).click();
-    await expect(page.locator('.sidebar')).toHaveClass(/pinned/);
-    await page.mouse.move(900, 300);
-    await page.waitForTimeout(350);
-    await expect(page.locator('.sidebar')).toHaveClass(/pinned/);
-    await page.getByRole('button', { name: '取消固定菜单' }).click();
-    await expect(page.locator('.sidebar')).not.toHaveClass(/pinned/);
+    expect(layoutMetrics.outerScrollDelta).toBeLessThanOrEqual(2);
+    await shot(page, '02b-desktop-performance-retained');
 
     // 4. 切换到独立「体测总览」
     await gotoDesktopTab(page, '体测总览');

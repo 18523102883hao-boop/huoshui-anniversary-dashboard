@@ -96,6 +96,19 @@ export function normalizeAssigneeUserIds(payload) {
   return null;
 }
 
+/** 校验幂等去重键（建议确认入草稿时用于复用 source_dedupe_key 唯一索引） */
+export function validateSourceDedupeKey(value, status = 'draft') {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const text = String(value).trim();
+  if (text.length < 8 || text.length > 160 || !/^[A-Za-z0-9:_.\-]+$/.test(text)) {
+    throw invalid('幂等去重键须为 8–160 位字母数字及 : _ . -', 'sourceDedupeKey');
+  }
+  if (status !== 'draft') {
+    throw invalid('仅草稿支持幂等去重键（请先将建议确认入草稿）', 'sourceDedupeKey');
+  }
+  return text;
+}
+
 /** 校验总监新建任务参数（createdBy 强制由服务端身份注入） */
 export function validateCreateTaskPayload(payload, actor) {
   const body = payload && typeof payload === 'object' ? payload : {};
@@ -109,6 +122,7 @@ export function validateCreateTaskPayload(payload, actor) {
   const dueDate = validateDueDate(body.dueDate);
   const sourceType = validateSourceType(body.sourceType, 'manual');
   const sourceTitle = String(body.sourceTitle ?? '').trim().slice(0, 200);
+  const sourceDedupeKey = validateSourceDedupeKey(body.sourceDedupeKey ?? body.dedupeKey, status);
   const assigneeUserIds = normalizeAssigneeUserIds(body) || [];
   if (status === 'open' && assigneeUserIds.length === 0) {
     throw invalid('下发任务必须指定至少一位责任人', 'assigneeUserIds');
@@ -122,6 +136,7 @@ export function validateCreateTaskPayload(payload, actor) {
     dueDate,
     sourceType,
     sourceTitle,
+    sourceDedupeKey,
     createdBy: String(actor?.id || 'director_zhanghao')
   };
 }

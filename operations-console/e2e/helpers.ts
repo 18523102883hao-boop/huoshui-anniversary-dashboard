@@ -16,8 +16,12 @@ export async function login(page: Page, account: { phone: string; password: stri
     await expect(page.getByRole('dialog')).toBeVisible();
     return;
   }
-  const home = account.phone === ACCOUNTS.coach.phone ? 'overview' : 'performance';
-  await expect(page).toHaveURL(new RegExp('(?:/|#/)'+ home +'$'));
+  if (account.phone === ACCOUNTS.coach.phone) {
+    await expect(page).toHaveURL(/(?:\/overview|#\/overview)$/);
+  } else {
+    // S4：总监/经理登录后默认进入独立「经营首页」（/assessment/）
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
+  }
   await expect(page.locator('.app-main')).toBeVisible();
 }
 

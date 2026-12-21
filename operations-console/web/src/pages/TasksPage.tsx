@@ -120,11 +120,12 @@ export function TasksPage() {
     );
   }
 
+  const focus = new URLSearchParams(window.location.search).get('focus') || '';
   if (user?.role === 'admin' && data?.role === 'admin') {
-    return <DirectorTasksView data={data} refreshing={refreshing} onRefresh={() => void load(true)} />;
+    return <DirectorTasksView data={data} refreshing={refreshing} onRefresh={() => void load(true)} focus={focus} />;
   }
   if (data?.role === 'manager') {
-    return <ManagerTasksView data={data} refreshing={refreshing} onRefresh={() => void load(true)} />;
+    return <ManagerTasksView data={data} refreshing={refreshing} onRefresh={() => void load(true)} focus={focus} />;
   }
   return null;
 }
@@ -135,14 +136,31 @@ export function TasksPage() {
 function DirectorTasksView({
   data,
   refreshing,
-  onRefresh
+  onRefresh,
+  focus = ''
 }: {
   data: DirectorTasksResponse;
   refreshing: boolean;
   onRefresh: () => void;
+  focus?: string;
 }) {
   const toast = useToast();
-  const [filter, setFilter] = useState<DirectorFilter>('all');
+  const [filter, setFilter] = useState<DirectorFilter>(() => (focus === 'overdue' ? 'overdue' : focus === 'done' ? 'done' : 'all'));
+  useEffect(() => {
+    if (!focus) return undefined;
+    const selector = focus === 'drafts'
+      ? '[aria-label="待下发草稿区"]'
+      : focus === 'pending_review'
+        ? '[aria-label="待我验收区"]'
+        : focus === 'open' || focus === 'overdue' || focus === 'done'
+          ? '[aria-label="全部任务列表"]'
+          : '';
+    if (!selector) return undefined;
+    const timer = window.setTimeout(() => {
+      document.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [focus]);
   const [busyId, setBusyId] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [draftTarget, setDraftTarget] = useState<DirectorTaskItem | null>(null);
@@ -695,13 +713,17 @@ function DirectorTasksView({
 function ManagerTasksView({
   data,
   refreshing,
-  onRefresh
+  onRefresh,
+  focus = ''
 }: {
   data: ManagerTasksResponse;
   refreshing: boolean;
   onRefresh: () => void;
+  focus?: string;
 }) {
-  const [filter, setFilter] = useState<ManagerFilter>('my_open');
+  const [filter, setFilter] = useState<ManagerFilter>(() => (
+    ['my_open', 'team', 'pending_review', 'done'].includes(focus) ? focus as ManagerFilter : 'my_open'
+  ));
   const [submitTarget, setSubmitTarget] = useState<ManagerTaskItem | null>(null);
 
   const filterItems = useMemo(() => ([

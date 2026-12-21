@@ -13,6 +13,7 @@ import { createTasksMock } from '../test/support/tasks-mock.mjs';
 import { createManagerReportsMock } from '../test/support/manager-reports-mock.mjs';
 import { createReportMock } from '../test/support/report-mock.mjs';
 import { createTvMock } from '../src/tv-mock.mjs';
+import { createAdvisorMock } from '../src/advisor-mock.mjs';
 import { demoSeed } from '../test/support/demo-seed.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -22,6 +23,9 @@ const tasksMock = createTasksMock();
 const managerReportsMock = createManagerReportsMock();
 const tvMock = createTvMock({ overlay: (snapshot) => reports.overlay(snapshot) });
 const reports = createReportMock(tvMock);
+const advisorMock = createAdvisorMock({
+  snapshotFor: async (selection) => reports.overlay(performanceSeed(selection), selection)
+});
 const handler = createHandler({
   store,
   config: {
@@ -35,6 +39,8 @@ const handler = createHandler({
     reportUpstream: reports,
     tasksUpstream: tasksMock,
     managerReportsUpstream: managerReportsMock,
+    advisorMock,
+    advisorBridgeSecret: 'local-mock-advisor-bridge-hmac-v1',
     tvUpstream: tvMock,
     localPublicMount: true,
     performanceDir: join(root, 'performance'),
@@ -44,6 +50,16 @@ const handler = createHandler({
   }
 });
 
-createServer(handler).listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'mock.started', port, mode: 'local-demo', data: 'synthetic' }));
-});
+const bindHosts = String(process.env.S4_BIND_HOSTS || '127.0.0.1')
+  .split(',').map((host) => host.trim()).filter(Boolean);
+for (const host of bindHosts) {
+  try {
+    createServer(handler).listen(port, host, () => {
+      console.log(JSON.stringify({ event: 'mock.started', port, host, mode: 'local-demo', data: 'synthetic' }));
+    }).on('error', (error) => {
+      console.error(JSON.stringify({ event: 'mock.bind_failed', port, host, code: error?.code || 'ERROR' }));
+    });
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'mock.bind_failed', port, host, code: error?.code || 'ERROR' }));
+  }
+}

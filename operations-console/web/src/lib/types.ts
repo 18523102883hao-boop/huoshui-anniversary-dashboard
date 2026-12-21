@@ -488,3 +488,127 @@ export interface ManagerReportsOverview {
     items: ManagerReportsTaskItem[];
   };
 }
+
+/* ------------------------------ S4 经营参谋（Sales 28 · 仅总监） ------------------------------ */
+export type AdvisorBriefKind = 'morning' | 'weekly';
+export type AdvisorJobStatus = 'queued' | 'leased' | 'running' | 'succeeded' | 'failed' | 'timed_out' | 'canceled';
+
+export interface AdvisorSnapshotRef {
+  asOfDate: string;
+  generatedAt: string;
+  schemaVersion: string;
+  overallStatus: '正常' | '需核对' | '待补数';
+  isGreen: boolean;
+  managerSyncStatus: string;
+  sourceErrors: string[];
+  needsVerification: boolean;
+}
+
+export interface AdvisorEvidenceRef {
+  id?: string;
+  kind: 'audit' | 'staff' | 'dept' | 'day' | 'product' | 'tier' | 'nodays';
+  label: string;
+  name?: string;
+  dept?: string;
+  day?: string;
+  date?: string;
+  product?: string;
+  pct?: number;
+}
+
+export interface AdvisorPreviewAction {
+  id?: string;
+  suggestedDraftKey: string;
+  title: string;
+  detail: string;
+  department?: string;
+  assignee?: string;
+  visibility?: TaskVisibility;
+  dueDate?: string | null;
+  evidenceRef?: AdvisorEvidenceRef | null;
+}
+
+export interface AdvisorBriefBullet {
+  tag: string;
+  tone: 'ok' | 'warn' | 'info' | 'danger';
+  text: string;
+  evidence: AdvisorEvidenceRef;
+}
+
+export interface AdvisorBrief {
+  id: string;
+  briefKind: AdvisorBriefKind;
+  runKey: string;
+  automationId: string;
+  headline: string;
+  bullets: AdvisorBriefBullet[];
+  evidenceRefs: AdvisorEvidenceRef[];
+  previewActions: AdvisorPreviewAction[];
+  previewMode: 'read_only';
+  snapshotRef: AdvisorSnapshotRef;
+  needsVerification: boolean;
+  isGreen: boolean;
+  overallStatus: string;
+  storedAt?: string | null;
+}
+
+export interface AdvisorEffectTracking {
+  id: string | null;
+  taskId: string | null;
+  title: string;
+  department: string;
+  issuedDate: string;
+  windowDays: number;
+  before: { amount: string; count: number };
+  after: { amount: string; count: number };
+  delta: { amount: string; count: number };
+  caveat: string;
+  evidenceRef: AdvisorEvidenceRef | null;
+}
+
+export interface AdvisorLatestResponse {
+  configured: boolean;
+  kind: AdvisorBriefKind;
+  brief: AdvisorBrief | null;
+  effectTracking: AdvisorEffectTracking[];
+  automation: { id: string; label: string } | null;
+  generatedAt: string;
+}
+
+export interface AdvisorAskContext {
+  view: 'month' | 'year';
+  range: 'month' | 'week' | 'yesterday';
+  deptFilter: 'all' | '泳训部' | '会籍部';
+  periodLabel: string;
+  deptLabel: string;
+  snapshot: Omit<AdvisorSnapshotRef, 'needsVerification'> & { needsVerification?: boolean };
+}
+
+export interface AdvisorAskResponse {
+  jobId: string;
+  status: AdvisorJobStatus;
+  idempotentReplay: boolean;
+  needsVerification: boolean;
+  expiresAt: string;
+}
+
+export interface AdvisorJobView {
+  id: string;
+  status: AdvisorJobStatus;
+  question: string;
+  context: { view: string; range: string; deptFilter: string; periodLabel: string; deptLabel: string };
+  snapshotRef: AdvisorSnapshotRef;
+  needsVerification: boolean;
+  idempotentReplay: boolean;
+  attempt: number;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  answer?: string;
+  evidenceRefs?: AdvisorEvidenceRef[];
+  previewActions?: AdvisorPreviewAction[];
+  isGreen?: boolean;
+  completedAt?: string | null;
+  error?: string;
+  retryable?: boolean;
+}

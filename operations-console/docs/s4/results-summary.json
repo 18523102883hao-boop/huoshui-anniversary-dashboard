@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-21",
+  "baseCommit": "490a1abd841b7ddb36d0c9d479111a2eaf4092de",
+  "branch": "18523102883hao-boop/dragonfish",
+  "engine": {
+    "node": "v22.23.1",
+    "npm": "10.9.8",
+    "orca": "1.4.316",
+    "webkit": "Playwright WebKit 27.2 (webkit-2388)",
+    "chromium": "Playwright Chromium (bundled)"
+  },
+  "typecheck": {
+    "command": "npm run typecheck",
+    "ok": true
+  },
+  "unitTests": {
+    "command": "npm test",
+    "total": 128,
+    "passed": 128,
+    "failed": 0
+  },
+  "pgliteDb": {
+    "command": "PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/advisor-db.mjs",
+    "passed": 61,
+    "ok": true,
+    "notes": "migration idempotent twice; role-switch permission matrix; RLS/no policies; state machine; lease timeout; snapshot binding; false-green gate; task draft dedupe; rollback restore"
+  },
+  "webkit": {
+    "command": "node scripts/verify-s4-webkit.mjs",
+    "total": 181,
+    "passed": 181,
+    "failed": 0,
+    "preview": "http://100.100.1.1:45896/assessment",
+    "legacyPerformanceCspNotices": 2,
+    "resultsFile": "docs/s4/results-webkit.json"
+  },
+  "chromiumE2E": {
+    "command": "E2E_USE_MOCK_SERVER=1 E2E_PORT=45902 npx playwright test --config e2e/playwright.config.ts e2e/s4-home.spec.ts e2e/manager-reports.spec.ts e2e/tasks.spec.ts",
+    "passed": 9,
+    "skipped": 7,
+    "failed": 0
+  },
+  "preview": {
+    "port": 45896,
+    "urls": [
+      "http://100.100.1.1:45896/",
+      "http://192.168.68.213:45896/",
+      "http://192.168.8.42:45896/",
+      "http://127.0.0.1:45896/"
+    ],
+    "existing45894Alive": true
+  }
+}

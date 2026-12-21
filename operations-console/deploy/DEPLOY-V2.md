@@ -8,3 +8,5 @@
 隔离组合验收先从两仓提交各自构建和打包，再用 `node test/release-smoke.mjs <体测解包路径> <经营解包后operations-console路径>` 启动两个进程、合成身份网关和 TLS 入口。在本仓执行 `LOCAL_COACHMATE_CONSOLE=<隔离体测目录> npm run test:e2e` 做浏览器组合回归。切换、回滚和线上数据准备由另案批准。
 
 逐单迁移顺序、专用角色、缺迁移门禁及回退见 [REPORT-RELEASE.md](REPORT-RELEASE.md)。
+
+S4 经营首页与 Sales 28 参谋/本机桥/迁移/回滚的上线预案见 [S4-RELEASE.md](S4-RELEASE.md)；交付与实测见 [../docs/S4-DELIVERY.md](../docs/S4-DELIVERY.md)。本次交付未执行生产迁移、配置修改或发布。
