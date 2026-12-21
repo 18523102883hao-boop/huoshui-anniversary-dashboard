@@ -221,7 +221,140 @@ try {
   assert.ok(tasks[0].tasks.counts !== undefined);
   await db.exec('RESET ROLE');
 
-  console.log('manager_daily_reports PGlite verification passed (idempotent replay, RLS, RBAC, upsert, validation, zero regression)');
+  // 12. 顺序执行并双次幂等重放 Sales 28 本机自动化最小权限迁移
+  const localGrantsSql = await readFile(
+    new URL('../sql/20261221_sales28_local_automation_grants.sql', import.meta.url),
+    'utf8'
+  );
+  await db.exec(localGrantsSql);
+  await db.exec(localGrantsSql);
+
+  // 准备 staff、report_deals 与 report_reconciled_days 夹具
+  await db.exec(`
+    INSERT INTO public.staff (id, name, active, role, is_test) VALUES
+      ('1', '朱宇', true, 'sales', false),
+      ('14', '冯迪', true, 'coach', false),
+      ('21', '测试账号', true, 'sales', true)
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_test = EXCLUDED.is_test;
+
+    INSERT INTO assessment_private.report_reconciled_days (day, synced_at)
+    VALUES ('2026-12-19', '2026-12-20T08:00:00+08:00')
+    ON CONFLICT (day) DO UPDATE SET synced_at = EXCLUDED.synced_at;
+
+    INSERT INTO assessment_private.report_deals (
+      id, actor_id, staff_id, request_id, input, dept, product_name, category,
+      amount_cents, quantity, deal_type, attribute, is_test, deal_date, created_at, revoked_at
+    ) VALUES
+      ('11111111-1111-1111-1111-111111111111', 'actor_secret_1', '1', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', '{"secret":"raw1"}'::jsonb,
+       '会籍部', '年卡', '会籍卡', 289800, 1, 'new', '新客', false, '2026-12-19', '2026-12-19T10:00:00+08:00', NULL),
+      ('22222222-2222-2222-2222-222222222222', 'actor_secret_2', '14', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', '{"secret":"raw2"}'::jsonb,
+       '泳训部', '私教课', '泳训课', 225000, 1, 'renewal', '老客', false, '2026-12-20', '2026-12-20T15:00:00+08:00', NULL),
+      ('33333333-3333-3333-3333-333333333333', 'actor_secret_3', '21', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', '{"secret":"raw3"}'::jsonb,
+       '会籍部', '测试卡', '会籍卡', 9900, 1, 'new', '新客', true, '2026-12-20', '2026-12-20T16:00:00+08:00', NULL),
+      ('44444444-4444-4444-4444-444444444444', 'actor_secret_4', '1', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', '{"secret":"raw4"}'::jsonb,
+       '会籍部', '撤销卡', '会籍卡', 50000, 1, 'new', '新客', false, '2026-12-20', '2026-12-20T17:00:00+08:00', '2026-12-20T18:00:00+08:00')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+
+  // 13. 验证 assessment_task_ingester 拥有且仅拥有授权的 4 个 RPC
+  await db.exec('SET ROLE assessment_task_ingester');
+  const ingesterUpsert = await sql(
+    'SELECT public.assessment_upsert_manager_daily_reports($1::jsonb) AS result',
+    [JSON.stringify([updatedRow[0]])]
+  );
+  assert.equal(ingesterUpsert[0].result.upserted, 1);
+
+  const ingesterMgrRead = await sql(
+    "SELECT public.assessment_director_manager_reports('2026-12-01'::date, '2026-12-31'::date) AS result"
+  );
+  assert.equal(ingesterMgrRead[0].result.count, 2);
+
+  const ingesterTasksList = await sql('SELECT public.assessment_director_tasks_list() AS result');
+  assert.ok(ingesterTasksList[0].result.counts !== undefined);
+
+  const ingesterDeals = await sql(
+    "SELECT public.assessment_sales28_report_deals('2026-12-14'::date, '2026-12-21'::date) AS result"
+  );
+  const dealsArr = ingesterDeals[0].result;
+  assert.equal(dealsArr.length, 2, '应剔除 is_test=true 与 revoked_at IS NOT NULL 记录');
+  assert.equal(dealsArr[0].deal_date, '2026-12-19');
+  assert.equal(dealsArr[0].staff_name, '朱宇');
+  assert.equal(dealsArr[0].is_reconciled, true);
+  assert.equal(dealsArr[1].deal_date, '2026-12-20');
+  assert.equal(dealsArr[1].staff_name, '冯迪');
+  assert.equal(dealsArr[1].is_reconciled, false);
+  const expectedKeys = [
+    'amount_cents', 'attribute', 'category', 'created_at', 'deal_date',
+    'deal_type', 'dept', 'id', 'is_reconciled', 'product_name',
+    'quantity', 'staff_id', 'staff_name'
+  ];
+  for (const row of dealsArr) {
+    assert.deepEqual(Object.keys(row).sort(), expectedKeys);
+    assert.equal('actor_id' in row, false);
+    assert.equal('input' in row, false);
+  }
+
+  // 空区间返回 []
+  const emptyDeals = await sql(
+    "SELECT public.assessment_sales28_report_deals('2026-11-01'::date, '2026-11-10'::date) AS result"
+  );
+  assert.deepEqual(emptyDeals[0].result, []);
+
+  // 超 62 天、倒序、NULL 报错 22023
+  await assert.rejects(
+    sql("SELECT public.assessment_sales28_report_deals('2026-10-01'::date, '2026-12-21'::date)"),
+    { code: '22023' }
+  );
+  await assert.rejects(
+    sql("SELECT public.assessment_sales28_report_deals('2026-12-21'::date, '2026-12-14'::date)"),
+    { code: '22023' }
+  );
+  await assert.rejects(
+    sql('SELECT public.assessment_sales28_report_deals(NULL::date, NULL::date)'),
+    { code: '22023' }
+  );
+
+  // 禁止项：仍无权调用 mutate / report / tv_manage_devices 以及无权直查私有表
+  await assert.rejects(
+    sql("SELECT public.assessment_director_task_mutate('create', '{}'::jsonb)"),
+    { code: '42501' }
+  );
+  await assert.rejects(
+    sql("SELECT public.assessment_report('list', 'x', '{}'::jsonb)"),
+    { code: '42501' }
+  );
+  await assert.rejects(
+    sql("SELECT public.assessment_tv_manage_devices('list', '{}'::jsonb)"),
+    { code: '42501' }
+  );
+  await assert.rejects(sql('SELECT * FROM assessment_private.report_deals'), { code: '42501' });
+  await assert.rejects(sql('SELECT * FROM assessment_private.manager_daily_reports'), { code: '42501' });
+  await assert.rejects(sql('SELECT * FROM assessment_private.tasks'), { code: '42501' });
+  await db.exec('RESET ROLE');
+
+  // 14. 验证 anon / authenticated / assessment_manager_reader 全部被拒，director_reader & service_role 可调只读 RPC
+  for (const deniedRole of ['anon', 'authenticated', 'assessment_manager_reader']) {
+    await db.exec(`SET ROLE ${deniedRole}`);
+    await assert.rejects(
+      sql("SELECT public.assessment_sales28_report_deals('2026-12-14'::date, '2026-12-21'::date)"),
+      { code: '42501' }
+    );
+    await assert.rejects(sql("SELECT public.assessment_upsert_manager_daily_reports('[]'::jsonb)"), { code: '42501' });
+    await assert.rejects(sql("SELECT public.assessment_director_manager_reports('2026-12-01'::date, '2026-12-31'::date)"), { code: '42501' });
+    await assert.rejects(sql('SELECT public.assessment_director_tasks_list()'), { code: '42501' });
+    await db.exec('RESET ROLE');
+  }
+
+  for (const allowedRole of ['assessment_director_reader', 'service_role']) {
+    await db.exec(`SET ROLE ${allowedRole}`);
+    const checkDeals = await sql(
+      "SELECT public.assessment_sales28_report_deals('2026-12-14'::date, '2026-12-21'::date) AS result"
+    );
+    assert.equal(checkDeals[0].result.length, 2);
+    await db.exec('RESET ROLE');
+  }
+
+  console.log('sales28_local_automation_grants & manager_daily_reports PGlite verification passed');
 } finally {
   await db.close();
 }

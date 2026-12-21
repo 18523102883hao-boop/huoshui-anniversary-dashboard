@@ -35,6 +35,80 @@ SHEET_NAME = '每日工作汇报'
 QUERY_LIMIT = 1000
 MAX_BATCH_SIZE = 200
 PHONE_RE = re.compile(r'\d{11}')
+DEFAULT_ENV_FILE = Path.home() / '.orca/bots/hermes/.secrets/task-ingester.env'
+
+
+def parse_env_text(text):
+    """解析简单的 KEY=VALUE .env 文本（支持可选 export 前缀、注释与单双引号）。"""
+    parsed = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('export '):
+            line = line[7:].strip()
+        if '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        parsed[key] = val
+    return parsed
+
+
+def load_env_file(env_file_path=None):
+    """
+    免交互加载本地 env 文件：
+    优先级：进程环境变量 > --env-file > SALES28_ENV_FILE > 默认 task-ingester.env。
+    文件不存在时优雅跳过不报错，返回解析字典（调用方严禁打印其值）。
+    """
+    chosen = env_file_path or os.environ.get('SALES28_ENV_FILE')
+    target = Path(chosen).expanduser() if chosen else DEFAULT_ENV_FILE
+    if not target.is_file():
+        return {}
+    try:
+        return parse_env_text(target.read_text(encoding='utf-8'))
+    except OSError:
+        return {}
+
+
+def redact_secrets(text, secrets=()):
+    """替换异常或日志文本中的敏感凭据值并脱敏 11 位手机号。"""
+    out = '' if text is None else str(text)
+    for secret in secrets:
+        if secret and isinstance(secret, str) and len(secret) >= 6:
+            out = out.replace(secret, '[REDACTED]')
+    return mask_phone(out)
+
+
+def resolve_sync_credentials(env_file=None):
+    """合并进程环境变量与 env 文件，解析经理日报写入 RPC 所需凭据。"""
+    file_env = load_env_file(env_file)
+
+    def pick(*keys):
+        for k in keys:
+            val = os.environ.get(k)
+            if val:
+                return val.strip()
+        for k in keys:
+            val = file_env.get(k)
+            if val:
+                return val.strip()
+        return ''
+
+    base_url = pick('OPERATIONS_SUPABASE_URL', 'SUPABASE_URL', 'TASK_INGEST_BASE').rstrip('/')
+    api_key = pick('OPERATIONS_SUPABASE_KEY', 'SUPABASE_ANON_KEY', 'TASK_INGEST_API_KEY')
+    writer_token = pick(
+        'OPERATIONS_MANAGER_REPORTS_WRITER_TOKEN',
+        'SUPABASE_SERVICE_ROLE_KEY',
+        'TASK_INGEST_TOKEN',
+    )
+    secrets = tuple(s for s in (api_key, writer_token) if s)
+    return base_url, api_key, writer_token, secrets
 
 # 已核验的经理企微 user.id → 标准姓名与部门映射
 DEFAULT_MANAGER_MAP = {
@@ -466,22 +540,16 @@ def transform_manager_rows(raw_rows, manager_map, since_date=None, until_date=No
     }
 
 
-def apply_via_rpc(records):
+def apply_via_rpc(records, env_file=None):
     """仅通过受控 RPC public.assessment_upsert_manager_daily_reports 幂等写入。"""
-    base_url = os.environ.get('OPERATIONS_SUPABASE_URL', '').rstrip('/')
-    api_key = os.environ.get('OPERATIONS_SUPABASE_KEY', '')
-    writer_token = (
-        os.environ.get('OPERATIONS_MANAGER_REPORTS_WRITER_TOKEN')
-        or os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
-        or ''
-    )
+    base_url, api_key, writer_token, secrets = resolve_sync_credentials(env_file=env_file)
     target = urlsplit(base_url)
     if (
         (target.scheme != 'https' and not (target.scheme == 'http' and target.hostname == '127.0.0.1'))
         or target.username or target.password or target.query or target.fragment
         or not api_key or not writer_token
     ):
-        raise RuntimeError('缺少合法的 Supabase 连接或写入凭据环境变量，终止写入')
+        raise RuntimeError('缺少合法的 Supabase 连接或写入凭据，终止写入')
 
     endpoint = base_url + '/rest/v1/rpc/assessment_upsert_manager_daily_reports'
     total_inserted = 0
@@ -504,9 +572,9 @@ def apply_via_rpc(records):
                 receipt = json.loads(resp.read().decode('utf-8') or '{}')
         except HTTPError as exc:
             body = exc.read().decode('utf-8', errors='replace')[:300]
-            raise RuntimeError(f'经理日报 RPC 写入失败 HTTP {exc.code}：{mask_phone(body)}') from None
+            raise RuntimeError(f'经理日报 RPC 写入失败 HTTP {exc.code}：{redact_secrets(body, secrets)}') from None
         except URLError as exc:
-            raise RuntimeError(f'经理日报 RPC 网络错误：{exc.reason}') from None
+            raise RuntimeError(f'经理日报 RPC 网络错误：{redact_secrets(exc.reason, secrets)}') from None
         total_inserted += int(receipt.get('inserted', 0))
         total_updated += int(receipt.get('updated', 0))
 
@@ -555,8 +623,74 @@ def build_parser():
     parser.add_argument('--input-json', type=Path, help='离线输入原始行 JSON（测试/重放用）')
     parser.add_argument('--docid', default=os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', DEFAULT_DOCID),
                         help='企微智能表格 docid')
+    parser.add_argument('--env-file', type=Path, help='本地凭据 env 文件路径（默认 ~/.orca/bots/hermes/.secrets/task-ingester.env）')
     parser.add_argument('--allow-unknown', action='store_true', help='--apply 时允许忽略未知填报人继续写入已知记录')
     return parser
+
+
+def run_sync(
+    *,
+    days=None,
+    all_rows=False,
+    since_date=None,
+    until_date=None,
+    apply=False,
+    plan_out=None,
+    manager_map_path=None,
+    input_json_path=None,
+    docid=None,
+    env_file=None,
+    allow_unknown=False,
+):
+    """编程式同步入口，供 run_sales28_refresh.py 同进程安全复用。"""
+    today = datetime.now(SHANGHAI_TZ).date()
+    effective_until = until_date or (None if all_rows and until_date is None else today)
+    if all_rows:
+        effective_since = None
+    elif since_date is not None:
+        effective_since = since_date
+    else:
+        effective_days = days if days is not None else 7
+        if effective_days < 0:
+            raise ValueError('--days 不能为负数')
+        effective_since = (effective_until or today) - timedelta(days=effective_days)
+
+    if effective_since is not None and effective_until is not None and effective_since > effective_until:
+        raise ValueError('--since 不能晚于 --until')
+
+    effective_docid = docid or os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', DEFAULT_DOCID)
+    manager_map = load_manager_map(manager_map_path)
+    if input_json_path:
+        raw_rows = json.loads(Path(input_json_path).read_text(encoding='utf-8'))
+        if isinstance(raw_rows, dict):
+            raw_rows = raw_rows.get('rows', [])
+    else:
+        raw_rows = query_manager_rows(effective_docid, since_date=effective_since, until_date=effective_until)
+
+    plan = transform_manager_rows(
+        raw_rows,
+        manager_map,
+        since_date=effective_since,
+        until_date=effective_until,
+    )
+    plan['source_docid'] = effective_docid
+    plan['mode'] = 'apply' if apply else 'dry-run'
+    plan['managers_seen'] = [
+        {'manager_wecom_id': wid, 'manager_name': name, 'dept': dept}
+        for wid, name, dept in plan['managers_seen']
+    ]
+
+    if plan_out:
+        out_path = Path(plan_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+    receipt = None
+    if apply:
+        if plan['unknown_managers'] and not allow_unknown:
+            raise RuntimeError('存在未知填报人 user.id，未执行写库（核对映射或显式加 --allow-unknown）')
+        receipt = apply_via_rpc(plan['records'], env_file=env_file)
+    return plan, receipt
 
 
 def main(argv=None):
@@ -565,56 +699,32 @@ def main(argv=None):
     if args.days is not None and args.days < 0:
         parser.error('--days 不能为负数')
 
-    today = datetime.now(SHANGHAI_TZ).date()
-    until_date = args.until or (None if args.all and args.until is None else today)
-    if args.all:
-        since_date = None
-    elif args.since is not None:
-        since_date = args.since
-    else:
-        days = args.days if args.days is not None else 7
-        since_date = (until_date or today) - timedelta(days=days)
+    _, _, _, secrets = resolve_sync_credentials(env_file=args.env_file)
+    try:
+        plan, receipt = run_sync(
+            days=args.days,
+            all_rows=args.all,
+            since_date=args.since,
+            until_date=args.until,
+            apply=args.apply,
+            plan_out=args.plan_out,
+            manager_map_path=args.manager_map,
+            input_json_path=args.input_json,
+            docid=args.docid,
+            env_file=args.env_file,
+            allow_unknown=args.allow_unknown,
+        )
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise RuntimeError(redact_secrets(exc, secrets)) from None
 
-    if since_date is not None and until_date is not None and since_date > until_date:
-        parser.error('--since 不能晚于 --until')
-
-    manager_map = load_manager_map(args.manager_map)
-    if args.input_json:
-        raw_rows = json.loads(args.input_json.read_text(encoding='utf-8'))
-        if isinstance(raw_rows, dict):
-            raw_rows = raw_rows.get('rows', [])
-    else:
-        raw_rows = query_manager_rows(args.docid, since_date=since_date, until_date=until_date)
-
-    plan = transform_manager_rows(
-        raw_rows,
-        manager_map,
-        since_date=since_date,
-        until_date=until_date,
-    )
-    plan['source_docid'] = args.docid
-    plan['mode'] = 'apply' if args.apply else 'dry-run'
-    plan['managers_seen'] = [
-        {'manager_wecom_id': wid, 'manager_name': name, 'dept': dept}
-        for wid, name, dept in plan['managers_seen']
-    ]
-
-    if args.plan_out:
-        args.plan_out.parent.mkdir(parents=True, exist_ok=True)
-        args.plan_out.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-
-    # 打印脱敏汇总
     managers_display = [(m['manager_wecom_id'], m['manager_name'], m['dept']) for m in plan['managers_seen']]
     summary_plan = dict(plan)
     summary_plan['managers_seen'] = managers_display
-    print(format_summary(summary_plan, plan['mode']))
+    print(redact_secrets(format_summary(summary_plan, plan['mode']), secrets))
     if args.plan_out:
         print(f'计划 JSON 已写入：{args.plan_out}')
 
-    if args.apply:
-        if plan['unknown_managers'] and not args.allow_unknown:
-            raise RuntimeError('存在未知填报人 user.id，未执行写库（核对映射或显式加 --allow-unknown）')
-        receipt = apply_via_rpc(plan['records'])
+    if args.apply and receipt is not None:
         print(f'已通过受控 RPC 幂等写入：upserted={receipt["upserted"]}, inserted={receipt["inserted"]}, updated={receipt["updated"]}')
     else:
         print('预览完成，未写库（手填金额不会写入 wecom_deals 或 report_deals）')

@@ -194,6 +194,39 @@ class TestSyncManagerReports(unittest.TestCase):
             self.assertEqual(saved['records'][0]['report_date'], '2026-12-19')
             self.assertNotIn('13900000002', out_path.read_text(encoding='utf-8'))
 
+    def test_env_file_loading_override_and_missing_graceful(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / 'mock-task-ingester.env'
+            env_path.write_text(
+                '# 注释行\n'
+                'TASK_INGEST_BASE=https://mock-proj.supabase.co\n'
+                'TASK_INGEST_API_KEY="mock_api_key_secret_12345"\n'
+                "TASK_INGEST_TOKEN='mock_task_token_secret_67890'\n",
+                encoding='utf-8',
+            )
+            with mock.patch.dict(os.environ, {}, clear=True):
+                base, key, token, secrets = mod.resolve_sync_credentials(env_file=env_path)
+                self.assertEqual(base, 'https://mock-proj.supabase.co')
+                self.assertEqual(key, 'mock_api_key_secret_12345')
+                self.assertEqual(token, 'mock_task_token_secret_67890')
+                redacted = mod.redact_secrets(f'err {key} {token} 13900000099', secrets)
+                self.assertNotIn(key, redacted)
+                self.assertNotIn(token, redacted)
+                self.assertNotIn('13900000099', redacted)
+                self.assertIn('[REDACTED]', redacted)
+                self.assertIn('[手机号]', redacted)
+
+            # 进程环境变量优先级高于 env 文件
+            with mock.patch.dict(os.environ, {'SUPABASE_SERVICE_ROLE_KEY': 'override_token_99999'}, clear=True):
+                _, _, token, _ = mod.resolve_sync_credentials(env_file=env_path)
+                self.assertEqual(token, 'override_token_99999')
+
+            # SALES28_ENV_FILE 环境变量指向不存在的文件时优雅跳过不报错
+            missing = Path(tmp) / 'nonexistent.env'
+            with mock.patch.dict(os.environ, {'SALES28_ENV_FILE': str(missing)}, clear=True):
+                loaded = mod.load_env_file()
+                self.assertEqual(loaded, {})
+
 
 if __name__ == '__main__':
     unittest.main()

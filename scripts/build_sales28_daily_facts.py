@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-28度活水馆 · 确定性每日经营事实包只读引擎（零 LLM）。
+28度活水馆 · 确定性每日 / 每周经营事实包只读引擎（零 LLM）。
 
-所有金额、完成率、缺口、日均需完成额、连续 0 单天数、人效漏斗与三项双向复核差额
-均由本脚本使用 Decimal 精确计算，严格遵循 GLOSSARY.md 业务硬口径：
-- 金额精确到元（有小数保留小数），严禁「万元」缩写或四舍五入；
+所有金额、完成率、缺口、日均需完成额、连续 0 单天数、人效漏斗、三项双向复核差额、
+report_deals 跨日核账线索及 28 度任务过滤均由本脚本使用 Decimal 精确计算，严格遵循硬口径：
+- 金额精确到元（保留真实非零小数），严禁「万元」缩写或四舍五入；
 - 测试账号（is_test=true）与撤销单（revoked_at/voided）绝不计入统计；
 - 普通定金默认不计入统计（仅当 settings.show_deposit=true 时计入），但单独透明列出；
-- 经理自报金额与系统逐单实绩双向并列复核，凡差额 ≠ 0 明确标注，绝不自动覆盖任一方；
-- 任何数据源缺失、迟到或未对账异常均显式标「待补数 / 需核对」，绝不报绿色。
+- 部门经理（默认冯迪/傅岩珂，并自动合并经理日报中的 manager_name）与一线员工严格分口径；
+- 经理「明日计划」强制绑定日历日期（对应 YYYY-MM-DD（今日）计划 / 对应 YYYY-MM-DD 计划）；
+- 28 度任务过滤仅基于确定性关键词规则，非 28 度私密项仅计整数 excluded_non_28deg_count，绝不透传明细；
+- 严禁在 stdout、stderr、异常或落盘文件中泄露任何 token、apiKey 或真实手机号。
 """
 
 import argparse
@@ -28,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 SHANGHAI_TZ = ZoneInfo('Asia/Shanghai')
 PHONE_RE = re.compile(r'\d{11}')
+DEFAULT_ENV_FILE = Path.home() / '.orca/bots/hermes/.secrets/task-ingester.env'
 
 DEPARTMENTS = (
     {'dept': '泳训部', 'role': 'coach', 'manager_name': '冯迪'},
@@ -35,17 +38,28 @@ DEPARTMENTS = (
 )
 DEPT_BY_ROLE = {d['role']: d['dept'] for d in DEPARTMENTS}
 ROLE_BY_DEPT = {d['dept']: d['role'] for d in DEPARTMENTS}
+DEFAULT_MANAGER_NAMES = frozenset({'冯迪', '傅岩珂'})
 
-# 2026-12 已锁部门目标档位（与 operations-console/src/performance-core.mjs 及 operations-sync/20261218_sprint_target_140.sql 一致）
+# 2026-12 已锁部门目标档位（与 performance-core.mjs 及 20261218_sprint_target_140.sql 一致）
 MANAGER_LOCKED_BASELINE_202612 = Decimal('123100')  # 100% 单部门基准；全馆 246,200
-DIRECTOR_REF_BASELINE_202612 = Decimal('114300')    # 总监内部基线参考；140% = 160,020（仅分列参考，不混用）
+DIRECTOR_REF_BASELINE_202612 = Decimal('114300')    # 总监内部基线参考；140% = 160,020（分列不混用）
 TARGET_TIERS = (100, 130, 140)
 
 WORKLOAD_COLUMNS_BY_ROLE = {
     'sales': ('资源', '电话', '到访'),
     'coach': ('资源', '电话', '体验课', '私教课', '场地开发', '场地服务', '培训班出勤', '明日预约'),
 }
-ALL_WORKLOAD_METRICS = ('资源', '电话', '到访', '体验课', '私教课', '场地开发', '场地服务', '培训班出勤', '明日预约')
+
+# 28 度任务确定性分类词表（严格按任务 B.3 规范）
+NON_28DEG_KEYWORDS = (
+    '小吃铺', '地摊小吃', '园区门口铺位', '文旅园区', '景区配套', '面包店', '鸡脚',
+    '云南香料', '海外独立站', '海外账号', 'AI商业化赛道', '视频号同城小店',
+    '视频号本地生活', '代理分销', '连锁品牌决策人', '餐饮项目选品',
+)
+PROTECTED_28DEG_KEYWORDS = (
+    '28度', '活水馆', '泳训', '会籍', '教练', '大屏', '小程序', '业绩', '游泳',
+    '跑步机', '水灸', '体测', '工资', '薪酬', '日报', '冯迪', '傅岩珂', '阿珂',
+)
 
 # 过程漏斗风险阈值（纯确定性规则）
 HIGH_ACTIVITY_LOW_SALES_THRESHOLDS = {
@@ -54,13 +68,103 @@ HIGH_ACTIVITY_LOW_SALES_THRESHOLDS = {
 }
 ZERO_DEAL_ALERT_DAYS = 3
 LOW_FILL_RATE_THRESHOLD = Decimal('0.70')
-MAX_STALE_HOURS_DEFAULT = 24
 
 
 def mask_phone(value):
     if value is None:
         return ''
     return PHONE_RE.sub('[手机号]', str(value))
+
+
+def redact_secrets(text, secrets=()):
+    out = '' if text is None else str(text)
+    for secret in secrets:
+        if secret and isinstance(secret, str) and len(secret) >= 6:
+            out = out.replace(secret, '[REDACTED]')
+    return mask_phone(out)
+
+
+def parse_env_text(text):
+    parsed = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('export '):
+            line = line[7:].strip()
+        if '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        parsed[key] = val
+    return parsed
+
+
+def load_env_file(env_file_path=None):
+    """
+    免交互加载本地 env 文件：
+    优先级：进程环境变量 > --env-file > SALES28_ENV_FILE > 默认 ~/.orca/bots/hermes/.secrets/task-ingester.env。
+    文件不存在时优雅跳过不报错（严禁打印文件内容或凭据值）。
+    """
+    chosen = env_file_path or os.environ.get('SALES28_ENV_FILE')
+    target = Path(chosen).expanduser() if chosen else DEFAULT_ENV_FILE
+    if not target.is_file():
+        return {}
+    try:
+        return parse_env_text(target.read_text(encoding='utf-8'))
+    except OSError:
+        return {}
+
+
+def resolve_supabase_config(env_file=None):
+    """合并进程环境变量、env 文件及仓库 cloud.js 回退，解析只读配置与受控 RPC token。"""
+    file_env = load_env_file(env_file)
+
+    def pick(*keys):
+        for k in keys:
+            val = os.environ.get(k)
+            if val:
+                return val.strip()
+        for k in keys:
+            val = file_env.get(k)
+            if val:
+                return val.strip()
+        return ''
+
+    base_url = pick('OPERATIONS_SUPABASE_URL', 'SUPABASE_URL', 'TASK_INGEST_BASE').rstrip('/')
+    api_key = pick('OPERATIONS_SUPABASE_KEY', 'SUPABASE_ANON_KEY', 'TASK_INGEST_API_KEY')
+    rpc_token = pick(
+        'SUPABASE_DIRECTOR_TOKEN',
+        'OPERATIONS_SUPABASE_DIRECTOR_TOKEN',
+        'PERFORMANCE_UPSTREAM_DIRECTOR_TOKEN',
+        'SUPABASE_SERVICE_ROLE_KEY',
+        'TASK_INGEST_TOKEN',
+    )
+
+    if not base_url or not api_key:
+        candidates = [
+            Path(__file__).resolve().parent.parent / 'cloud.js',
+            Path.home() / '.local/share/huoshui-sync/cloud.js',
+        ]
+        for cloud_js in candidates:
+            if cloud_js.is_file():
+                text = cloud_js.read_text(encoding='utf-8')
+                match = re.search(r"createClient\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]", text)
+                if match:
+                    base_url = base_url or match.group(1).rstrip('/')
+                    api_key = api_key or match.group(2)
+                    break
+
+    if not base_url or not api_key:
+        raise RuntimeError('未找到 Supabase 只读配置（请设置 env-file / 环境变量或确认仓库含 cloud.js）')
+
+    secrets = tuple(s for s in (api_key, rpc_token) if s)
+    return base_url, api_key, rpc_token, secrets
 
 
 def to_decimal(value, default=Decimal('0')):
@@ -97,8 +201,7 @@ def fmt_money(value):
         return '—'
     dec = to_decimal(value)
     sign = '-' if dec < 0 else ''
-    abs_dec = abs(dec)
-    normalized = format(abs_dec, 'f')
+    normalized = format(abs(dec), 'f')
     if '.' in normalized:
         whole, frac = normalized.split('.', 1)
         frac = frac.rstrip('0')
@@ -109,7 +212,6 @@ def fmt_money(value):
 
 
 def money_str(value):
-    """JSON 内精确数值字符串（无多余尾零，绝不产生科学计数法）。"""
     if value is None:
         return None
     dec = to_decimal(value)
@@ -125,12 +227,10 @@ def fmt_pct(actual, target):
     if target is None or target <= 0:
         return None, '—'
     ratio = (actual / target) * Decimal('100')
-    ratio_str = f'{ratio.quantize(Decimal("0.1"))}%'
-    return str(ratio.quantize(Decimal('0.01'))), ratio_str
+    return str(ratio.quantize(Decimal('0.01'))), f'{ratio.quantize(Decimal("0.1"))}%'
 
 
 def fmt_daily_needed(gap, remaining_days):
-    """剩余天数日均需完成额（精确到分，不吞掉零头）。"""
     if gap is None:
         return None
     if gap <= 0:
@@ -138,27 +238,6 @@ def fmt_daily_needed(gap, remaining_days):
     if remaining_days <= 0:
         return gap
     return (gap / Decimal(remaining_days)).quantize(Decimal('0.01'))
-
-
-def load_postgrest_config():
-    """读取 Supabase 公开 PostgREST 地址与 key（不打印、不硬编码私有令牌）。"""
-    env_url = os.environ.get('OPERATIONS_SUPABASE_URL', '').rstrip('/')
-    env_key = os.environ.get('OPERATIONS_SUPABASE_KEY', '')
-    if env_url and env_key:
-        return env_url, env_key
-
-    candidates = [
-        Path(__file__).resolve().parent.parent / 'cloud.js',
-        Path.home() / '.local/share/huoshui-sync/cloud.js',
-    ]
-    for cloud_js in candidates:
-        if cloud_js.is_file():
-            text = cloud_js.read_text(encoding='utf-8')
-            match = re.search(r"createClient\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]", text)
-            if match:
-                return match.group(1).rstrip('/'), match.group(2)
-
-    raise RuntimeError('未找到 Supabase 只读配置（请设置 OPERATIONS_SUPABASE_URL/OPERATIONS_SUPABASE_KEY 或确认仓库含 cloud.js）')
 
 
 def http_json(method, url, api_key, bearer_token=None, payload=None):
@@ -186,27 +265,32 @@ def parse_bool_setting(raw_value, default=False):
     return str(raw_value).strip().lower() in ('true', '1', 'yes', 'on')
 
 
-def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, report_deals_json_path=None):
-    """只读拉取 Supabase 现有数据，绝不执行任何写入操作。"""
-    base_url, api_key = load_postgrest_config()
+def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, report_deals_json_path=None, env_file=None):
+    """只读拉取 Supabase 现有表及 3 个受控只读 RPC（绝不执行写操作，绝不泄露凭据）。"""
+    base_url, api_key, rpc_token, secrets = resolve_supabase_config(env_file=env_file)
     month_start = as_of_date.replace(day=1)
+    week_start = as_of_date - timedelta(days=7)
+    fetch_start = min(month_start, week_start)
     if as_of_date.month == 12:
         next_month_start = date(as_of_date.year + 1, 1, 1)
     else:
         next_month_start = date(as_of_date.year, as_of_date.month + 1, 1)
 
     def get(path):
-        return http_json('GET', base_url + path, api_key)
+        try:
+            return http_json('GET', base_url + path, api_key)
+        except (HTTPError, URLError, ValueError, OSError) as exc:
+            raise RuntimeError(redact_secrets(f'Supabase GET 失败 {path.split("?")[0]}：{type(exc).__name__}', secrets)) from None
 
     bundle = {
         'staff': get('/rest/v1/staff?select=id,name,role,active,is_test&limit=1000') or [],
         'wecom_deals': get(
             f'/rest/v1/wecom_deals?select=dept,staff_name,deal_date,slot,product,card_type,attribute,amount,synced_at'
-            f'&deal_date=gte.{month_start.isoformat()}&deal_date=lt.{next_month_start.isoformat()}&limit=5000'
+            f'&deal_date=gte.{fetch_start.isoformat()}&deal_date=lt.{next_month_start.isoformat()}&limit=5000'
         ) or [],
         'worklogs': get(
             f'/rest/v1/worklogs?select=staff_name,log_date,metrics,created_at'
-            f'&log_date=gte.{month_start.isoformat()}&log_date=lt.{next_month_start.isoformat()}&limit=5000'
+            f'&log_date=gte.{fetch_start.isoformat()}&log_date=lt.{next_month_start.isoformat()}&limit=5000'
         ) or [],
         'targets': get('/rest/v1/targets?select=id,scope,dept,staff_id,metric,period,target_value&limit=1000') or [],
         'settings': get('/rest/v1/settings?select=key,value&limit=100') or [],
@@ -220,37 +304,34 @@ def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, 
         'tasks_payload': None,
         'tasks_source': 'unavailable',
         'source_errors': [],
+        '_secrets': secrets,
     }
 
-    director_token = (
-        os.environ.get('OPERATIONS_SUPABASE_DIRECTOR_TOKEN')
-        or os.environ.get('PERFORMANCE_UPSTREAM_DIRECTOR_TOKEN')
-        or ''
-    )
-
-    # 1. 可选读取未对账 report_deals
+    # 1. 拉取近 7 日 report_deals（含今日）
     if report_deals_json_path:
         loaded = json.loads(Path(report_deals_json_path).read_text(encoding='utf-8'))
         bundle['report_deals'] = loaded.get('rows', loaded) if isinstance(loaded, dict) else loaded
         bundle['report_deals_source'] = f'file:{Path(report_deals_json_path).name}'
-    elif director_token:
+    elif rpc_token:
         try:
-            snap = http_json(
+            res = http_json(
                 'POST',
-                base_url + '/rest/v1/rpc/assessment_director_snapshot',
+                base_url + '/rest/v1/rpc/assessment_sales28_report_deals',
                 api_key,
-                bearer_token=director_token,
-                payload={'p_view': 'month', 'p_range': 'month'},
+                bearer_token=rpc_token,
+                payload={'p_from': week_start.isoformat(), 'p_to': as_of_date.isoformat()},
             )
-            bundle['director_snapshot'] = snap
-            bundle['report_pending_days'] = (snap or {}).get('policy', {}).get('reportPending') or []
-            bundle['report_deals_source'] = 'rpc:assessment_director_snapshot'
-            # snapshot 中 deals 已按未对账日合并了有效 report_deals
-            bundle['report_deals'] = []
+            bundle['report_deals'] = res if isinstance(res, list) else []
+            bundle['report_deals_source'] = 'rpc:assessment_sales28_report_deals'
+            bundle['report_pending_days'] = sorted({
+                str(r.get('deal_date') or '')[:10]
+                for r in bundle['report_deals']
+                if isinstance(r, dict) and r.get('is_reconciled') is False and r.get('deal_date')
+            })
         except (HTTPError, URLError, ValueError, OSError) as exc:
-            bundle['source_errors'].append(f'report_deals RPC 不可用：{type(exc).__name__}')
+            bundle['source_errors'].append(redact_secrets(f'report_deals RPC 不可用：{type(exc).__name__}', secrets))
 
-    # 2. 读取经理日报（支持 --manager-json 在表上线前直接试跑真实数据）
+    # 2. 拉取经理日报
     if manager_json_path:
         loaded = json.loads(Path(manager_json_path).read_text(encoding='utf-8'))
         if isinstance(loaded, dict):
@@ -264,36 +345,38 @@ def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, 
         else:
             bundle['manager_reports'] = loaded
         bundle['manager_reports_source'] = f'file:{Path(manager_json_path).name}'
-    elif director_token:
+    elif rpc_token:
         try:
             res = http_json(
                 'POST',
                 base_url + '/rest/v1/rpc/assessment_director_manager_reports',
                 api_key,
-                bearer_token=director_token,
-                payload={'p_from': month_start.isoformat(), 'p_to': as_of_date.isoformat()},
+                bearer_token=rpc_token,
+                payload={'p_from': fetch_start.isoformat(), 'p_to': as_of_date.isoformat()},
             )
-            bundle['manager_reports'] = (res or {}).get('rows') or []
+            rows = (res or {}).get('rows') if isinstance(res, dict) else res
+            bundle['manager_reports'] = rows if isinstance(rows, list) else []
             bundle['manager_reports_source'] = 'rpc:assessment_director_manager_reports'
         except (HTTPError, URLError, ValueError, OSError) as exc:
-            bundle['source_errors'].append(f'manager_daily_reports RPC 不可用：{type(exc).__name__}')
+            bundle['source_errors'].append(redact_secrets(f'manager_daily_reports RPC 不可用：{type(exc).__name__}', secrets))
 
-    # 3. 读取会议任务闭环摘要
+    # 3. 拉取会议任务闭环摘要
     if tasks_json_path:
         bundle['tasks_payload'] = json.loads(Path(tasks_json_path).read_text(encoding='utf-8'))
         bundle['tasks_source'] = f'file:{Path(tasks_json_path).name}'
-    elif director_token:
+    elif rpc_token:
         try:
-            bundle['tasks_payload'] = http_json(
+            res = http_json(
                 'POST',
                 base_url + '/rest/v1/rpc/assessment_director_tasks_list',
                 api_key,
-                bearer_token=director_token,
+                bearer_token=rpc_token,
                 payload={},
             )
+            bundle['tasks_payload'] = res if isinstance(res, dict) else {}
             bundle['tasks_source'] = 'rpc:assessment_director_tasks_list'
         except (HTTPError, URLError, ValueError, OSError) as exc:
-            bundle['source_errors'].append(f'tasks RPC 不可用：{type(exc).__name__}')
+            bundle['source_errors'].append(redact_secrets(f'tasks RPC 不可用：{type(exc).__name__}', secrets))
 
     return bundle
 
@@ -337,6 +420,35 @@ def load_fixture_bundle(fixture_path, manager_json_path=None, tasks_json_path=No
     return bundle
 
 
+def _collect_manager_names(bundle):
+    names = set(DEFAULT_MANAGER_NAMES)
+    for r in (bundle.get('manager_reports') or []):
+        if isinstance(r, dict):
+            m_name = str(r.get('manager_name') or '').strip()
+            if m_name:
+                names.add(m_name)
+    return names
+
+
+def classify_task_scope(task):
+    """
+    28 度任务确定性分类（28deg vs non_28deg）：
+    当 visibility == 'director_only' 且 (title 或 sourceTitle 命中非 28 度关键词)
+    且 title 不含任何 28 度内部保护词 -> 'non_28deg'；其余一律归为 '28deg'。
+    """
+    visibility = str(task.get('visibility') or 'team').strip()
+    if visibility != 'director_only':
+        return '28deg'
+    title = str(task.get('title') or '')
+    source_title = str(task.get('sourceTitle') or task.get('source_title') or '')
+    combined = title + '\n' + source_title
+    has_non_28 = any(kw in combined for kw in NON_28DEG_KEYWORDS)
+    has_protected = any(kw in title for kw in PROTECTED_28DEG_KEYWORDS)
+    if has_non_28 and not has_protected:
+        return 'non_28deg'
+    return '28deg'
+
+
 def _is_deposit_deal(deal):
     dept = str(deal.get('dept') or '').strip()
     category = str(deal.get('category') or '').strip()
@@ -345,84 +457,165 @@ def _is_deposit_deal(deal):
     return dept == '定金' or category == '定金' or product == '定金' or card_type == '定金'
 
 
-def _normalize_deals(bundle, as_of_date, staff_by_id, staff_by_name, show_deposit):
-    """
-    清洗并合并 wecom_deals 与未对账 report_deals：
-    - 剔除测试单（is_test=true 或测试账号）、撤销单（revoked_at/voided）；
-    - 普通定金按 settings.show_deposit 过滤（默认剔除），并单独保留透明统计。
-    """
-    month_start_str = as_of_date.replace(day=1).isoformat()
-    as_of_str = as_of_date.isoformat()
+def _coerce_single_deal(deal, origin, staff_by_id, staff_by_name):
+    day = str(deal.get('deal_date') or '')[:10]
+    if not day:
+        return None
+    staff_name = str(deal.get('staff_name') or '').strip()
+    if not staff_name and deal.get('staff_id') is not None:
+        member = staff_by_id.get(str(deal.get('staff_id')))
+        staff_name = member['name'] if member else ''
+    dept = str(deal.get('dept') or '').strip()
+    if not dept and staff_name in staff_by_name:
+        dept = DEPT_BY_ROLE.get(staff_by_name[staff_name].get('role', ''), '')
 
+    amount = to_optional_decimal(deal.get('amount'))
+    if amount is None and deal.get('amount_cents') is not None:
+        amount = to_decimal(deal.get('amount_cents')) / Decimal('100')
+    if amount is None or amount <= 0:
+        return None
+
+    product = str(deal.get('product') or deal.get('product_name') or deal.get('card_type') or '未标注').strip()
+    return {
+        'origin': origin,
+        'deal_date': day,
+        'dept': dept,
+        'staff_name': staff_name or '未署名',
+        'product': product,
+        'attribute': str(deal.get('attribute') or '').strip() or '未标注',
+        'amount': amount,
+        'is_reconciled': deal.get('is_reconciled'),
+        'is_test': deal.get('is_test') is True,
+        'revoked': bool(deal.get('revoked_at')) or deal.get('voided') is True,
+        'is_deposit': _is_deposit_deal(deal),
+    }
+
+
+def _normalize_deals(bundle, start_date, end_date, staff_by_id, staff_by_name, show_deposit):
+    """
+    清洗并合并区间 [start_date, end_date] 内的 wecom_deals 与未对账 report_deals：
+    - 防双计：跳过 is_reconciled=True 的 report_deals（已由 wecom_deals 承接）；
+    - 剔除测试单、撤销单；普通定金按 show_deposit 过滤并单独透明记录。
+    """
+    start_str = start_date.isoformat()
+    end_str = end_date.isoformat()
     test_names = {s['name'] for s in staff_by_name.values() if s.get('is_test') is True}
+
     included = []
+    wecom_clean = []
+    report_clean = []
+    unreconciled_report_deals = []
     excluded_test = []
     excluded_revoked = []
     excluded_deposit = []
 
-    def handle_one(deal, origin):
-        day = str(deal.get('deal_date') or '')[:10]
-        if not day or day < month_start_str or day > as_of_str:
-            return
-        staff_name = str(deal.get('staff_name') or '').strip()
-        if not staff_name and deal.get('staff_id') is not None:
-            member = staff_by_id.get(str(deal.get('staff_id')))
-            staff_name = member['name'] if member else ''
-        dept = str(deal.get('dept') or '').strip()
-        if not dept and staff_name in staff_by_name:
-            dept = DEPT_BY_ROLE.get(staff_by_name[staff_name].get('role', ''), '')
-
-        amount = to_optional_decimal(deal.get('amount'))
-        if amount is None and deal.get('amount_cents') is not None:
-            amount = to_decimal(deal.get('amount_cents')) / Decimal('100')
-        if amount is None or amount <= 0:
-            return
-
-        product = str(deal.get('product') or deal.get('product_name') or deal.get('card_type') or '未标注').strip()
-        record = {
-            'origin': origin,
-            'deal_date': day,
-            'dept': dept,
-            'staff_name': staff_name or '未署名',
-            'product': product,
-            'attribute': str(deal.get('attribute') or '').strip() or '未标注',
-            'amount': amount,
-        }
-
-        if deal.get('revoked_at') or deal.get('voided') is True:
+    def filter_record(record):
+        if record is None or record['deal_date'] < start_str or record['deal_date'] > end_str:
+            return False
+        if record['revoked']:
             excluded_revoked.append(record)
-            return
-        if deal.get('is_test') is True or staff_name in test_names:
+            return False
+        if record['is_test'] or record['staff_name'] in test_names:
             excluded_test.append(record)
-            return
-        if not show_deposit and _is_deposit_deal(deal):
+            return False
+        if not show_deposit and record['is_deposit']:
             excluded_deposit.append(record)
-            return
-        included.append(record)
+            return False
+        return True
 
-    # 若总监快照存在且包含未对账日合并结果，直接使用 snapshot deals 作为基准
-    snapshot = bundle.get('director_snapshot')
-    if isinstance(snapshot, dict) and isinstance(snapshot.get('deals'), list):
-        pending_set = set(bundle.get('report_pending_days') or [])
-        for deal in snapshot['deals']:
-            day = str(deal.get('deal_date') or '')[:10]
-            origin = 'report_deals_provisional' if day in pending_set or day == as_of_str else 'wecom_deals'
-            handle_one(deal, origin)
-    else:
-        for deal in bundle.get('wecom_deals') or []:
-            handle_one(deal, 'wecom_deals')
-        if isinstance(bundle.get('report_deals'), list):
-            for deal in bundle['report_deals']:
-                handle_one(deal, 'report_deals')
+    for raw in (bundle.get('wecom_deals') or []):
+        rec = _coerce_single_deal(raw, 'wecom_deals', staff_by_id, staff_by_name)
+        if filter_record(rec):
+            wecom_clean.append(rec)
+            included.append(rec)
 
-    return included, excluded_test, excluded_revoked, excluded_deposit
+    if isinstance(bundle.get('report_deals'), list):
+        for raw in bundle['report_deals']:
+            rec = _coerce_single_deal(raw, 'report_deals', staff_by_id, staff_by_name)
+            if not filter_record(rec):
+                continue
+            report_clean.append(rec)
+            if rec['is_reconciled'] is True:
+                # 已对账快报由 wecom_deals 承接，不重复计入业绩，仅保留参与跨日核账线索
+                continue
+            unreconciled_report_deals.append(rec)
+            included.append(rec)
+
+    return included, wecom_clean, report_clean, unreconciled_report_deals, excluded_test, excluded_revoked, excluded_deposit
+
+
+def _build_report_deals_reconciliation(as_of_date, wecom_deals_7d, report_deals_7d, unreconciled_deals, report_source):
+    """生成近 7 日 report_deals 与 wecom_deals 跨日核账线索及未对账快报清单。"""
+    window_start = (as_of_date - timedelta(days=7)).isoformat()
+    window_end = as_of_date.isoformat()
+
+    w_rows = [d for d in wecom_deals_7d if window_start <= d['deal_date'] <= window_end]
+    r_rows = [d for d in report_deals_7d if window_start <= d['deal_date'] <= window_end]
+
+    clues = []
+    # 1. 按 (dept, staff_name, deal_date) 对比笔数与金额
+    all_keys = sorted({(d['dept'], d['staff_name'], d['deal_date']) for d in w_rows} | {(d['dept'], d['staff_name'], d['deal_date']) for d in r_rows})
+    for dept, staff_name, day in all_keys:
+        w_sub = [d for d in w_rows if d['dept'] == dept and d['staff_name'] == staff_name and d['deal_date'] == day]
+        r_sub = [d for d in r_rows if d['dept'] == dept and d['staff_name'] == staff_name and d['deal_date'] == day]
+        if not r_sub:
+            continue
+        w_amt = sum((d['amount'] for d in w_sub), Decimal('0'))
+        r_amt = sum((d['amount'] for d in r_sub), Decimal('0'))
+        if len(r_sub) != len(w_sub) or r_amt != w_amt:
+            clue_type = 'same_day_count_or_amount_diff' if w_sub else 'report_only_unmatched'
+            clues.append({
+                'type': clue_type,
+                'dept': dept,
+                'staff_name': staff_name,
+                'deal_date': day,
+                'report_count': len(r_sub),
+                'report_amount': money_str(r_amt),
+                'wecom_count': len(w_sub),
+                'wecom_amount': money_str(w_amt),
+                'difference_report_minus_wecom': money_str(r_amt - w_amt),
+            })
+
+    # 2. 跨日日期差线索：同部门、同员工、同产品、同金额但不同日期
+    w_by_sig = defaultdict(list)
+    for d in w_rows:
+        w_by_sig[(d['dept'], d['staff_name'], d['product'], money_str(d['amount']))].append(d['deal_date'])
+    for r in r_rows:
+        sig = (r['dept'], r['staff_name'], r['product'], money_str(r['amount']))
+        w_dates = sorted(set(w_by_sig.get(sig, [])))
+        if r['deal_date'] not in w_dates and w_dates:
+            clues.append({
+                'type': 'cross_day_date_shift',
+                'dept': r['dept'],
+                'staff_name': r['staff_name'],
+                'product': r['product'],
+                'amount': money_str(r['amount']),
+                'report_date': r['deal_date'],
+                'wecom_dates': w_dates,
+            })
+
+    unrec_out = [
+        {
+            'deal_date': d['deal_date'],
+            'dept': d['dept'],
+            'staff_name': d['staff_name'],
+            'product': d['product'],
+            'amount': money_str(d['amount']),
+            'is_reconciled': bool(d['is_reconciled']) if d['is_reconciled'] is not None else False,
+        }
+        for d in unreconciled_deals
+    ]
+    return {
+        'source': report_source,
+        'window': {'from': window_start, 'to': window_end},
+        'total_report_deals_7d': len(r_rows),
+        'unreconciled_count': len(unrec_out),
+        'unreconciled_report_deals': unrec_out,
+        'cross_day_clues': clues,
+    }
 
 
 def _extract_dept_targets(targets, period_key, settings_map):
-    """
-    提取已锁部门目标，严格避免 period='2026-12' 与 period=NULL 重复累加。
-    2026-12 主锁口径：100%=123,100 / 130%=160,030 / 140%=172,340（与 targets 及 settings.total_target 对齐）。
-    """
     dept_target_140 = {}
     for dept_info in DEPARTMENTS:
         dept = dept_info['dept']
@@ -446,7 +639,6 @@ def _extract_dept_targets(targets, period_key, settings_map):
         if chosen is not None:
             dept_target_140[dept] = to_decimal(chosen['target_value'])
 
-    # 从 140% 主锁目标反推 100% 基准（2026-12 标准为 123,100 / 172,340）
     dept_tiers = {}
     for dept_info in DEPARTMENTS:
         dept = dept_info['dept']
@@ -457,20 +649,18 @@ def _extract_dept_targets(targets, period_key, settings_map):
         else:
             baseline = None
         if baseline is not None:
-            t100 = baseline
-            t130 = (baseline * Decimal('130') / Decimal('100')).quantize(Decimal('0.01'))
-            t140 = dept_target_140.get(dept, (baseline * Decimal('140') / Decimal('100')).quantize(Decimal('0.01')))
-            dept_tiers[dept] = {100: t100, 130: t130, 140: t140}
+            dept_tiers[dept] = {
+                100: baseline,
+                130: (baseline * Decimal('130') / Decimal('100')).quantize(Decimal('0.01')),
+                140: dept_target_140.get(dept, (baseline * Decimal('140') / Decimal('100')).quantize(Decimal('0.01'))),
+            }
         else:
             dept_tiers[dept] = {100: None, 130: None, 140: None}
 
     total_tiers = {}
     for tier in TARGET_TIERS:
         vals = [dept_tiers[d['dept']][tier] for d in DEPARTMENTS]
-        if all(v is not None for v in vals):
-            total_tiers[tier] = sum(vals, Decimal('0'))
-        else:
-            total_tiers[tier] = None
+        total_tiers[tier] = sum(vals, Decimal('0')) if all(v is not None for v in vals) else None
 
     settings_total = to_optional_decimal(settings_map.get('total_target'))
     director_ref = None
@@ -483,7 +673,6 @@ def _extract_dept_targets(targets, period_key, settings_map):
             },
             'total_140': money_str((DIRECTOR_REF_BASELINE_202612 * Decimal('140') / Decimal('100') * Decimal('2')).quantize(Decimal('0.01'))),
         }
-
     return dept_tiers, total_tiers, settings_total, director_ref
 
 
@@ -513,30 +702,22 @@ def _build_tier_metrics(actual, tier_map, remaining_days):
 
 
 def _compute_zero_streaks(deal_dates, as_of_date, month_start):
-    """
-    同时返回两个精确口径，避免晨报误报昨日已开单员工：
-    - days_since_last_deal：相对 as_of_date 距最近成交日天数（当月无单则从月初起算）
-    - completed_days_zero_streak：若 as_of_date 已有成交则为 0；否则截至 yesterday 连续 0 单完整自然日数
-    """
     if not deal_dates:
         since_month_start = max(0, (as_of_date - month_start).days)
         return None, since_month_start, since_month_start
-
     last_day = max(deal_dates)
     days_since_last = max(0, (as_of_date - last_day).days)
     if last_day == as_of_date:
         streak_completed = 0
     else:
-        yesterday = as_of_date - timedelta(days=1)
-        streak_completed = max(0, (yesterday - last_day).days)
+        streak_completed = max(0, ((as_of_date - timedelta(days=1)) - last_day).days)
     return last_day.isoformat(), days_since_last, streak_completed
 
 
-def _build_section_1_performance(as_of_date, month_start, days_in_month, remaining_days, staff_rows, deals, targets, period_key, settings_map):
+def _build_section_1_performance(as_of_date, month_start, days_in_month, remaining_days, staff_rows, mtd_deals, targets, period_key, settings_map, manager_names):
     yesterday_str = (as_of_date - timedelta(days=1)).isoformat()
     as_of_str = as_of_date.isoformat()
     time_progress_pct, time_progress_display = fmt_pct(Decimal(as_of_date.day), Decimal(days_in_month))
-
     dept_tiers, total_tiers, settings_total, director_ref = _extract_dept_targets(targets, period_key, settings_map)
 
     person_goals_by_id = {}
@@ -551,11 +732,11 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
             if val is not None:
                 person_goals_by_id[str(t['staff_id'])] = val
 
-    # 聚合部门与个人实绩（普通定金按 show_deposit 开关决定是否计入全馆与员工；部门列单列普通定金）
     dept_stats = {d['dept']: {'today': Decimal('0'), 'yesterday': Decimal('0'), 'mtd': Decimal('0'), 'count': 0, 'today_count': 0} for d in DEPARTMENTS}
     deposit_stats = {'today': Decimal('0'), 'yesterday': Decimal('0'), 'mtd': Decimal('0'), 'count': 0, 'today_count': 0}
     person_deals = defaultdict(list)
-    for deal in deals:
+
+    for deal in mtd_deals:
         dept = deal['dept']
         amt = deal['amount']
         if dept in dept_stats:
@@ -575,7 +756,6 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
                 deposit_stats['today_count'] += 1
             if deal['deal_date'] == yesterday_str:
                 deposit_stats['yesterday'] += amt
-            # 归属到员工本人所属部门的个人实绩（对齐 boss-m.js depositsByStaff 逻辑）
             for member in staff_rows:
                 if member.get('is_test') is not True and str(member.get('name') or '').strip() == deal['staff_name'] and member.get('role') in DEPT_BY_ROLE:
                     person_deals[(DEPT_BY_ROLE[member['role']], deal['staff_name'])].append(deal)
@@ -602,15 +782,11 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
             'tiers': _build_tier_metrics(st['mtd'], dept_tiers[dept], remaining_days),
         }
 
-    # 员工个人明细（严格排除 is_test=true）
     staff_out = []
     for member in staff_rows:
-        if member.get('is_test') is True:
+        if member.get('is_test') is True or member.get('role') not in DEPT_BY_ROLE:
             continue
-        role = member.get('role')
-        if role not in DEPT_BY_ROLE:
-            continue
-        dept = DEPT_BY_ROLE[role]
+        dept = DEPT_BY_ROLE[member['role']]
         name = str(member.get('name') or '').strip()
         deals_list = person_deals.get((dept, name), [])
         if member.get('active') is not True and not deals_list:
@@ -620,25 +796,19 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
         mtd_amt = sum((x['amount'] for x in deals_list), Decimal('0'))
         deal_dates = [date.fromisoformat(x['deal_date']) for x in deals_list]
         last_deal, days_since, completed_zero_streak = _compute_zero_streaks(deal_dates, as_of_date, month_start)
-
-        # targets 中个人 2026-12 业绩目标当前已按 140% 口径录入（总和 343,000 ≈ 344,680）
         goal_140 = person_goals_by_id.get(str(member.get('id')))
         if goal_140 is not None and goal_140 > 0:
             baseline = (goal_140 * Decimal('100') / Decimal('140')).quantize(Decimal('0.01'))
-            tier_map = {
-                100: baseline,
-                130: (baseline * Decimal('130') / Decimal('100')).quantize(Decimal('0.01')),
-                140: goal_140,
-            }
+            tier_map = {100: baseline, 130: (baseline * Decimal('130') / Decimal('100')).quantize(Decimal('0.01')), 140: goal_140}
         else:
             tier_map = {100: None, 130: None, 140: None}
-
         staff_out.append({
             'staff_id': str(member.get('id')),
             'name': name,
             'dept': dept,
-            'role': role,
+            'role': member['role'],
             'active': member.get('active') is True,
+            'is_manager': name in manager_names,
             'today_sales': money_str(today_amt),
             'yesterday_sales': money_str(yesterday_amt),
             'mtd_sales': money_str(mtd_amt),
@@ -651,7 +821,6 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
         })
 
     staff_out.sort(key=lambda item: (item['dept'], -to_decimal(item['mtd_sales']), item['name']))
-
     return {
         'period': period_key,
         'as_of_date': as_of_str,
@@ -677,7 +846,7 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
     }
 
 
-def _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, included_deals, dept_tiers):
+def _build_section_2_manager_reconciliation(as_of_date, bundle, mtd_deals, dept_tiers, manager_names):
     reports = bundle.get('manager_reports')
     if reports is None:
         return {
@@ -686,21 +855,20 @@ def _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, inc
             'message': '待补数：未获取到经理日报数据',
             'reconciliation_items': [],
             'discrepancy_count': 0,
+            'manager_report_submission': [],
             'managers': {},
         }
 
-    # 按 (dept, date) 组织系统逐单实绩与线索
+    yesterday_str = (as_of_date - timedelta(days=1)).isoformat()
+    as_of_str = as_of_date.isoformat()
+
     sys_by_dept_date = defaultdict(list)
-    for deal in included_deals:
+    for deal in mtd_deals:
         sys_by_dept_date[(deal['dept'], deal['deal_date'])].append(deal)
 
     def sys_mtd_until(dept, end_day_str):
-        return sum(
-            (d['amount'] for d in included_deals if d['dept'] == dept and d['deal_date'] <= end_day_str),
-            Decimal('0'),
-        )
+        return sum((d['amount'] for d in mtd_deals if d['dept'] == dept and d['deal_date'] <= end_day_str), Decimal('0'))
 
-    # 按 (manager_name, report_date) 排序
     sorted_reports = sorted(
         [r for r in reports if isinstance(r, dict)],
         key=lambda r: (str(r.get('report_date') or ''), str(r.get('dept') or ''), str(r.get('manager_name') or '')),
@@ -710,30 +878,31 @@ def _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, inc
     discrepancy_count = 0
     recent_3d_start = (as_of_date - timedelta(days=3)).isoformat()
     recent_5d_days = [(as_of_date - timedelta(days=i)).isoformat() for i in range(1, 6)]
-
     reports_by_manager = defaultdict(list)
-    for r in sorted_reports:
-        reports_by_manager[str(r.get('manager_name') or '')].append(r)
 
+    for r in sorted_reports:
         dept = str(r.get('dept') or '')
         m_name = str(r.get('manager_name') or '')
-        r_date = str(r.get('report_date') or '')[:10]
-        if not dept or not r_date:
+        r_date_str = str(r.get('report_date') or '')[:10]
+        if not dept or not r_date_str:
             continue
+        reports_by_manager[m_name].append(r)
 
-        day_deals = sys_by_dept_date.get((dept, r_date), [])
+        r_day = date.fromisoformat(r_date_str)
+        plan_target_date = (r_day + timedelta(days=1)).isoformat()
+        plan_is_today = (plan_target_date == as_of_str)
+
+        day_deals = sys_by_dept_date.get((dept, r_date_str), [])
         sys_daily = sum((d['amount'] for d in day_deals), Decimal('0'))
         self_daily = to_optional_decimal(r.get('self_daily_sales'))
         daily_diff = (self_daily - sys_daily) if self_daily is not None else None
 
-        sys_mtd = sys_mtd_until(dept, r_date)
+        sys_mtd = sys_mtd_until(dept, r_date_str)
         self_mtd = to_optional_decimal(r.get('self_mtd_sales'))
         mtd_diff = (self_mtd - sys_mtd) if self_mtd is not None else None
 
         tier_map = dept_tiers.get(dept, {})
-        locked_140 = tier_map.get(140)
-        locked_130 = tier_map.get(130)
-        locked_100 = tier_map.get(100)
+        locked_140, locked_130, locked_100 = tier_map.get(140), tier_map.get(130), tier_map.get(100)
         self_target = to_optional_decimal(r.get('self_monthly_target'))
         target_diff_140 = (self_target - locked_140) if (self_target is not None and locked_140 is not None) else None
 
@@ -746,9 +915,11 @@ def _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, inc
             for d in sorted(day_deals, key=lambda x: (-x['amount'], x['staff_name']))
         ]
         reconciliation_items.append({
-            'report_date': r_date,
+            'report_date': r_date_str,
             'dept': dept,
             'manager_name': m_name,
+            'tomorrow_plan_target_date': plan_target_date,
+            'tomorrow_plan_is_today': plan_is_today,
             'has_discrepancy': has_diff,
             'daily_sales_check': {
                 'manager_reported': money_str(self_daily),
@@ -774,30 +945,50 @@ def _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, inc
             },
         })
 
-    # 汇总冯迪、傅岩珂近 3 天工作类型分布、最新今日工作/明日计划与缺报提示
+    dept_by_manager = {d['manager_name']: d['dept'] for d in DEPARTMENTS}
+    for r in sorted_reports:
+        m_name = str(r.get('manager_name') or '').strip()
+        if m_name and m_name not in dept_by_manager:
+            dept_by_manager[m_name] = str(r.get('dept') or '')
+
     managers_summary = {}
-    for d_info in DEPARTMENTS:
-        m_name = d_info['manager_name']
-        dept = d_info['dept']
+    manager_submission = []
+    for m_name in sorted(manager_names, key=lambda n: (dept_by_manager.get(n, 'ZZ'), n)):
+        dept = dept_by_manager.get(m_name, '')
         m_rows = reports_by_manager.get(m_name, [])
         reported_dates = {str(r.get('report_date') or '')[:10] for r in m_rows}
-        recent_rows = [r for r in m_rows if recent_3d_start <= str(r.get('report_date') or '')[:10] <= as_of_date.isoformat()]
+        recent_rows = [r for r in m_rows if recent_3d_start <= str(r.get('report_date') or '')[:10] <= as_of_str]
         wt_counter = Counter()
         for r in recent_rows:
             for wt in (r.get('work_types') or []):
                 wt_counter[str(wt)] += 1
         latest = m_rows[-1] if m_rows else None
+        latest_date = str(latest.get('report_date') or '')[:10] if latest else None
+        latest_plan_target = (date.fromisoformat(latest_date) + timedelta(days=1)).isoformat() if latest_date else None
+        latest_plan_is_today = (latest_plan_target == as_of_str) if latest_plan_target else False
+        submitted_yesterday = yesterday_str in reported_dates
         missing_recent = [day for day in sorted(recent_5d_days) if day not in reported_dates]
+
+        manager_submission.append({
+            'manager_name': m_name,
+            'dept': dept,
+            'yesterday_date': yesterday_str,
+            'submitted_yesterday': submitted_yesterday,
+            'latest_report_date': latest_date,
+        })
         managers_summary[m_name] = {
             'dept': dept,
             'total_reports': len(m_rows),
-            'latest_report_date': str(latest.get('report_date') or '')[:10] if latest else None,
-            'reported_today': as_of_date.isoformat() in reported_dates,
+            'latest_report_date': latest_date,
+            'submitted_yesterday': submitted_yesterday,
+            'reported_today': as_of_str in reported_dates,
             'missing_recent_5d': missing_recent,
             'recent_3d_report_count': len(recent_rows),
             'recent_3d_work_type_distribution': dict(wt_counter.most_common()),
             'latest_today_work': mask_phone(latest.get('today_work') or '') if latest else '',
             'latest_tomorrow_plan': mask_phone(latest.get('tomorrow_plan') or '') if latest else '',
+            'tomorrow_plan_target_date': latest_plan_target,
+            'tomorrow_plan_is_today': latest_plan_is_today,
             'latest_saturation': latest.get('saturation') if latest else None,
             'latest_estimated_hours': latest.get('estimated_hours') if latest else None,
             'latest_item_count': latest.get('item_count') if latest else None,
@@ -809,19 +1000,18 @@ def _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, inc
         'report_count': len(reconciliation_items),
         'discrepancy_count': discrepancy_count,
         'note': '双向复核绝不自动覆盖任何一方；差额≠0 项需管理层与当事人核对原始凭证。',
+        'manager_report_submission': manager_submission,
         'reconciliation_items': reconciliation_items,
         'managers': managers_summary,
     }
 
 
-def _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, worklogs, perf_staff):
+def _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, worklogs, perf_staff, manager_names):
     yesterday_str = (as_of_date - timedelta(days=1)).isoformat()
     as_of_str = as_of_date.isoformat()
     month_start_str = month_start.isoformat()
-    # 统计分母为截至昨日的完整自然日（避免晨报把今日尚未填报计为漏填）
     expected_fill_days = max(1, (as_of_date - month_start).days)
 
-    # 同一员工同日去重取最后一行（对齐 boss-m.js summarizeWork）
     dedup_logs = {}
     for row in worklogs:
         s_name = str(row.get('staff_name') or '').strip()
@@ -854,6 +1044,7 @@ def _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, worklo
         name = str(member['name']).strip()
         role = member['role']
         dept = DEPT_BY_ROLE[role]
+        is_manager = name in manager_names
         m = metrics_by_staff.get(name, {})
         filled_days = days_by_staff.get(name, set())
         filled_completed_days = len([d for d in filled_days if d < as_of_str])
@@ -863,48 +1054,35 @@ def _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, worklo
         perf = perf_by_name.get(name) or {}
         mtd_sales = to_decimal(perf.get('mtd_sales'))
         zero_streak = int(perf.get('completed_days_zero_streak') or 0)
-
         metric_dict = {k: money_str(m.get(k, Decimal('0'))) for k in WORKLOAD_COLUMNS_BY_ROLE[role]}
         flags = []
 
-        if not filed_yesterday:
-            flags.append('昨日漏填日报')
-            missed_yesterday.append({'name': name, 'dept': dept})
-        if fill_rate < LOW_FILL_RATE_THRESHOLD:
-            flags.append('月填报率偏低')
-            low_fill_rate.append({'name': name, 'dept': dept, 'filled_days': filled_completed_days, 'expected_days': expected_fill_days, 'fill_rate': str(fill_rate)})
-        if zero_streak >= ZERO_DEAL_ALERT_DAYS:
-            flags.append(f'连续{zero_streak}日0单')
-            zero_deal_alerts.append({'name': name, 'dept': dept, 'completed_days_zero_streak': zero_streak, 'last_deal_date': perf.get('last_deal_date')})
+        # 经理与一线分口径：所有一线过程与 0 单告警严格排除部门经理
+        if not is_manager:
+            if not filed_yesterday:
+                flags.append('昨日漏填日报')
+                missed_yesterday.append({'name': name, 'dept': dept})
+            if fill_rate < LOW_FILL_RATE_THRESHOLD:
+                flags.append('月填报率偏低')
+                low_fill_rate.append({'name': name, 'dept': dept, 'filled_days': filled_completed_days, 'expected_days': expected_fill_days, 'fill_rate': str(fill_rate)})
+            if zero_streak >= ZERO_DEAL_ALERT_DAYS:
+                flags.append(f'连续{zero_streak}日0单')
+                zero_deal_alerts.append({'name': name, 'dept': dept, 'completed_days_zero_streak': zero_streak, 'last_deal_date': perf.get('last_deal_date')})
 
-        th = HIGH_ACTIVITY_LOW_SALES_THRESHOLDS[role]
-        is_high_activity = False
-        if role == 'sales':
-            is_high_activity = (
-                m.get('资源', Decimal('0')) >= th['resource_min']
-                or m.get('电话', Decimal('0')) >= th['phone_min']
-                or m.get('到访', Decimal('0')) >= th['visit_min']
-            )
-        else:
-            is_high_activity = (
-                m.get('资源', Decimal('0')) >= th['resource_min']
-                or m.get('电话', Decimal('0')) >= th['phone_min']
-                or m.get('体验课', Decimal('0')) >= th['trial_min']
-                or m.get('私教课', Decimal('0')) >= th['private_min']
-            )
-        if is_high_activity and mtd_sales < th['sales_max']:
-            flags.append('高过程低成交')
-            high_activity_low_sales.append({
-                'name': name,
-                'dept': dept,
-                'mtd_sales': money_str(mtd_sales),
-                'metrics': metric_dict,
-            })
+            th = HIGH_ACTIVITY_LOW_SALES_THRESHOLDS[role]
+            if role == 'sales':
+                is_high = m.get('资源', Decimal('0')) >= th['resource_min'] or m.get('电话', Decimal('0')) >= th['phone_min'] or m.get('到访', Decimal('0')) >= th['visit_min']
+            else:
+                is_high = m.get('资源', Decimal('0')) >= th['resource_min'] or m.get('电话', Decimal('0')) >= th['phone_min'] or m.get('体验课', Decimal('0')) >= th['trial_min'] or m.get('私教课', Decimal('0')) >= th['private_min']
+            if is_high and mtd_sales < th['sales_max']:
+                flags.append('高过程低成交')
+                high_activity_low_sales.append({'name': name, 'dept': dept, 'mtd_sales': money_str(mtd_sales), 'metrics': metric_dict})
 
         staff_funnel.append({
             'name': name,
             'dept': dept,
             'role': role,
+            'is_manager': is_manager,
             'filled_days_total': len(filled_days),
             'filled_completed_days': filled_completed_days,
             'expected_completed_days': expected_fill_days,
@@ -918,16 +1096,13 @@ def _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, worklo
 
     dept_totals = {}
     for d in DEPARTMENTS:
-        dept = d['dept']
-        role = d['role']
+        dept, role = d['dept'], d['role']
         rows = [r for r in staff_funnel if r['dept'] == dept]
-        totals = {}
-        for col in WORKLOAD_COLUMNS_BY_ROLE[role]:
-            totals[col] = money_str(sum((to_decimal(r['metrics'].get(col)) for r in rows), Decimal('0')))
-        dept_totals[dept] = totals
+        dept_totals[dept] = {col: money_str(sum((to_decimal(r['metrics'].get(col)) for r in rows), Decimal('0'))) for col in WORKLOAD_COLUMNS_BY_ROLE[role]}
 
     return {
         'expected_completed_days': expected_fill_days,
+        'excluded_manager_names': sorted(manager_names),
         'department_totals': dept_totals,
         'staff': staff_funnel,
         'alerts': {
@@ -945,31 +1120,58 @@ def _build_section_4_tasks(as_of_date, bundle):
         return {
             'status': 'pending_data',
             'source': bundle.get('tasks_source', 'unavailable'),
-            'message': '待补数：未提供总监只读令牌或任务导出文件（assessment_private.tasks 受 RLS 保护，匿名 key 无权读取）',
+            'message': '待补数：未提供受控令牌或任务导出文件（assessment_private.tasks 受 RLS 保护）',
+            'excluded_non_28deg_count': 0,
             'counts': None,
             'highlights': [],
         }
 
-    tasks = payload.get('tasks') or []
+    raw_tasks = payload.get('tasks') or []
+    tasks_28 = []
+    excluded_non_28deg_count = 0
+    for task in raw_tasks:
+        if not isinstance(task, dict):
+            continue
+        if classify_task_scope(task) == 'non_28deg':
+            excluded_non_28deg_count += 1
+        else:
+            tasks_28.append(task)
+
     as_of_str = as_of_date.isoformat()
-    open_tasks = [t for t in tasks if t.get('status') == 'open']
+    done_7d_start = (as_of_date - timedelta(days=6)).isoformat()
+    open_tasks = [t for t in tasks_28 if t.get('status') == 'open']
     overdue_tasks = [t for t in open_tasks if t.get('isOverdue') is True or (t.get('dueDate') and str(t['dueDate'])[:10] < as_of_str)]
-    pending_review = [t for t in tasks if t.get('status') == 'pending_review']
-    draft_tasks = [t for t in tasks if t.get('status') == 'draft']
+    pending_review = [t for t in tasks_28 if t.get('status') == 'pending_review']
+    draft_tasks = [t for t in tasks_28 if t.get('status') == 'draft']
     urgent_drafts = [
         t for t in draft_tasks
         if (t.get('dueDate') and str(t['dueDate'])[:10] <= (as_of_date + timedelta(days=1)).isoformat())
         or to_decimal(t.get('draftAgeHours')) >= Decimal('48')
     ]
+    done_7d_tasks = [
+        t for t in tasks_28
+        if t.get('status') == 'done' and t.get('closedAt') and str(t['closedAt'])[:10] >= done_7d_start
+    ]
+    # 当未提供 tasks 列表仅给 counts 时回退 counts，否则一律按 28deg 过滤后重新计数
     counts_raw = payload.get('counts') or {}
-    counts = {
-        'open': counts_raw.get('open', len(open_tasks)),
-        'overdue': counts_raw.get('overdue', len(overdue_tasks)),
-        'pending_review': counts_raw.get('pendingReview', len(pending_review)),
-        'draft': counts_raw.get('draft', len(draft_tasks)),
-        'urgent_or_stale_draft': counts_raw.get('staleDraft48h', len(urgent_drafts)),
-        'done_7d': counts_raw.get('done7d', 0),
-    }
+    if raw_tasks:
+        counts = {
+            'open': len(open_tasks),
+            'overdue': len(overdue_tasks),
+            'pending_review': len(pending_review),
+            'draft': len(draft_tasks),
+            'urgent_or_stale_draft': len(urgent_drafts),
+            'done_7d': len(done_7d_tasks),
+        }
+    else:
+        counts = {
+            'open': counts_raw.get('open', 0),
+            'overdue': counts_raw.get('overdue', 0),
+            'pending_review': counts_raw.get('pendingReview', 0),
+            'draft': counts_raw.get('draft', 0),
+            'urgent_or_stale_draft': counts_raw.get('staleDraft48h', 0),
+            'done_7d': counts_raw.get('done7d', 0),
+        }
 
     highlights = []
     for label, group in (
@@ -981,7 +1183,7 @@ def _build_section_4_tasks(as_of_date, bundle):
         for t in group[:5]:
             highlights.append({
                 'category': label,
-                'title': str(t.get('title') or ''),
+                'title': mask_phone(t.get('title') or ''),
                 'assignee_name': str(t.get('assigneeName') or '未指派'),
                 'due_date': t.get('dueDate'),
                 'visibility': t.get('visibility') or 'team',
@@ -990,12 +1192,175 @@ def _build_section_4_tasks(as_of_date, bundle):
     return {
         'status': 'ok',
         'source': bundle.get('tasks_source', 'unknown'),
+        'excluded_non_28deg_count': excluded_non_28deg_count,
         'counts': counts,
         'highlights': highlights,
     }
 
 
-def _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revoked, excluded_deposit, sec2, sec4):
+def _build_weekly_review(as_of_date, staff_rows, all_included_deals, worklogs, sec2, sec4, manager_names):
+    """周复盘窗口：[as_of_date - 7d, as_of_date - 1d] 已完成 7 个自然日。"""
+    w_start = as_of_date - timedelta(days=7)
+    w_end = as_of_date - timedelta(days=1)
+    days_list = [(w_start + timedelta(days=i)).isoformat() for i in range(7)]
+    w_start_str, w_end_str = w_start.isoformat(), w_end.isoformat()
+
+    week_deals = [d for d in all_included_deals if w_start_str <= d['deal_date'] <= w_end_str]
+    total_sales = sum((d['amount'] for d in week_deals), Decimal('0'))
+    total_count = len(week_deals)
+
+    dept_summary = {}
+    for d_info in DEPARTMENTS:
+        dept = d_info['dept']
+        sub = [x for x in week_deals if x['dept'] == dept]
+        amt = sum((x['amount'] for x in sub), Decimal('0'))
+        dept_summary[dept] = {
+            'sales': money_str(amt),
+            'deal_count': len(sub),
+            'avg_ticket': money_str((amt / Decimal(len(sub))).quantize(Decimal('0.01')) if sub else None),
+        }
+
+    daily_breakdown = []
+    for day in days_list:
+        day_all = [x for x in week_deals if x['deal_date'] == day]
+        row = {
+            'date': day,
+            'total_sales': money_str(sum((x['amount'] for x in day_all), Decimal('0'))),
+            'total_deal_count': len(day_all),
+        }
+        for d_info in DEPARTMENTS:
+            dept = d_info['dept']
+            d_sub = [x for x in day_all if x['dept'] == dept]
+            row[dept] = money_str(sum((x['amount'] for x in d_sub), Decimal('0')))
+            row[f'{dept}_count'] = len(d_sub)
+        daily_breakdown.append(row)
+
+    # 7 日过程漏斗汇总（按员工去重）
+    dedup_logs = {}
+    for row in worklogs:
+        s_name = str(row.get('staff_name') or '').strip()
+        day = str(row.get('log_date') or '')[:10]
+        if s_name and w_start_str <= day <= w_end_str:
+            dedup_logs[(s_name, day)] = row
+    wl_by_staff = defaultdict(lambda: defaultdict(Decimal))
+    for (s_name, _day), row in dedup_logs.items():
+        metrics = row.get('metrics') or {}
+        if isinstance(metrics, dict):
+            for k, v in metrics.items():
+                dec = to_optional_decimal(v)
+                if dec is not None and dec >= 0:
+                    wl_by_staff[s_name][k] += dec
+
+    # 7 日一线员工榜（严格排除经理）
+    frontline_ranking = []
+    for member in staff_rows:
+        if member.get('is_test') is True or member.get('active') is not True or member.get('role') not in DEPT_BY_ROLE:
+            continue
+        name = str(member.get('name') or '').strip()
+        if name in manager_names:
+            continue
+        role = member['role']
+        dept = DEPT_BY_ROLE[role]
+        p_deals = [x for x in week_deals if x['dept'] == dept and x['staff_name'] == name]
+        sales = sum((x['amount'] for x in p_deals), Decimal('0'))
+        m = wl_by_staff.get(name, {})
+        frontline_ranking.append({
+            'name': name,
+            'dept': dept,
+            'sales': money_str(sales),
+            'deal_count': len(p_deals),
+            'process': {k: money_str(m.get(k, Decimal('0'))) for k in WORKLOAD_COLUMNS_BY_ROLE[role]},
+        })
+    frontline_ranking.sort(key=lambda x: (-to_decimal(x['sales']), -x['deal_count'], x['name']))
+
+    frontline_top3 = frontline_ranking[:3]
+    frontline_zero_deal = [{'name': x['name'], 'dept': x['dept']} for x in frontline_ranking if x['deal_count'] == 0]
+    frontline_process_totals = {
+        '电话': money_str(sum((to_decimal(x['process'].get('电话')) for x in frontline_ranking), Decimal('0'))),
+        '资源': money_str(sum((to_decimal(x['process'].get('资源')) for x in frontline_ranking), Decimal('0'))),
+        '到访': money_str(sum((to_decimal(x['process'].get('到访')) for x in frontline_ranking), Decimal('0'))),
+        '体验课': money_str(sum((to_decimal(x['process'].get('体验课')) for x in frontline_ranking), Decimal('0'))),
+        'deals': sum(x['deal_count'] for x in frontline_ranking),
+        'sales': money_str(sum((to_decimal(x['sales']) for x in frontline_ranking), Decimal('0'))),
+    }
+
+    # 7 日经理日报覆盖率与 work_types 分布
+    mgr_coverage = []
+    week_recon_items = [x for x in (sec2.get('reconciliation_items') or []) if w_start_str <= x['report_date'] <= w_end_str]
+    mgr_wt_by_name = defaultdict(Counter)
+    mgr_dates_by_name = defaultdict(set)
+    for r in (sec2.get('_raw_reports') or []):
+        day = str(r.get('report_date') or '')[:10]
+        m_name = str(r.get('manager_name') or '').strip()
+        if w_start_str <= day <= w_end_str and m_name:
+            mgr_dates_by_name[m_name].add(day)
+            for wt in (r.get('work_types') or []):
+                mgr_wt_by_name[m_name][str(wt)] += 1
+
+    dept_by_mgr = {d['manager_name']: d['dept'] for d in DEPARTMENTS}
+    for m_name in sorted(manager_names):
+        dept = dept_by_mgr.get(m_name, '')
+        submitted_cnt = len(mgr_dates_by_name.get(m_name, set()))
+        rate_num, rate_disp = fmt_pct(Decimal(submitted_cnt), Decimal(7))
+        mgr_coverage.append({
+            'manager_name': m_name,
+            'dept': dept,
+            'submitted_days': submitted_cnt,
+            'expected_days': 7,
+            'coverage_pct': rate_num,
+            'coverage_display': rate_disp,
+            'work_type_distribution': dict(mgr_wt_by_name[m_name].most_common()),
+            'dept_7d_sales': dept_summary.get(dept, {}).get('sales', '0'),
+            'dept_7d_deal_count': dept_summary.get(dept, {}).get('deal_count', 0),
+        })
+
+    # 7 日双向核账汇总
+    daily_diff_items = [x for x in week_recon_items if x['daily_sales_check']['matched'] is False]
+    mtd_diff_items = [x for x in week_recon_items if x['mtd_sales_check']['matched'] is False]
+    target_diff_items = [x for x in week_recon_items if x['monthly_target_check']['matched_locked_140'] is False]
+
+    tasks_counts = sec4.get('counts') or {}
+    return {
+        'window': {'from': w_start_str, 'to': w_end_str},
+        'total_sales': money_str(total_sales),
+        'total_deal_count': total_count,
+        'avg_ticket': money_str((total_sales / Decimal(total_count)).quantize(Decimal('0.01')) if total_count else None),
+        'departments': dept_summary,
+        'daily_breakdown': daily_breakdown,
+        'frontline_ranking': frontline_ranking,
+        'frontline_top3': frontline_top3,
+        'frontline_zero_deal': frontline_zero_deal,
+        'frontline_process_totals': frontline_process_totals,
+        'manager_coverage': mgr_coverage,
+        'reconciliation_summary': {
+            'daily_diff_days': len({x['report_date'] for x in daily_diff_items}),
+            'mtd_diff_days': len({x['report_date'] for x in mtd_diff_items}),
+            'target_diff_days': len({x['report_date'] for x in target_diff_items}),
+            'daily_diff_details': [
+                f'{x["report_date"]} {x["dept"]}·{x["manager_name"]} 差 {fmt_money(x["daily_sales_check"]["difference_manager_minus_system"])}元'
+                for x in daily_diff_items
+            ],
+            'mtd_diff_details': [
+                f'{x["report_date"]} {x["dept"]}·{x["manager_name"]} 差 {fmt_money(x["mtd_sales_check"]["difference_manager_minus_system"])}元'
+                for x in mtd_diff_items
+            ],
+            'target_diff_details': [
+                f'{x["report_date"]} {x["dept"]}·{x["manager_name"]} 差 {fmt_money(x["monthly_target_check"]["difference_vs_locked_140"])}元'
+                for x in target_diff_items
+            ],
+        },
+        'tasks_summary': {
+            'status': sec4['status'],
+            'done7d': tasks_counts.get('done_7d', 0) if sec4['status'] == 'ok' else None,
+            'overdue': tasks_counts.get('overdue', 0) if sec4['status'] == 'ok' else None,
+            'pendingReview': tasks_counts.get('pending_review', 0) if sec4['status'] == 'ok' else None,
+            'urgentDrafts': tasks_counts.get('urgent_or_stale_draft', 0) if sec4['status'] == 'ok' else None,
+            'excluded_non_28deg_count': sec4.get('excluded_non_28deg_count', 0),
+        },
+    }
+
+
+def _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revoked, excluded_deposit, sec2, sec4, rd_recon, manager_sync_status, manager_sync_error):
     yesterday_str = (as_of_date - timedelta(days=1)).isoformat()
     meta_rows = bundle.get('wecom_sync_meta') or []
     deals_meta = next((m for m in meta_rows if m.get('key') == 'deals_last_sync'), None)
@@ -1003,10 +1368,8 @@ def _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revok
     deals_synced_at = deals_meta_val.get('synced_at') or (deals_meta or {}).get('updated_at')
     wecom_deals = bundle.get('wecom_deals') or []
     latest_deal_date = max((str(d.get('deal_date') or '')[:10] for d in wecom_deals), default=None)
-
     worklogs = bundle.get('worklogs') or []
     latest_worklog_date = max((str(w.get('log_date') or '')[:10] for w in worklogs), default=None)
-
     manager_reports = bundle.get('manager_reports')
     latest_mgr_date = (
         max((str(r.get('report_date') or '')[:10] for r in manager_reports if isinstance(r, dict)), default=None)
@@ -1015,97 +1378,59 @@ def _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revok
 
     sources = []
 
-    # 1. wecom_deals
     if not wecom_deals:
-        s_status, s_note = 'pending_data', '待补数：当月无 wecom_deals 记录'
+        s_status, s_note = 'pending_data', '待补数：区间内无 wecom_deals 记录'
     elif latest_deal_date and latest_deal_date < yesterday_str:
         s_status, s_note = 'stale', f'待补数：最新成交日 {latest_deal_date} 早于昨日 {yesterday_str}'
     else:
         s_status, s_note = 'fresh', f'已覆盖至 {latest_deal_date}（同步时间 {deals_synced_at or "未知"}）'
-    sources.append({
-        'name': 'wecom_deals',
-        'latest_date': latest_deal_date,
-        'latest_synced_at': deals_synced_at,
-        'row_count': len(wecom_deals),
-        'status': s_status,
-        'note': s_note,
-    })
+    sources.append({'name': 'wecom_deals', 'latest_date': latest_deal_date, 'latest_synced_at': deals_synced_at, 'row_count': len(wecom_deals), 'status': s_status, 'note': s_note})
 
-    # 2. report_deals（未对账快报）
-    rd_source = bundle.get('report_deals_source', 'unavailable')
     if bundle.get('report_deals') is None:
-        sources.append({
-            'name': 'report_deals',
-            'latest_date': None,
-            'latest_synced_at': None,
-            'row_count': None,
-            'status': 'pending_data',
-            'note': '待补数：未提供总监只读令牌或快报导出（仅靠公开只读 key 无法读 assessment_private.report_deals）',
-        })
+        sources.append({'name': 'report_deals', 'latest_date': None, 'latest_synced_at': None, 'row_count': None, 'status': 'pending_data', 'note': '待补数：未提供受控令牌或快报导出'})
     else:
-        pending_days = bundle.get('report_pending_days') or []
-        note = f'来源 {rd_source}；待核对日：{",".join(pending_days) if pending_days else "无"}'
+        clues_cnt = len(rd_recon.get('cross_day_clues') or [])
+        unrec_cnt = rd_recon.get('unreconciled_count', 0)
+        r_status = 'needs_review' if (unrec_cnt > 0 or clues_cnt > 0) else 'fresh'
+        r_latest = max((str(r.get('deal_date') or '')[:10] for r in bundle['report_deals']), default=as_of_date.isoformat())
         sources.append({
             'name': 'report_deals',
-            'latest_date': max((str(r.get('deal_date') or '')[:10] for r in bundle['report_deals']), default=as_of_date.isoformat()),
+            'latest_date': r_latest,
             'latest_synced_at': None,
             'row_count': len(bundle['report_deals']),
-            'status': 'needs_review' if pending_days else 'fresh',
-            'note': note,
+            'status': r_status,
+            'note': f'来源 {bundle.get("report_deals_source")}；未对账 {unrec_cnt} 笔，跨日线索 {clues_cnt} 条',
         })
 
-    # 3. worklogs
     if not worklogs:
-        w_status, w_note = 'pending_data', '待补数：当月无 worklogs 记录'
+        w_status, w_note = 'pending_data', '待补数：区间内无 worklogs 记录'
     elif latest_worklog_date and latest_worklog_date < yesterday_str:
         w_status, w_note = 'stale', f'待补数：最新工作量日期 {latest_worklog_date} 早于昨日 {yesterday_str}'
     else:
         w_status, w_note = 'fresh', f'已覆盖至 {latest_worklog_date}'
-    sources.append({
-        'name': 'worklogs',
-        'latest_date': latest_worklog_date,
-        'latest_synced_at': None,
-        'row_count': len(worklogs),
-        'status': w_status,
-        'note': w_note,
-    })
+    sources.append({'name': 'worklogs', 'latest_date': latest_worklog_date, 'latest_synced_at': None, 'row_count': len(worklogs), 'status': w_status, 'note': w_note})
 
-    # 4. manager_daily_reports
     if manager_reports is None:
         m_status, m_note = 'pending_data', '待补数：未提供经理日报数据'
-    elif not manager_reports:
-        m_status, m_note = 'pending_data', '待补数：经理日报记录为空'
+    elif manager_sync_status == 'failed':
+        m_status, m_note = 'needs_review', f'经理日报同步失败降级：{manager_sync_error or "未知错误"}'
     elif latest_mgr_date and latest_mgr_date < yesterday_str:
         m_status, m_note = 'stale', f'待补数：最新经理日报日期 {latest_mgr_date} 早于昨日 {yesterday_str}'
+    elif sec2.get('discrepancy_count', 0) > 0:
+        m_status, m_note = 'needs_review', f'已覆盖至 {latest_mgr_date}，双向复核发现 {sec2["discrepancy_count"]} 条日报存在差额'
     else:
-        mgr_meta = bundle.get('manager_reports_meta') or {}
-        unknown_cnt = len(mgr_meta.get('unknown_managers') or [])
-        if unknown_cnt > 0:
-            m_status, m_note = 'needs_review', f'已覆盖至 {latest_mgr_date}，但含 {unknown_cnt} 条未知填报人待映射'
-        elif sec2.get('discrepancy_count', 0) > 0:
-            m_status, m_note = 'needs_review', f'已覆盖至 {latest_mgr_date}，双向复核发现 {sec2["discrepancy_count"]} 条日报存在差额'
-        else:
-            m_status, m_note = 'fresh', f'已覆盖至 {latest_mgr_date}（来源 {bundle.get("manager_reports_source")}）'
-    sources.append({
-        'name': 'manager_daily_reports',
-        'latest_date': latest_mgr_date,
-        'latest_synced_at': (bundle.get('manager_reports_meta') or {}).get('synced_at'),
-        'row_count': len(manager_reports) if isinstance(manager_reports, list) else None,
-        'status': m_status,
-        'note': m_note,
-    })
+        m_status, m_note = 'fresh', f'已覆盖至 {latest_mgr_date or as_of_date.isoformat()}（来源 {bundle.get("manager_reports_source")}）'
+    sources.append({'name': 'manager_daily_reports', 'latest_date': latest_mgr_date, 'latest_synced_at': (bundle.get('manager_reports_meta') or {}).get('synced_at'), 'row_count': len(manager_reports) if isinstance(manager_reports, list) else None, 'status': m_status, 'note': m_note})
 
-    # 5. assessment_private.tasks
     sources.append({
         'name': 'assessment_private.tasks',
         'latest_date': as_of_date.isoformat() if sec4['status'] == 'ok' else None,
         'latest_synced_at': None,
         'row_count': (sec4.get('counts') or {}).get('open') if sec4['status'] == 'ok' else None,
         'status': 'fresh' if sec4['status'] == 'ok' else 'pending_data',
-        'note': '已读取' if sec4['status'] == 'ok' else sec4.get('message', '待补数'),
+        'note': f'已读取（已过滤非28度 {sec4.get("excluded_non_28deg_count", 0)} 条）' if sec4['status'] == 'ok' else sec4.get('message', '待补数'),
     })
 
-    # 6. staff & targets
     staff_cnt = len(bundle.get('staff') or [])
     target_cnt = len(bundle.get('targets') or [])
     sources.append({
@@ -1118,20 +1443,19 @@ def _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revok
     })
 
     has_pending = any(s['status'] in ('pending_data', 'stale') for s in sources)
-    has_review = any(s['status'] == 'needs_review' for s in sources) or bool(bundle.get('source_errors'))
+    has_review = any(s['status'] == 'needs_review' for s in sources) or bool(bundle.get('source_errors')) or (manager_sync_status == 'failed')
     if has_pending:
-        overall = '待补数'
-        is_green = False
+        overall, is_green = '待补数', False
     elif has_review:
-        overall = '需核对'
-        is_green = False
+        overall, is_green = '需核对', False
     else:
-        overall = '正常'
-        is_green = True
+        overall, is_green = '正常', True
 
     return {
         'overall_status': overall,
         'is_green': is_green,
+        'manager_sync_status': manager_sync_status,
+        'manager_sync_error': manager_sync_error,
         'sources': sources,
         'source_errors': bundle.get('source_errors') or [],
         'exclusions': {
@@ -1143,66 +1467,102 @@ def _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revok
     }
 
 
-def build_daily_facts(bundle, as_of_date):
-    """纯确定性主计算入口：返回完整的 5 大板块事实包字典。"""
+def build_daily_facts(bundle, as_of_date, mode='daily', manager_sync_status='not_run', manager_sync_error=None):
+    """纯确定性主计算入口：兼容 daily（默认）与 weekly 两种模式。"""
     month_start = as_of_date.replace(day=1)
+    week_start = as_of_date - timedelta(days=7)
+    fetch_start = min(month_start, week_start)
     days_in_month = calendar.monthrange(as_of_date.year, as_of_date.month)[1]
     remaining_days = max(0, days_in_month - as_of_date.day + 1)
     period_key = as_of_date.strftime('%Y-%m')
 
     settings_map = {str(s.get('key')): s.get('value') for s in (bundle.get('settings') or []) if s.get('key')}
     show_deposit = parse_bool_setting(settings_map.get('show_deposit'), default=False)
+    manager_names = _collect_manager_names(bundle)
 
     staff_rows = bundle.get('staff') or []
     staff_by_id = {str(s.get('id')): s for s in staff_rows if s.get('id') is not None}
     staff_by_name = {str(s.get('name')).strip(): s for s in staff_rows if s.get('name')}
 
-    included_deals, excluded_test, excluded_revoked, excluded_deposit = _normalize_deals(
-        bundle, as_of_date, staff_by_id, staff_by_name, show_deposit=show_deposit
+    all_included, wecom_clean, report_clean, unreconciled_deals, ex_test, ex_revoked, ex_deposit = _normalize_deals(
+        bundle, fetch_start, as_of_date, staff_by_id, staff_by_name, show_deposit=show_deposit
     )
+    month_start_str = month_start.isoformat()
+    mtd_deals = [d for d in all_included if d['deal_date'] >= month_start_str]
 
     sec1 = _build_section_1_performance(
         as_of_date, month_start, days_in_month, remaining_days,
-        staff_rows, included_deals, bundle.get('targets') or [], period_key, settings_map
+        staff_rows, mtd_deals, bundle.get('targets') or [], period_key, settings_map, manager_names
     )
     dept_tiers = sec1.pop('_dept_tiers_decimal')
-    sec2 = _build_section_2_manager_reconciliation(as_of_date, month_start, bundle, included_deals, dept_tiers)
-    sec3 = _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, bundle.get('worklogs') or [], sec1['staff'])
+
+    sec2 = _build_section_2_manager_reconciliation(as_of_date, bundle, mtd_deals, dept_tiers, manager_names)
+    sec2['_raw_reports'] = [r for r in (bundle.get('manager_reports') or []) if isinstance(r, dict)]
+
+    rd_recon = _build_report_deals_reconciliation(
+        as_of_date, wecom_clean, report_clean, unreconciled_deals, bundle.get('report_deals_source', 'unavailable')
+    )
+    sec2['report_deals_reconciliation'] = rd_recon
+
+    sec3 = _build_section_3_workload_funnel(as_of_date, month_start, staff_rows, bundle.get('worklogs') or [], sec1['staff'], manager_names)
     sec4 = _build_section_4_tasks(as_of_date, bundle)
-    sec5 = _build_section_5_freshness(as_of_date, bundle, excluded_test, excluded_revoked, excluded_deposit, sec2, sec4)
+
+    weekly_section = None
+    if mode == 'weekly':
+        weekly_section = _build_weekly_review(as_of_date, staff_rows, all_included, bundle.get('worklogs') or [], sec2, sec4, manager_names)
+
+    sec2.pop('_raw_reports', None)
+    clean_sync_error = redact_secrets(manager_sync_error, bundle.get('_secrets') or ()) if manager_sync_error else None
+    sec5 = _build_section_5_freshness(
+        as_of_date, bundle, ex_test, ex_revoked, ex_deposit, sec2, sec4, rd_recon, manager_sync_status, clean_sync_error
+    )
+
+    sections = {
+        'performance': sec1,
+        'manager_reconciliation': sec2,
+        'workload_funnel': sec3,
+        'meeting_tasks': sec4,
+        'data_freshness': sec5,
+    }
+    if weekly_section is not None:
+        sections['weekly_review'] = weekly_section
 
     return {
-        'schema_version': 'sales28.daily_facts.v1',
+        'schema_version': 'sales28.daily_facts.v2' if mode == 'daily' else 'sales28.weekly_facts.v1',
+        'mode': mode,
         'generated_at': datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds'),
         'as_of_date': as_of_date.isoformat(),
         'show_deposit': show_deposit,
+        'manager_sync_status': manager_sync_status,
+        'manager_sync_error': clean_sync_error,
         'overall_status': sec5['overall_status'],
         'is_green': sec5['is_green'],
-        'sections': {
-            'performance': sec1,
-            'manager_reconciliation': sec2,
-            'workload_funnel': sec3,
-            'meeting_tasks': sec4,
-            'data_freshness': sec5,
-        },
+        'sections': sections,
     }
 
 
+def _plan_anchor_label(target_date, is_today):
+    if not target_date:
+        return '对应日期未定计划'
+    return f'对应 {target_date}（今日）计划' if is_today else f'对应 {target_date} 计划'
+
+
 def render_markdown(facts):
-    """把事实包渲染为可读的中文 Markdown 简报（金额精确到元，无「万元」缩写）。"""
     sec = facts['sections']
     p = sec['performance']
     m = sec['manager_reconciliation']
     w = sec['workload_funnel']
     t = sec['meeting_tasks']
     f = sec['data_freshness']
+    mode_label = '每周经营复盘事实包' if facts.get('mode') == 'weekly' else '每日经营事实包'
 
     lines = [
-        f'# Sales 28 每日经营事实包（{facts["as_of_date"]}）',
+        f'# Sales 28 {mode_label}（{facts["as_of_date"]}）',
         '',
         f'- **生成时间**：{facts["generated_at"]}',
+        f'- **经理同步状态**：`{facts.get("manager_sync_status", "not_run")}`' + (f'（告警：{facts["manager_sync_error"]}）' if facts.get('manager_sync_error') else ''),
         f'- **总体数据状态**：**{facts["overall_status"]}**（`is_green={str(facts["is_green"]).lower()}`）',
-        f'- **统计口径**：精确到元（禁止缩写或四舍五入）；测试单/撤销单排除；普通定金计入={str(facts["show_deposit"]).lower()}',
+        f'- **统计口径**：精确到元（禁止缩写或四舍五入）；测试单/撤销单排除；普通定金计入={str(facts["show_deposit"]).lower()}；经理与一线分口径',
         f'- **时间进度**：本月已过 {p["elapsed_days_inclusive"]}/{p["days_in_month"]} 天（{p["time_progress_display"]}），含今日剩余 **{p["remaining_days_inclusive"]} 天**',
         '',
         '## 一、业绩进度与缺口',
@@ -1214,10 +1574,7 @@ def render_markdown(facts):
     def fmt_tier_cell(tier_obj):
         if not tier_obj or tier_obj.get('target') is None:
             return '—'
-        return (
-            f'{fmt_money(tier_obj["target"])} / {tier_obj["completion_display"]} / '
-            f'缺 {fmt_money(tier_obj["gap"])} / 日需 {fmt_money(tier_obj["daily_needed"])}'
-        )
+        return f'{fmt_money(tier_obj["target"])} / {tier_obj["completion_display"]} / 缺 {fmt_money(tier_obj["gap"])} / 日需 {fmt_money(tier_obj["daily_needed"])}'
 
     tot = p['total']
     lines.append(
@@ -1234,28 +1591,20 @@ def render_markdown(facts):
             f'{fmt_tier_cell(ds["tiers"]["100"])} | {fmt_tier_cell(ds["tiers"]["130"])} | {fmt_tier_cell(ds["tiers"]["140"])} |'
         )
 
-    if p.get('director_reference_baseline_202612'):
-        ref = p['director_reference_baseline_202612']
-        lines.append('')
-        lines.append(
-            f'> 口径说明：主锁 2026-12 部门目标 100%=123,100 元 / 130%=160,030 元 / 140%=172,340 元（全馆 140%=344,680 元，`settings.total_target`={fmt_money(p["settings_total_target"])} 元）。'
-            f'总监内部基线参考（分列不混用）：单部门 100%={fmt_money(ref["per_dept"]["100"])} / 130%={fmt_money(ref["per_dept"]["130"])} / 140%={fmt_money(ref["per_dept"]["140"])}（全馆 140%={fmt_money(ref["total_140"])} 元）。'
-        )
-
     lines.extend([
         '',
         '### 员工个人进度明细',
         '',
-        '| 部门 | 姓名 | 当日（元） | 月累（元） | 单数 | 140%目标（元） | 140%完成率 | 140%缺口（元） | 剩余日均需（元） | 最后成交日 | 连续0单(完整日) |',
-        '|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|',
+        '| 部门 | 姓名 | 角色 | 当日（元） | 月累（元） | 单数 | 140%目标（元） | 140%完成率 | 140%缺口（元） | 剩余日均需（元） | 最后成交日 | 连续0单(完整日) |',
+        '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|',
     ])
     for sp in p['staff']:
         t140 = sp['tiers']['140']
+        role_lbl = '经理' if sp.get('is_manager') else '一线'
         lines.append(
-            f'| {sp["dept"]} | {sp["name"]} | {fmt_money(sp["today_sales"])} | {fmt_money(sp["mtd_sales"])} | '
+            f'| {sp["dept"]} | {sp["name"]} | {role_lbl} | {fmt_money(sp["today_sales"])} | {fmt_money(sp["mtd_sales"])} | '
             f'{sp["mtd_deal_count"]} | {fmt_money(t140["target"])} | {t140["completion_display"]} | '
-            f'{fmt_money(t140["gap"])} | {fmt_money(t140["daily_needed"])} | '
-            f'{sp["last_deal_date"] or "当月无单"} | {sp["completed_days_zero_streak"]} |'
+            f'{fmt_money(t140["gap"])} | {fmt_money(t140["daily_needed"])} | {sp["last_deal_date"] or "当月无单"} | {sp["completed_days_zero_streak"]} |'
         )
 
     lines.extend(['', '## 二、经理日报与三项双向复核', ''])
@@ -1263,15 +1612,19 @@ def render_markdown(facts):
         lines.append(f'- **状态**：待补数（{m["message"]}）')
     else:
         lines.append(f'- **状态**：共核对 **{m["report_count"]}** 条经理日报，其中 **{m["discrepancy_count"]}** 条存在差额（{m["note"]}）')
+        if m.get('manager_report_submission'):
+            sub_parts = [
+                f'{s["dept"]}·{s["manager_name"]}：昨日({s["yesterday_date"]}){"已提交" if s["submitted_yesterday"] else "未提交"}（最近提交：{s["latest_report_date"] or "无"}）'
+                for s in m['manager_report_submission']
+            ]
+            lines.append('- **经理日报提交核验**：' + '；'.join(sub_parts))
         lines.extend([
             '',
             '| 日期 | 部门/经理 | ①当日：经理报 / 系统算 / 差额 | ②月累：经理报 / 系统算 / 差额 | ③目标：经理报 / 140%锁 / 差额 | 当日系统单数与逐单线索 |',
             '|---|---|---|---|---|---|',
         ])
         for item in m['reconciliation_items']:
-            c1 = item['daily_sales_check']
-            c2 = item['mtd_sales_check']
-            c3 = item['monthly_target_check']
+            c1, c2, c3 = item['daily_sales_check'], item['mtd_sales_check'], item['monthly_target_check']
             d1 = f'{fmt_money(c1["manager_reported"])} / {fmt_money(c1["system_calculated"])} / {fmt_money(c1["difference_manager_minus_system"])}'
             d2 = f'{fmt_money(c2["manager_reported"])} / {fmt_money(c2["system_calculated_as_of_report_date"])} / {fmt_money(c2["difference_manager_minus_system"])}'
             d3 = f'{fmt_money(c3["manager_reported"])} / {fmt_money(c3["system_locked_140"])} / {fmt_money(c3["difference_vs_locked_140"])}'
@@ -1279,30 +1632,43 @@ def render_markdown(facts):
             clue_text = f'{c1["system_deal_count"]}单：' + ('；'.join(c1['system_deal_clues']) if c1['system_deal_clues'] else '无')
             lines.append(f'| {item["report_date"]} | {item["dept"]}·{item["manager_name"]}{mark} | {d1} | {d2} | {d3} | {clue_text} |')
 
-        lines.extend(['', '### 经理近 3 天工作摘要与缺报提示', ''])
+        lines.extend(['', '### 经理近 3 天工作摘要与日期锚定计划', ''])
         for m_name, ms in m['managers'].items():
             wt = '、'.join(f'{k}({v})' for k, v in ms['recent_3d_work_type_distribution'].items()) or '无'
             miss = '、'.join(ms['missing_recent_5d']) or '无'
-            today_flag = '已交' if ms['reported_today'] else '未交'
             work_one = (ms['latest_today_work'] or '—').replace('\n', ' / ')
             plan_one = (ms['latest_tomorrow_plan'] or '—').replace('\n', ' / ')
+            anchor = _plan_anchor_label(ms.get('tomorrow_plan_target_date'), ms.get('tomorrow_plan_is_today'))
             lines.append(
-                f'- **{ms["dept"]} · {m_name}**：最新日报 {ms["latest_report_date"] or "无"}（今日{today_flag}，近5日未交：{miss}）；'
+                f'- **{ms["dept"]} · {m_name}**：最新日报 {ms["latest_report_date"] or "无"}（近5日未交：{miss}）；'
                 f'近3天({ms["recent_3d_report_count"]}份)工作类型：{wt}；'
                 f'预计工时：{ms["latest_estimated_hours"] if ms["latest_estimated_hours"] is not None else "未填"}；'
                 f'饱和度：{ms["latest_saturation"] or "—"}；'
-                f'最新今日工作：{work_one}；最新明日计划：{plan_one}'
+                f'当日工作：{work_one}；{anchor}：{plan_one}'
             )
+
+    rd = m.get('report_deals_reconciliation') or {}
+    if rd.get('source') != 'unavailable':
+        lines.append('')
+        lines.append(
+            f'- **近 7 日快报（report_deals）核账线索**：共 {rd.get("total_report_deals_7d", 0)} 笔，'
+            f'未对账 {rd.get("unreconciled_count", 0)} 笔，跨日/差异线索 {len(rd.get("cross_day_clues") or [])} 条'
+        )
+        for clue in (rd.get('cross_day_clues') or [])[:10]:
+            if clue['type'] == 'cross_day_date_shift':
+                lines.append(f'  - [跨日日期差] {clue["dept"]}·{clue["staff_name"]} {clue["product"]} {fmt_money(clue["amount"])}元：快报 {clue["report_date"]} vs 日报 {",".join(clue["wecom_dates"])}')
+            else:
+                lines.append(f'  - [{clue["type"]}] {clue["deal_date"]} {clue["dept"]}·{clue["staff_name"]}：快报 {clue["report_count"]}笔/{fmt_money(clue["report_amount"])}元 vs 日报 {clue["wecom_count"]}笔/{fmt_money(clue["wecom_amount"])}元')
 
     lines.extend([
         '',
-        '## 三、员工过程工作量漏斗（worklogs）',
+        '## 三、一线员工过程工作量漏斗（已排除部门经理）',
         '',
         f'- 会籍部合计：资源 {fmt_money(w["department_totals"]["会籍部"]["资源"])} · 电话 {fmt_money(w["department_totals"]["会籍部"]["电话"])} · 到访 {fmt_money(w["department_totals"]["会籍部"]["到访"])}',
         f'- 泳训部合计：资源 {fmt_money(w["department_totals"]["泳训部"]["资源"])} · 电话 {fmt_money(w["department_totals"]["泳训部"]["电话"])} · 体验课 {fmt_money(w["department_totals"]["泳训部"]["体验课"])} · 私教课 {fmt_money(w["department_totals"]["泳训部"]["私教课"])} · 场地开发 {fmt_money(w["department_totals"]["泳训部"]["场地开发"])} · 培训班出勤 {fmt_money(w["department_totals"]["泳训部"]["培训班出勤"])}',
-        f'- **昨日漏填日报**（{len(w["alerts"]["missed_yesterday"])}人）：' + ('、'.join(x['name'] for x in w['alerts']['missed_yesterday']) or '无'),
-        f'- **高过程低成交**（{len(w["alerts"]["high_activity_low_sales"])}人）：' + ('、'.join(f'{x["name"]}({fmt_money(x["mtd_sales"])}元)' for x in w['alerts']['high_activity_low_sales']) or '无'),
-        f'- **连续0单≥3完整日**（{len(w["alerts"]["zero_deal_streak"])}人）：' + ('、'.join(f'{x["name"]}({x["completed_days_zero_streak"]}天)' for x in w['alerts']['zero_deal_streak']) or '无'),
+        f'- **一线昨日漏填日报**（{len(w["alerts"]["missed_yesterday"])}人）：' + ('、'.join(x['name'] for x in w['alerts']['missed_yesterday']) or '无'),
+        f'- **一线高过程低成交**（{len(w["alerts"]["high_activity_low_sales"])}人）：' + ('、'.join(f'{x["name"]}({fmt_money(x["mtd_sales"])}元)' for x in w['alerts']['high_activity_low_sales']) or '无'),
+        f'- **一线连续0单≥3完整日**（{len(w["alerts"]["zero_deal_streak"])}人）：' + ('、'.join(f'{x["name"]}({x["completed_days_zero_streak"]}天)' for x in w['alerts']['zero_deal_streak']) or '无'),
         '',
         '## 四、28 度会议任务闭环摘要（assessment_private.tasks）',
         '',
@@ -1312,11 +1678,27 @@ def render_markdown(facts):
     else:
         c = t['counts']
         lines.append(
-            f'- **计数**：已下发未完成 {c["open"]} · 已逾期 {c["overdue"]} · 待验收 {c["pending_review"]} · '
-            f'待审草稿 {c["draft"]}（高优/超48h {c["urgent_or_stale_draft"]}） · 7日已完成 {c["done_7d"]}'
+            f'- **计数（已过滤非28度 {t.get("excluded_non_28deg_count", 0)} 条）**：已下发未完成 {c["open"]} · 已逾期 {c["overdue"]} · '
+            f'待验收 {c["pending_review"]} · 待审草稿 {c["draft"]}（高优/超48h {c["urgent_or_stale_draft"]}） · 7日已完成 {c["done_7d"]}'
         )
         for h in t['highlights']:
             lines.append(f'  - [{h["category"]}] {h["title"]}（{h["assignee_name"]}，截止：{h["due_date"] or "未定"}）')
+
+    if 'weekly_review' in sec:
+        wk = sec['weekly_review']
+        lines.extend([
+            '',
+            f'## 周复盘专板（{wk["window"]["from"]} ~ {wk["window"]["to"]}）',
+            '',
+            f'- **7日全馆实绩**：{fmt_money(wk["total_sales"])} 元（{wk["total_deal_count"]}单，客单价 {fmt_money(wk["avg_ticket"])} 元）',
+            f'- **泳训部 7 日**：{fmt_money(wk["departments"]["泳训部"]["sales"])} 元（{wk["departments"]["泳训部"]["deal_count"]}单） · **会籍部 7 日**：{fmt_money(wk["departments"]["会籍部"]["sales"])} 元（{wk["departments"]["会籍部"]["deal_count"]}单）',
+            '- **7日一线 Top3**：' + ('、'.join(f'{x["name"]}({fmt_money(x["sales"])}元/{x["deal_count"]}单)' for x in wk['frontline_top3']) or '无'),
+            '- **7日0单一线**：' + ('、'.join(x['name'] for x in wk['frontline_zero_deal']) or '无'),
+            f'- **7日一线过程汇总**：电话 {fmt_money(wk["frontline_process_totals"]["电话"])} · 资源 {fmt_money(wk["frontline_process_totals"]["资源"])} · 到访 {fmt_money(wk["frontline_process_totals"]["到访"])} · 体验课 {fmt_money(wk["frontline_process_totals"]["体验课"])} · 成交 {wk["frontline_process_totals"]["deals"]}单/{fmt_money(wk["frontline_process_totals"]["sales"])}元',
+            '- **7日经理日报覆盖率**：' + '；'.join(f'{mc["dept"]}·{mc["manager_name"]} {mc["submitted_days"]}/7（{mc["coverage_display"]}，部门7日 {fmt_money(mc["dept_7d_sales"])}元）' for mc in wk['manager_coverage']),
+            f'- **7日核账汇总**：日差 {wk["reconciliation_summary"]["daily_diff_days"]} 天 · 月累差 {wk["reconciliation_summary"]["mtd_diff_days"]} 天 · 目标差 {wk["reconciliation_summary"]["target_diff_days"]} 天',
+            f'- **7日28度任务闭环**：已完成 {wk["tasks_summary"]["done7d"]} · 逾期 {wk["tasks_summary"]["overdue"]} · 待验收 {wk["tasks_summary"]["pendingReview"]} · 高优草稿 {wk["tasks_summary"]["urgentDrafts"]}',
+        ])
 
     lines.extend([
         '',
@@ -1326,16 +1708,10 @@ def render_markdown(facts):
         '|---|---|---|---:|---|---|',
     ])
     for s in f['sources']:
-        lines.append(
-            f'| {s["name"]} | {s["latest_date"] or "—"} | {s["latest_synced_at"] or "—"} | '
-            f'{s["row_count"] if s["row_count"] is not None else "—"} | {s["status"]} | {s["note"]} |'
-        )
+        lines.append(f'| {s["name"]} | {s["latest_date"] or "—"} | {s["latest_synced_at"] or "—"} | {s["row_count"] if s["row_count"] is not None else "—"} | {s["status"]} | {s["note"]} |')
     ex = f['exclusions']
     lines.append('')
-    lines.append(
-        f'- **口径排除明细**：测试单排除 {ex["test_deals_excluded"]} 笔；撤销单排除 {ex["revoked_deals_excluded"]} 笔；'
-        f'普通定金排除 {ex["deposit_deals_excluded"]} 笔（{fmt_money(ex["deposit_excluded_amount"])} 元）'
-    )
+    lines.append(f'- **口径排除明细**：测试单排除 {ex["test_deals_excluded"]} 笔；撤销单排除 {ex["revoked_deals_excluded"]} 笔；普通定金排除 {ex["deposit_deals_excluded"]} 笔（{fmt_money(ex["deposit_excluded_amount"])} 元）')
     if f['source_errors']:
         lines.append('- **读取错误**：' + '；'.join(f['source_errors']))
     lines.append('')
@@ -1344,14 +1720,14 @@ def render_markdown(facts):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--date', type=date.fromisoformat,
-                        default=datetime.now(SHANGHAI_TZ).date(),
-                        help='基准自然日 YYYY-MM-DD（默认上海今天）')
+    parser.add_argument('--mode', choices=('daily', 'weekly'), default='daily', help='生成模式：daily（默认）或 weekly')
+    parser.add_argument('--date', type=date.fromisoformat, default=datetime.now(SHANGHAI_TZ).date(), help='基准自然日 YYYY-MM-DD（默认上海今天）')
     parser.add_argument('--source', choices=('live', 'fixture'), default='live', help='数据来源模式')
     parser.add_argument('--fixture-path', type=Path, help='fixture 模式输入 JSON 文件')
     parser.add_argument('--manager-json', type=Path, help='经理日报 dry-run 计划 JSON 路径')
     parser.add_argument('--tasks-json', type=Path, help='可选任务导出 JSON 路径')
     parser.add_argument('--report-deals-json', type=Path, help='可选未对账快报 JSON 路径')
+    parser.add_argument('--env-file', type=Path, help='本地凭据 env 文件路径（默认 ~/.orca/bots/hermes/.secrets/task-ingester.env）')
     parser.add_argument('--out-json', type=Path, help='输出事实包 JSON 路径')
     parser.add_argument('--out-md', type=Path, help='输出事实包 Markdown 路径')
     return parser
@@ -1375,11 +1751,11 @@ def main(argv=None):
             manager_json_path=args.manager_json,
             tasks_json_path=args.tasks_json,
             report_deals_json_path=args.report_deals_json,
+            env_file=args.env_file,
         )
 
-    facts = build_daily_facts(bundle, args.date)
+    facts = build_daily_facts(bundle, args.date, mode=args.mode)
     md_text = render_markdown(facts)
-
     if args.out_json:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(facts, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
@@ -1390,7 +1766,7 @@ def main(argv=None):
     tot = facts['sections']['performance']['total']
     rec = facts['sections']['manager_reconciliation']
     print(
-        f'已生成 {facts["as_of_date"]} 事实包：'
+        f'已生成 {facts["as_of_date"]} [{facts["mode"]}] 事实包：'
         f'全馆月累 {fmt_money(tot["mtd_sales"])} 元（{tot["mtd_deal_count"]}单），'
         f'双向复核差额 {rec["discrepancy_count"]} 条，'
         f'总体状态={facts["overall_status"]}（is_green={facts["is_green"]}）'
