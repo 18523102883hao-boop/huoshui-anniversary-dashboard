@@ -1,7 +1,7 @@
 const prefix = /^\/(?:assessment|console)(?=\/|$)/;
 const operations = /^\/(?:ops-assets|performance|tasks|manager-reports|social-media|report|tv-control|tv)(?:\/|$)/;
 const assessment = /^\/(?:assessment-assets|overview|assessment|students|coaches)(?:\/|$)/;
-const operationsApi = /^\/api\/(?:performance|tasks|manager-reports|report|tv|auth\/wecom)(?:\/|$)/;
+const operationsApi = /^\/api\/(?:performance|tasks|manager-reports|advisor|report|tv|auth\/wecom)(?:\/|$)/;
 const assessmentApi = /^\/api\/(?:health$|auth\/(?:login|logout|me|change-password)$|hub(?:\/|$)|assessment(?:\/|$))/;
 
 export function routeOwner(pathname) {

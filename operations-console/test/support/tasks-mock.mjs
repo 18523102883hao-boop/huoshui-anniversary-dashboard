@@ -429,12 +429,20 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
       const sourceType = String(payload.sourceType ?? 'manual').trim() || 'manual';
       const sourceTitle = String(payload.sourceTitle ?? '');
       const createdBy = String(payload.createdBy ?? 'demo_admin').trim() || 'demo_admin';
+      const sourceDedupeKey = payload.sourceDedupeKey ? String(payload.sourceDedupeKey).trim() || null : null;
       const assigneeIds = Array.isArray(payload.assigneeUserIds)
         ? [...new Set(payload.assigneeUserIds.map((v) => String(v).trim()).filter(Boolean))]
         : (payload.assigneeUserId ? [String(payload.assigneeUserId).trim()] : []);
 
       if (status === 'open' && assigneeIds.length === 0) {
         throw new StoreError('INVALID_INPUT', '下发任务必须指定至少一位责任人', 400, 'assigneeUserIds');
+      }
+      if (sourceDedupeKey) {
+        if (status !== 'draft') throw new StoreError('INVALID_INPUT', '仅草稿支持幂等去重键', 400, 'sourceDedupeKey');
+        const existing = rows.find((item) => item.sourceDedupeKey === sourceDedupeKey);
+        if (existing) {
+          return { ok: true, affectedIds: [existing.id], count: 0, deduped: true, existingStatus: existing.status };
+        }
       }
 
       const toInsert = [];
@@ -444,6 +452,7 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
           title, detail, assigneeUserId: null, assigneeName: '', assigneeRole: null,
           visibility, status: 'draft', dueDate, batchKey: null,
           sourceType, sourceNoteId: null, sourceTitle,
+          ...(sourceDedupeKey ? { sourceDedupeKey } : {}),
           submitNote: '', evidence: '', submittedBy: null, submittedAt: null,
           reviewNote: '', reviewedAt: null, closedAt: null,
           createdBy, createdAt: nowIso, updatedAt: nowIso

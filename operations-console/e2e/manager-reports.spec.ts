@@ -25,7 +25,7 @@ async function loginManager(page: Page): Promise<boolean> {
   await page.getByLabel('确认新密码').fill(MANAGER_NEW_PW);
   await page.getByRole('button', { name: '修改并进入' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  await expect(page).toHaveURL(/(?:\/assessment\/performance|\/assessment\/#\/performance)$/);
+  await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
   return true;
 }
 
@@ -100,7 +100,7 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });
     await expect(bottomNav).toBeVisible();
     const bottomLabels = (await bottomNav.locator('.mobile-tab').allTextContents()).map((s) => s.trim());
-    expect(bottomLabels).toEqual(['业绩', '盯办', '日报', '总览', '更多']);
+    expect(bottomLabels).toEqual(['首页', '盯办', '日报', '更多']);
 
     await bottomNav.getByRole('link', { name: '日报' }).click();
     await expect(page).toHaveURL(/\/assessment\/manager-reports$/);
@@ -126,7 +126,7 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     // 360×800 小屏零横向溢出
     await page.setViewportSize({ width: 360, height: 800 });
     await expectNoHorizontalOverflow(page);
-    await expect(bottomNav.locator('.mobile-tab')).toHaveCount(5);
+    await expect(bottomNav.locator('.mobile-tab')).toHaveCount(4);
   });
 
   test('硬隔离：经理端 DOM 零入口、零下载独立 chunk、底栏零变化、直访页与 API 均 403', async ({ page, isMobile }) => {
@@ -137,18 +137,21 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
 
     const changedPassword = await loginManager(page);
     try {
+      let navScope;
       if (isMobile) {
         const bottomLabels = (await page.getByRole('navigation', { name: '底部快捷导航' }).locator('.mobile-tab').allTextContents()).map((s) => s.trim());
-        expect(bottomLabels).toEqual(['业绩', '盯办', '社媒', '总览', '更多']);
+        expect(bottomLabels).toEqual(['首页', '盯办', '业绩', '更多']);
         await page.getByRole('button', { name: '更多菜单' }).click();
-        await expect(page.locator('.sidebar.open')).toBeVisible();
+        await expect(page.locator('.s4-drawer.open')).toBeVisible();
+        navScope = page.locator('.s4-drawer-nav');
       } else {
         await openDesktopNav(page);
+        navScope = page.locator('.sidebar-nav');
       }
 
       // DOM 零「经理日报」节点
-      await expect(page.locator('.sidebar-nav').getByRole('link', { name: '经理日报' })).toHaveCount(0);
-      await expect(page.locator('.sidebar-nav').getByRole('link', { name: '任务盯办' })).toBeVisible();
+      await expect(navScope.getByRole('link', { name: '经理日报' })).toHaveCount(0);
+      await expect(navScope.getByRole('link', { name: '任务盯办' })).toBeVisible();
 
       // 经理浏览过程中零下载 ManagerReportsPage chunk、零请求 manager-reports API
       expect(requestedUrls.some((u) => /ManagerReportsPage/i.test(u))).toBe(false);

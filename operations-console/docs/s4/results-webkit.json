@@ -1,0 +1,1034 @@
+{
+  "engine": "Playwright WebKit 26 (webkit-2215) headless",
+  "preview": "http://100.100.1.1:45896/assessment",
+  "startedAt": "2026-12-21T11:46:44.380Z",
+  "finishedAt": "2026-12-21T11:48:06.002Z",
+  "total": 204,
+  "passed": 204,
+  "failed": 0,
+  "consoleErrors": [],
+  "legacyPerformanceCspNotices": 2,
+  "legacyPerformanceCspNote": "旧版业绩看板 iframe 既有 CSP 提示（未修改旧看板 CSP），不计入新代码错误",
+  "results": [
+    {
+      "name": "preview_private_200",
+      "ok": true,
+      "detail": "http://100.100.1.1:45896/assessment"
+    },
+    {
+      "name": "preview_loopback_200",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_lan_200",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_old_45894_alive",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_deny_server_mjs",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_deny_env_404",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_deny_env_app_404",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_deny_source",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_deny_scripts",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "preview_health_200",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1440_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1440_no_overflow",
+      "ok": true,
+      "detail": "sw=1430 cw=1430"
+    },
+    {
+      "name": "vp_desktop_1440_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_desktop_1440_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_desktop_1440_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_desktop_1440_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_desktop_1440_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":337,\"h\":138,\"cssW\":337,\"cssH\":138},{\"w\":337,\"h\":138,\"cssW\":337,\"cssH\":138},{\"w\":337,\"h\":204,\"cssW\":337,\"cssH\":204},{\"w\":730,\"h\":132,\"cssW\":730,\"cssH\":132}]"
+    },
+    {
+      "name": "vp_desktop_1440_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1440_desktop_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"flex\",\"tablet\":\"none\",\"mobile\":\"none\"}"
+    },
+    {
+      "name": "vp_desktop_1440_desktop_table",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1440_sidebar_narrow_184",
+      "ok": true,
+      "detail": "width=184"
+    },
+    {
+      "name": "vp_desktop_1440_nav_single_line",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "vp_desktop_1440_columns_balanced",
+      "ok": true,
+      "detail": "primaryBottom=2067 inspectorBottom=2071 diff=4"
+    },
+    {
+      "name": "vp_desktop_1440_support_row_below",
+      "ok": true,
+      "detail": "{\"top\":2087,\"height\":341}"
+    },
+    {
+      "name": "vp_desktop_1280_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1280_no_overflow",
+      "ok": true,
+      "detail": "sw=1270 cw=1270"
+    },
+    {
+      "name": "vp_desktop_1280_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_desktop_1280_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_desktop_1280_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_desktop_1280_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_desktop_1280_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":286,\"h\":138,\"cssW\":286,\"cssH\":138},{\"w\":286,\"h\":138,\"cssW\":286,\"cssH\":138},{\"w\":286,\"h\":204,\"cssW\":286,\"cssH\":204},{\"w\":628,\"h\":132,\"cssW\":628,\"cssH\":132}]"
+    },
+    {
+      "name": "vp_desktop_1280_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1280_desktop_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"flex\",\"tablet\":\"none\",\"mobile\":\"none\"}"
+    },
+    {
+      "name": "vp_desktop_1280_desktop_table",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1280_sidebar_narrow_184",
+      "ok": true,
+      "detail": "width=184"
+    },
+    {
+      "name": "vp_desktop_1280_nav_single_line",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "vp_desktop_1280_columns_balanced",
+      "ok": true,
+      "detail": "primaryBottom=2060 inspectorBottom=2103 diff=43"
+    },
+    {
+      "name": "vp_desktop_1280_support_row_below",
+      "ok": true,
+      "detail": "{\"top\":2115,\"height\":337}"
+    },
+    {
+      "name": "vp_desktop_1920_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1920_no_overflow",
+      "ok": true,
+      "detail": "sw=1910 cw=1910"
+    },
+    {
+      "name": "vp_desktop_1920_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_desktop_1920_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_desktop_1920_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_desktop_1920_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_desktop_1920_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":552,\"h\":138,\"cssW\":552,\"cssH\":138},{\"w\":552,\"h\":138,\"cssW\":552,\"cssH\":138},{\"w\":552,\"h\":204,\"cssW\":552,\"cssH\":204},{\"w\":1160,\"h\":132,\"cssW\":1160,\"cssH\":132}]"
+    },
+    {
+      "name": "vp_desktop_1920_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1920_desktop_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"flex\",\"tablet\":\"none\",\"mobile\":\"none\"}"
+    },
+    {
+      "name": "vp_desktop_1920_desktop_table",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_desktop_1920_sidebar_narrow_184",
+      "ok": true,
+      "detail": "width=184"
+    },
+    {
+      "name": "vp_desktop_1920_nav_single_line",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "vp_desktop_1920_columns_balanced",
+      "ok": true,
+      "detail": "primaryBottom=1940 inspectorBottom=1877 diff=63"
+    },
+    {
+      "name": "vp_desktop_1920_support_row_below",
+      "ok": true,
+      "detail": "{\"top\":1956,\"height\":293}"
+    },
+    {
+      "name": "vp_tablet_768_portrait_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_tablet_768_portrait_no_overflow",
+      "ok": true,
+      "detail": "sw=758 cw=758"
+    },
+    {
+      "name": "vp_tablet_768_portrait_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_tablet_768_portrait_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_tablet_768_portrait_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_tablet_768_portrait_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_tablet_768_portrait_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":312,\"h\":138,\"cssW\":312,\"cssH\":138},{\"w\":312,\"h\":138,\"cssW\":312,\"cssH\":138},{\"w\":312,\"h\":204,\"cssW\":312,\"cssH\":204},{\"w\":680,\"h\":132,\"cssW\":680,\"cssH\":132}]"
+    },
+    {
+      "name": "vp_tablet_768_portrait_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_tablet_768_portrait_tablet_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"none\",\"tablet\":\"flex\",\"mobile\":\"none\"}"
+    },
+    {
+      "name": "vp_tablet_768_portrait_tablet_table",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_tablet_1024_landscape_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_tablet_1024_landscape_no_overflow",
+      "ok": true,
+      "detail": "sw=1014 cw=1014"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":440,\"h\":138,\"cssW\":440,\"cssH\":138},{\"w\":440,\"h\":138,\"cssW\":440,\"cssH\":138},{\"w\":440,\"h\":204,\"cssW\":440,\"cssH\":204},{\"w\":936,\"h\":132,\"cssW\":936,\"cssH\":132}]"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_tablet_1024_landscape_tablet_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"none\",\"tablet\":\"flex\",\"mobile\":\"none\"}"
+    },
+    {
+      "name": "vp_tablet_1024_landscape_tablet_table",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_se_375_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_se_375_no_overflow",
+      "ok": true,
+      "detail": "sw=375 cw=375"
+    },
+    {
+      "name": "vp_iphone_se_375_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_iphone_se_375_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_iphone_se_375_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_iphone_se_375_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_iphone_se_375_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":315,\"h\":138,\"cssW\":315,\"cssH\":138},{\"w\":315,\"h\":138,\"cssW\":315,\"cssH\":138},{\"w\":315,\"h\":196,\"cssW\":315,\"cssH\":196},{\"w\":315,\"h\":138,\"cssW\":315,\"cssH\":138}]"
+    },
+    {
+      "name": "vp_iphone_se_375_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_se_375_mobile_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"none\",\"mobile\":\"flex\"}"
+    },
+    {
+      "name": "vp_iphone_se_375_mobile_cards",
+      "ok": true,
+      "detail": "tierCards=5"
+    },
+    {
+      "name": "vp_iphone_se_375_safe_area_top",
+      "ok": true,
+      "detail": "padTop=65"
+    },
+    {
+      "name": "vp_iphone_se_375_safe_area_bottom",
+      "ok": true,
+      "detail": "padBottom=38"
+    },
+    {
+      "name": "vp_iphone_se_375_touch_targets",
+      "ok": true,
+      "detail": "{\"tabs\":[50,50,50,50],\"pills\":[44,44,44]}"
+    },
+    {
+      "name": "vp_iphone_15pro_390_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_15pro_390_no_overflow",
+      "ok": true,
+      "detail": "sw=390 cw=390"
+    },
+    {
+      "name": "vp_iphone_15pro_390_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_iphone_15pro_390_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_iphone_15pro_390_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_iphone_15pro_390_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_iphone_15pro_390_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":330,\"h\":138,\"cssW\":330,\"cssH\":138},{\"w\":330,\"h\":138,\"cssW\":330,\"cssH\":138},{\"w\":330,\"h\":196,\"cssW\":330,\"cssH\":196},{\"w\":330,\"h\":138,\"cssW\":330,\"cssH\":138}]"
+    },
+    {
+      "name": "vp_iphone_15pro_390_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_15pro_390_mobile_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"none\",\"mobile\":\"flex\"}"
+    },
+    {
+      "name": "vp_iphone_15pro_390_mobile_cards",
+      "ok": true,
+      "detail": "tierCards=5"
+    },
+    {
+      "name": "vp_iphone_15pro_390_safe_area_top",
+      "ok": true,
+      "detail": "padTop=65"
+    },
+    {
+      "name": "vp_iphone_15pro_390_safe_area_bottom",
+      "ok": true,
+      "detail": "padBottom=38"
+    },
+    {
+      "name": "vp_iphone_15pro_390_touch_targets",
+      "ok": true,
+      "detail": "{\"tabs\":[50,50,50,50],\"pills\":[44,44,44]}"
+    },
+    {
+      "name": "vp_iphone_15promax_430_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_15promax_430_no_overflow",
+      "ok": true,
+      "detail": "sw=430 cw=430"
+    },
+    {
+      "name": "vp_iphone_15promax_430_h1_home",
+      "ok": true,
+      "detail": "经营首页"
+    },
+    {
+      "name": "vp_iphone_15promax_430_audit_core",
+      "ok": true,
+      "detail": "{\"allActual\":\"19,900.95\",\"allGoal\":\"228,600\",\"completion\":8.7,\"staff\":2}"
+    },
+    {
+      "name": "vp_iphone_15promax_430_balance",
+      "ok": true,
+      "detail": "{\"ok\":true,\"moneyOk\":true,\"countOk\":true,\"typeCountOk\":true,\"allActual\":\"19,900.95\",\"deptSum\":\"19,900.95\",\"depositSum\":\"0\",\"depositCount\":0,\"staffSum\":\"19,900.95\",\"productSum\":\"19,900.95\",\"trendSum\":\"19,900.95\",\"allCount\":2,\"deptCount\":2,\"staffDealCount\":2,\"deficitVsRateDifferent\":false,\"maxDeficitName\":\"总监合成B\",\"minRateName\":\"总监合成B\",\"hasZeroPlaceholder\":false,\"hasTestDeal\":false}"
+    },
+    {
+      "name": "vp_iphone_15promax_430_tiers",
+      "ok": true,
+      "detail": "[\"双部门合计\",\"泳训部\",\"会籍部\"]"
+    },
+    {
+      "name": "vp_iphone_15promax_430_charts_4_nonempty",
+      "ok": true,
+      "detail": "[{\"w\":370,\"h\":138,\"cssW\":370,\"cssH\":138},{\"w\":370,\"h\":138,\"cssW\":370,\"cssH\":138},{\"w\":370,\"h\":196,\"cssW\":370,\"cssH\":196},{\"w\":370,\"h\":138,\"cssW\":370,\"cssH\":138}]"
+    },
+    {
+      "name": "vp_iphone_15promax_430_no_test_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vp_iphone_15promax_430_mobile_shell",
+      "ok": true,
+      "detail": "{\"sidebar\":\"none\",\"mobile\":\"flex\"}"
+    },
+    {
+      "name": "vp_iphone_15promax_430_mobile_cards",
+      "ok": true,
+      "detail": "tierCards=5"
+    },
+    {
+      "name": "vp_iphone_15promax_430_safe_area_top",
+      "ok": true,
+      "detail": "padTop=65"
+    },
+    {
+      "name": "vp_iphone_15promax_430_safe_area_bottom",
+      "ok": true,
+      "detail": "padBottom=38"
+    },
+    {
+      "name": "vp_iphone_15promax_430_touch_targets",
+      "ok": true,
+      "detail": "{\"tabs\":[50,50,50,50],\"pills\":[44,44,44]}"
+    },
+    {
+      "name": "director_home_loaded",
+      "ok": true,
+      "detail": "\"19,900.95\""
+    },
+    {
+      "name": "range_week_switch",
+      "ok": true,
+      "detail": "{\"view\":\"month\",\"range\":\"week\"}"
+    },
+    {
+      "name": "range_yesterday_switch",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "range_year_switch",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "dept_filter_works",
+      "ok": true,
+      "detail": "{\"dept\":\"泳训部\"}"
+    },
+    {
+      "name": "drilldown_audit",
+      "ok": true,
+      "detail": "核账与差额明细（只读）  今日快报 · 待日报核对 · 截至 2026/12/16 09:00  关闭 核验状态 今日快报 · 待日报核对 差额条数 1 条 金额配平 通过 笔数配平 通过  截至 2026/12/16 09:00 · 核账"
+    },
+    {
+      "name": "drilldown_staff_7_workload",
+      "ok": true,
+      "detail": "总监合成A · 员工下钻  泳训部 · 近期有成交  关闭 个人实绩（含定金） ¥11,600.25 区间目标 ¥10,000 完成率 116.0% 当前欠额 ¥0 工作量日志（已填 1 天） 资源 12 体验课 5 培训班出勤 18 私教课 9 电话 24 场地开发 3 明日预"
+    },
+    {
+      "name": "drilldown_scroll_preserved",
+      "ok": true,
+      "detail": "before=1429 after=1429"
+    },
+    {
+      "name": "drilldown_tier_groups",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "cross_page_todo_to_tasks",
+      "ok": true,
+      "detail": "/assessment/tasks?focus=pending_review -> http://127.0.0.1:56793/assessment/tasks?focus=pending_review"
+    },
+    {
+      "name": "nav_back_home",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/"
+    },
+    {
+      "name": "director_nav_complete",
+      "ok": true,
+      "detail": "经营首页,业绩看板,任务盯办,经理日报,社媒管理,电视大屏,体测总览,体测中心,学员名册,教练团队"
+    },
+    {
+      "name": "sales28_morning_is_green_false",
+      "ok": true,
+      "detail": "is_green=false · 需核对 截至 2026-12-16 · 需核对 · 同步 ok"
+    },
+    {
+      "name": "sales28_needs_verification_banner",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "sales28_weekly_is_green_true",
+      "ok": true,
+      "detail": "is_green=true · 快照核平 截至 2026-12-13 · 正常 · 同步 ok"
+    },
+    {
+      "name": "sales28_ask_bridge_reply",
+      "ok": true,
+      "detail": "Sales 28 参谋 · 第 1 次 · 2026-12 月度 · 全部部门 · 截至 2026-12-16 01:00 | 需核对 / 数据未全绿（is_green=false） · 核账差额 1 条待核对（只读标方向）；今日快报待与日报核对 | 【需核对 · 数据未全绿（需核对）】基于当前快照（2026-12 月度 · "
+    },
+    {
+      "name": "sales28_ask_context_snapshot",
+      "ok": true,
+      "detail": "Sales 28 参谋 · 第 1 次 · 2026-12 月度 · 全部部门 · 截至 2026-12-16 01:00 | 需核对 / 数据未全绿（is_green=false） · 核账差额 1 条待核对（只读标方向）；今日快报待与日报核"
+    },
+    {
+      "name": "draft_preview_gate_copy",
+      "ok": true,
+      "detail": "草稿预览（需人工确认）  三段式门禁：预览建议 → 人工确认入草稿 → 任务盯办另行下发  关闭 未点击确认前对草稿箱与任务表零写入 确认后仅以当前总监身份写入一条 status=draft · sourceType=chat 草稿（带幂等去重键，重复确认返回同一条），不会自动下"
+    },
+    {
+      "name": "draft_cancel_zero_write",
+      "ok": true,
+      "detail": "before=4 afterCancel=4"
+    },
+    {
+      "name": "draft_confirm_writes_one",
+      "ok": true,
+      "detail": "before=4 after=5"
+    },
+    {
+      "name": "draft_reconfirm_idempotent",
+      "ok": true,
+      "detail": "after1=5 after2=5"
+    },
+    {
+      "name": "draft_created_by_director_chat",
+      "ok": true,
+      "detail": "{\"id\":\"034a008d-2fd9-404b-aae3-1934f84bc2a8\",\"createdBy\":\"demo_admin\",\"sourceType\":\"chat\"}"
+    },
+    {
+      "name": "tasks_page_shows_confirmed_draft",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "draft_published_separately",
+      "ok": true,
+      "detail": "{\"status\":\"open\",\"assignee\":\"demo_manager\"}"
+    },
+    {
+      "name": "sales28_effect_tracking_seed",
+      "ok": true,
+      "detail": "回访验收效果（对照观察，非因果归因） | 连续未开单人员 1v1 节奏盘点草稿（合成对照） | ¥+7,160 · +2 笔 | 下发前 7 天窗口 ¥2,480（1 笔） → 下发后 ¥9,640（3 笔） | 2026-12-09 · 会籍部 · 对照观察，非因果归因 | 未开单预警对照证据 › | 泳训体验转正包跟进提醒草稿（合成对照）"
+    },
+    {
+      "name": "bridge_put_effect_ok",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "sales28_effect_tracking_new_visible",
+      "ok": true,
+      "detail": "回访验收效果（对照观察，非因果归因） | 连续未开单人员 1v1 节奏盘点草稿（合成对照） | ¥+7,160 · +2 笔 | 下发前 7 天窗口 ¥2,480（1 笔） → 下发后 ¥9,640（3 笔） | 2026-12-09 · 会籍部 · 对照观察，非因果归因 | 未开单预警对照证据 › | 泳训体验转正包跟进提醒草稿（合成对照）"
+    },
+    {
+      "name": "bridge_put_brief_ok",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "brief_latest_updated_green",
+      "ok": true,
+      "detail": "Sales 28 经营参谋 | 仅总监 · 复用既有晨报/周复盘 | 只读预览 → 人工确认入草稿 → 任务盯办另行下发 · 待审草稿箱 4 条 › | 今日晨报 | 本周复盘 | is_green=true · 快照核平 | 截至 2026-12-20 · 正常 · 同步 ok |  | 周复盘：核验通过，聚焦五档缺口与未开单跟进。 |  | 五档缺口按剩"
+    },
+    {
+      "name": "snapshot_api_matches_home",
+      "ok": true,
+      "detail": "19,900.95 vs 19,900.95"
+    },
+    {
+      "name": "legacy_performance_retained",
+      "ok": true,
+      "detail": "src=/assessment/performance/boss.html"
+    },
+    {
+      "name": "old_vs_new_director_numbers",
+      "ok": true,
+      "detail": "old board ↔ Home 使用同一 snapshot 口径"
+    },
+    {
+      "name": "fitness_fallback_overview",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/overview :: 隔离预览 · CoachMate 体测服务未挂载 「体测总览」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_fallback_assessment",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/assessment :: 隔离预览 · CoachMate 体测服务未挂载 「体测中心」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_fallback_students",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/students :: 隔离预览 · CoachMate 体测服务未挂载 「学员名册」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_fallback_coaches",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/coaches :: 隔离预览 · CoachMate 体测服务未挂载 「教练团队」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_menu_click_friendly",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/overview"
+    },
+    {
+      "name": "fitness_fallback_back_home",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/"
+    },
+    {
+      "name": "fitness_hash_hop_no_loop",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/overview"
+    },
+    {
+      "name": "manager_first_login_forced_change",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_desktop_zero_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_scope_correct",
+      "ok": true,
+      "detail": "{\"scope\":\"manager\",\"allActual\":\"17,500.9\",\"completion\":7.1}"
+    },
+    {
+      "name": "manager_desktop_no_overflow",
+      "ok": true,
+      "detail": "sw=1430 cw=1430"
+    },
+    {
+      "name": "manager_desktop_support_row",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_nav_no_director_items",
+      "ok": true,
+      "detail": "经营首页,业绩看板,任务盯办,社媒管理,电视大屏,体测总览,体测中心,学员名册,教练团队"
+    },
+    {
+      "name": "manager_no_director_chunks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_legacy_board_scope",
+      "ok": true,
+      "detail": "src=/assessment/performance/boss-mgr/boss.html"
+    },
+    {
+      "name": "manager_api_advisor_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_api_ask_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_api_manager_reports_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_api_tasks_ok",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_api_performance_ok",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_page_manager_reports_403",
+      "ok": true,
+      "detail": "status=403"
+    },
+    {
+      "name": "manager_mobile_tabs",
+      "ok": true,
+      "detail": "bottom=首页,盯办,业绩,更多 inner=首页,待办,预警,更多"
+    },
+    {
+      "name": "manager_mobile_zero_leaks",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_mobile_no_overflow",
+      "ok": true,
+      "detail": "sw=390 cw=390"
+    },
+    {
+      "name": "manager_mobile_alerts_panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_mobile_more_panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "coach_api_advisor_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "coach_api_tasks_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "coach_api_performance_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "coach_api_manager_reports_403",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "director_flow_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_flow_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_sales28_input_font_16",
+      "ok": true,
+      "detail": "fontSize=16"
+    },
+    {
+      "name": "timeout_keeps_question_context",
+      "ok": true,
+      "detail": "参谋响应超时，请保留原问题与上下文重试 | 原问题：「超时后保留原问题的追问」（2026-12 月度 · 全部部门 · 截至 2026-12-16 01:00） |  | 保留原问题与上下文重试"
+    },
+    {
+      "name": "retry_claimed_by_bridge",
+      "ok": true,
+      "detail": "{\"claimed\":true,\"completed\":true,\"jobId\":\"012129bf-133d-40ec-b478-e48a08fd919c\",\"status\":\"succeeded\"}"
+    },
+    {
+      "name": "retry_success_preserves_question",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "fail_flow_worker_failed",
+      "ok": true,
+      "detail": "{\"status\":\"failed\"}"
+    },
+    {
+      "name": "failed_job_error_card",
+      "ok": true,
+      "detail": "本机参谋验证失败（保留原问题） | 原问题：「本机参谋失败后重试的问题」（2026-12 月度 · 全部部门 · 截至 2026-12-16 01:00） |  | 保留原问题与上下文重试"
+    },
+    {
+      "name": "fail_retry_claimed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "fail_retry_success",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "timeout_flow_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "green_home_is_green",
+      "ok": true,
+      "detail": "{\"isGreen\":true,\"status\":\"已核平\"}"
+    },
+    {
+      "name": "green_home_pill",
+      "ok": true,
+      "detail": "已核平（差额 0）"
+    },
+    {
+      "name": "green_ask_claimed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "green_reply_not_flagged",
+      "ok": true,
+      "detail": "Sales 28 参谋 · 第 1 次 · 2026-12 月度 · 全部部门 · 截至 2026-12-16 01:00 | is_green=true · 快照核平 | 基于当前快照（2026-12 月度 · 全部部门，截至 2026-12-16）：全馆/可见范围实绩 ¥19,900"
+    },
+    {
+      "name": "green_flow_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_390_tier_cards",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_390_sales28_visible",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_390_todos_visible",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_390_more_links",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_drawer_opens",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_drawer_closes",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile_story_no_errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "subpage_tasks_desktop_ok",
+      "ok": true,
+      "detail": "h1=任务盯办 sw=1430 cw=1430 err="
+    },
+    {
+      "name": "subpage_manager-reports_desktop_ok",
+      "ok": true,
+      "detail": "h1=经理日报 & 管理动作 sw=1430 cw=1430 err="
+    },
+    {
+      "name": "subpage_social-media_desktop_ok",
+      "ok": true,
+      "detail": "h1=社媒管理 sw=1440 cw=1440 err="
+    },
+    {
+      "name": "subpage_tv-control_desktop_ok",
+      "ok": true,
+      "detail": "h1=电视大屏 sw=1440 cw=1440 err="
+    },
+    {
+      "name": "subpage_tasks_mobile_ok",
+      "ok": true,
+      "detail": "h1=任务盯办 sw=390 cw=390 err="
+    },
+    {
+      "name": "subpage_manager-reports_mobile_ok",
+      "ok": true,
+      "detail": "h1=经理日报 & 管理动作 sw=390 cw=390 err="
+    },
+    {
+      "name": "subpage_social-media_mobile_ok",
+      "ok": true,
+      "detail": "h1=社媒管理 sw=390 cw=390 err="
+    },
+    {
+      "name": "subpage_tv-control_mobile_ok",
+      "ok": true,
+      "detail": "h1=电视大屏 sw=390 cw=390 err="
+    }
+  ]
+}

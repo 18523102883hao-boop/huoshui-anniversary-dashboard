@@ -43,9 +43,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 }
 
 import type {
+  AdvisorAskContext, AdvisorAskResponse, AdvisorBriefKind, AdvisorJobView, AdvisorLatestResponse,
   ManagerReportsOverview, TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
   TvCreateDeviceResponse, TvDeviceItem, TvDevicesResponse, TvSnapshotLite, TvTestCelebrationResponse
 } from './types';
+import type { PerfSnapshot } from './s4-model';
 
 export const api = {
   get: <T>(path: string, options: Omit<RequestOptions, 'method' | 'body'> = {}) => request<T>(path, { ...options, method: 'GET' }),
@@ -63,8 +65,9 @@ export const tasksApi = {
     visibility: TaskVisibility;
     status: 'open' | 'draft';
     dueDate: string | null;
-    sourceType?: 'manual';
+    sourceType?: 'manual' | 'chat';
     sourceTitle?: string;
+    sourceDedupeKey?: string;
   }) => api.post<TaskMutateResult>('/api/tasks', payload),
   patch: (id: string, payload: Record<string, unknown>) =>
     api.patch<TaskMutateResult>(`/api/tasks/${encodeURIComponent(id)}`, payload),
@@ -96,4 +99,16 @@ export const tvApi = {
     dealType: 'new' | 'renewal';
     amount: number;
   }) => api.post<TvTestCelebrationResponse>('/api/tv/test-celebration', payload)
+};
+
+export const performanceApi = {
+  snapshot: (view: 'month' | 'year', range: 'month' | 'week' | 'yesterday') =>
+    api.get<PerfSnapshot>(`/api/performance/snapshot?view=${view}&range=${range}`)
+};
+
+export const advisorApi = {
+  latest: (kind: AdvisorBriefKind) => api.get<AdvisorLatestResponse>(`/api/advisor/briefs/latest?kind=${kind}`),
+  ask: (payload: { question: string; context: AdvisorAskContext; idempotencyKey: string }) =>
+    api.post<AdvisorAskResponse>('/api/advisor/ask', payload),
+  job: (jobId: string) => api.get<AdvisorJobView>(`/api/advisor/jobs/${encodeURIComponent(jobId)}`)
 };

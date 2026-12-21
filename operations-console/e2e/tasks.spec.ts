@@ -27,7 +27,7 @@ async function loginManager(page: Page, account: { phone: string; initialPasswor
   await page.getByLabel('确认新密码').fill(MANAGER_NEW_PW);
   await page.getByRole('button', { name: '修改并进入' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  await expect(page).toHaveURL(/\/assessment\/performance$/);
+  await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
   await gotoDesktopTab(page, '任务盯办');
   await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
   return true;

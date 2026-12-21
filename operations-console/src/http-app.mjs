@@ -26,6 +26,10 @@ import {
   validateReviewTaskPayload, validateTaskId
 } from './tasks-core.mjs';
 import {
+  ADVISOR_BRIEF_KINDS, ADVISOR_LIMITS, buildAdvisorFactPack,
+  validateAskPayload, validateBriefPut, validateBridgeSignature, validateEffectObservation, validateJobId
+} from './advisor-core.mjs';
+import {
   TV_DEVICE_COOKIE, TV_PAIR_LIMITS, TV_PAIR_TTL_MS,
   clearedTvDeviceCookie, generateDeviceToken, generatePairCode,
   makeTvDeviceToken, readAfterSeq, readInitialSnapshot, readSnapshotSince, sha256Hex, tvDeviceCookie,
@@ -119,6 +123,10 @@ export function createHandler({ store, initError = null, config = {} }) {
     : (config.tvMock && typeof config.tvMock.fetchSnapshot === 'function' ? config.tvMock : null);
   const wecomSso = config.wecomSso && typeof config.wecomSso.issueState === 'function' ? config.wecomSso : null;
   const wecomEnabled = Boolean(wecomSso && typeof config.reportUpstream?.resolveWecomActor === 'function');
+  const advisorUpstream = config.advisorUpstream && typeof config.advisorUpstream.ask === 'function'
+    ? config.advisorUpstream
+    : (config.advisorMock && typeof config.advisorMock.ask === 'function' ? config.advisorMock : null);
+  const advisorBridgeSecret = String(config.advisorBridgeSecret || '').trim();
   const wecomCookiePath = wecomSso?.cookiePath || '/assessment';
   const wecomMountPath = wecomSso?.mountPath ?? '/assessment';
   const limiter = createLoginLimiter({ limits: config.loginLimits || LOGIN_LIMITS });
@@ -130,6 +138,47 @@ export function createHandler({ store, initError = null, config = {} }) {
   function requireStore() {
     if (!store) throw new StoreError(initError?.code || 'NOT_CONFIGURED', initError?.message || '服务尚未就绪，请稍后再试', 503);
     return store;
+  }
+  function requireAdvisorUpstream() {
+    if (!advisorUpstream) throw new StoreError('NOT_CONFIGURED', '经营参谋数据源尚未配置，请先应用隔离迁移并配置参谋上游', 503);
+    return advisorUpstream;
+  }
+  async function rawBody(request) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) throw new StoreError('PAYLOAD_TOO_LARGE', '上传内容过大，请分批上传', 413);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  function parseBridgeJson(raw) {
+    if (!raw) return {};
+    try { return JSON.parse(raw); }
+    catch { throw badRequest('请求格式不是有效 JSON'); }
+  }
+  /** 由规范化业绩快照生成脱敏聚合事实包（仅总监口径；失败时返回 null，由 Worker 标记失败并保留原问题） */
+  async function buildDirectorFactPack(context) {
+    try {
+      const selection = { scope: 'director', view: context.view, range: context.range };
+      let snapshot;
+      if (performanceUpstream) snapshot = await performanceUpstream.fetchSnapshot(selection);
+      else if (typeof config.performanceMock === 'function') snapshot = sanitizePerformanceSnapshot(await config.performanceMock(selection), 'director');
+      else return null;
+      const s = context.snapshot;
+      return buildAdvisorFactPack(snapshot, {
+        view: context.view, range: context.range, deptFilter: context.deptFilter,
+        periodLabel: context.periodLabel, deptLabel: context.deptLabel,
+        snapshotRef: {
+          asOfDate: s.asOfDate, generatedAt: s.generatedAt, schemaVersion: s.schemaVersion,
+          overallStatus: s.overallStatus, isGreen: s.isGreen, managerSyncStatus: s.managerSyncStatus,
+          sourceErrors: s.sourceErrors, needsVerification: s.needsVerification
+        }
+      });
+    } catch {
+      return null;
+    }
   }
   function resolveRoleFor(user, auth = null) {
     return resolveWebRole({ user, auth, adminPhones, managerPhones });
@@ -1457,6 +1506,11 @@ export function createHandler({ store, initError = null, config = {} }) {
   async function serveStatic(request, response, pathname, url) {
     if (isPerformanceStaticPath(pathname)) return servePerformanceStatic(request, response, pathname);
     if (isTvPath(pathname)) return serveTvStatic(request, response, pathname);
+    // 静态点文件（.env/.git 等）绝不回退 SPA 首页，统一 404
+    if (pathname.split('/').some((segment) => segment === '..' || (segment.startsWith('.') && segment.length > 1))) {
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return response.end('页面不存在');
+    }
     if (pathname === '/report/' && config.reportDir) {
       response.writeHead(308, { Location: '../report' + (url?.search || ''), 'Cache-Control': 'no-store' });
       return response.end();
@@ -1606,6 +1660,75 @@ export function createHandler({ store, initError = null, config = {} }) {
         if (dateParams.length > 1) throw badRequest('日期参数不能重复', 'date');
         const requestedDate = dateParams.length === 1 ? dateParams[0] : null;
         return ok(response, await requireManagerReportsUpstream().fetchOverview({ date: requestedDate }));
+      }
+
+      // Sales 28 经营参谋（仅总监；resolveDirectorActor 天然拒绝经理/教练/report_only/过期会话）
+      if (path === '/api/advisor/briefs/latest' && method === 'GET') {
+        const actor = await resolveDirectorActor(request, response);
+        const kindParams = url.searchParams.getAll('kind');
+        if (kindParams.length > 1) throw badRequest('kind 参数不能重复', 'kind');
+        const kind = kindParams.length === 1 ? kindParams[0] : 'morning';
+        if (!ADVISOR_BRIEF_KINDS.includes(kind)) throw badRequest('kind 仅支持 morning 或 weekly', 'kind');
+        void actor;
+        return ok(response, await requireAdvisorUpstream().fetchLatestBrief({ kind }));
+      }
+      if (path === '/api/advisor/ask' && method === 'POST') {
+        const actor = await resolveDirectorActor(request, response);
+        const validated = validateAskPayload(await body(request), actor);
+        const factPack = await buildDirectorFactPack(validated.context);
+        const result = await requireAdvisorUpstream().ask(actor, { ...validated, ttlMs: ADVISOR_LIMITS.jobTtlMs }, { factPack });
+        return send(response, 202, { success: true, data: result });
+      }
+      const advisorJobMatch = path.match(/^\/api\/advisor\/jobs\/([^/]+)$/);
+      if (advisorJobMatch && method === 'GET') {
+        const actor = await resolveDirectorActor(request, response);
+        const jobId = validateJobId(decodeURIComponent(advisorJobMatch[1]));
+        return ok(response, await requireAdvisorUpstream().getJob(actor, jobId));
+      }
+
+      // 本机 Pull Worker 专用签名桥（无 Cookie 会话；HMAC-SHA256 短时效 + 时间窗 + 独立桥令牌）
+      const advisorBridgeMatch = path.match(/^\/api\/advisor\/bridge\/(claim|complete|fail|briefs|effects)$/);
+      if (advisorBridgeMatch && method === 'POST') {
+        if (!advisorBridgeSecret) {
+          throw new StoreError('NOT_CONFIGURED', '本机参谋桥尚未配置签名密钥', 503);
+        }
+        const raw = await rawBody(request);
+        validateBridgeSignature({
+          secret: advisorBridgeSecret,
+          headers: request.headers,
+          method,
+          path: url.pathname,
+          bodyText: raw,
+          nowMs: nowFn()
+        });
+        const upstream = requireAdvisorUpstream();
+        const bridgeAction = advisorBridgeMatch[1];
+        const payload = parseBridgeJson(raw);
+        if (bridgeAction === 'claim') {
+          const workerId = String(payload?.workerId ?? 'local-bridge').trim().slice(0, 80) || 'local-bridge';
+          return ok(response, await upstream.claimNext(workerId));
+        }
+        if (bridgeAction === 'complete') {
+          const jobId = validateJobId(payload?.jobId);
+          const workerId = String(payload?.workerId ?? 'local-bridge').trim().slice(0, 80) || 'local-bridge';
+          return ok(response, await upstream.completeJob({ jobId, workerId, result: payload?.result }));
+        }
+        if (bridgeAction === 'fail') {
+          const jobId = validateJobId(payload?.jobId);
+          const workerId = String(payload?.workerId ?? 'local-bridge').trim().slice(0, 80) || 'local-bridge';
+          return ok(response, await upstream.failJob({
+            jobId, workerId,
+            error: String(payload?.error ?? '').slice(0, 180),
+            code: String(payload?.code ?? 'UPSTREAM_UNAVAILABLE').slice(0, 60)
+          }));
+        }
+        if (bridgeAction === 'briefs') {
+          const validatedBrief = validateBriefPut(payload?.brief ?? payload);
+          return ok(response, await upstream.putBrief(validatedBrief));
+        }
+        const observation = validateEffectObservation(payload?.effect ?? payload);
+        if (!observation.taskId) throw badRequest('回访对照缺少任务标识', 'taskId');
+        return ok(response, await upstream.putEffect(observation));
       }
 
       // 业绩看板：只读同源快照，角色口径由服务端固定映射（admin=director / manager=manager），忽略前端传入的 scope/role

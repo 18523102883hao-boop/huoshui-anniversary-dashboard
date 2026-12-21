@@ -9,6 +9,7 @@ import { createTasksMock } from '../test/support/tasks-mock.mjs';
 import { createManagerReportsMock } from '../test/support/manager-reports-mock.mjs';
 import { createReportMock } from '../test/support/report-mock.mjs';
 import { createTvMock } from '../src/tv-mock.mjs';
+import { createAdvisorMock } from '../src/advisor-mock.mjs';
 import { demoSeed } from '../test/support/demo-seed.mjs';
 
 const operationsDir = fileURLToPath(new URL('..', import.meta.url));
@@ -21,6 +22,9 @@ const { createHandler: assessmentHandler } = await import(pathToFileURL(join(coa
 const store = createMemoryStore(demoSeed());
 const tv = createTvMock({ overlay: (snapshot) => reports.overlay(snapshot) });
 const reports = createReportMock(tv);
+const advisorMock = createAdvisorMock({
+  snapshotFor: async (selection) => reports.overlay(performanceSeed(selection), selection)
+});
 const sharedConfig = {
   secret: 'local-mock-session-secret', pepper: '', localPublicMount: true,
   sessionCacheTtlMs: 0, tvDeviceCacheTtlMs: 0
@@ -38,6 +42,8 @@ const surfaces = {
       performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
       tasksUpstream: createTasksMock(),
       managerReportsUpstream: createManagerReportsMock(),
+      advisorMock,
+      advisorBridgeSecret: 'local-mock-advisor-bridge-hmac-v1',
       tvUpstream: tv, tvDir: join(operationsDir, 'tv')
     }
   })
