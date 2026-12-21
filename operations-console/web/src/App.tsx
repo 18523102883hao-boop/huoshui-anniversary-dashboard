@@ -16,8 +16,50 @@ const ManagerReportsPage = lazy(() => import('./pages/ManagerReportsPage'));
 const HomePage = lazy(() => import('./pages/HomePage'));
 
 function CrossSurface({ path }: { path: string }) {
-  useEffect(() => window.location.replace('/assessment' + path), [path]);
+  useEffect(() => {
+    const target = '/assessment' + path;
+    try {
+      const key = 's4_cross_surface_hop';
+      const last = JSON.parse(window.sessionStorage.getItem(key) || 'null');
+      // 防循环兜底：若刚发生过同一目标的跨面跳转仍未到达 CoachMate，停止再次整页跳转并由上层降级展示
+      if (last && last.target === target && Date.now() - Number(last.at || 0) < 5000) return;
+      window.sessionStorage.setItem(key, JSON.stringify({ target, at: Date.now() }));
+    } catch { /* 无痕存储不可用时仍执行一次跳转 */ }
+    window.location.replace(target);
+  }, [path]);
   return <BootSplash />;
+}
+
+const COACHMATE_ROUTE_LABELS: Record<string, string> = {
+  '/overview': '体测总览',
+  '/assessment': '体测中心',
+  '/students': '学员名册',
+  '/coaches': '教练团队'
+};
+
+/**
+ * 隔离预览降级页：CoachMate 体测路径（/overview、/assessment、/students、/coaches）在生产由统一入口
+ * 按 routeOwner 分流到 CoachMate 服务（4178）；当经营中枢独立预览直接承载这些路径时，不再整页重定向打转，
+ * 而是明确告知“体测服务未挂载”，并提供返回经营首页/业绩看板的可用入口。
+ */
+function CoachmateUnavailable({ path }: { path: string }) {
+  const label = COACHMATE_ROUTE_LABELS[path] || '体测';
+  return (
+    <AppLayout>
+      <section className="s4-cross-fallback" data-testid="coachmate-unavailable" role="status">
+        <span className="s4-badge s4-badge-warn">隔离预览 · CoachMate 体测服务未挂载</span>
+        <h1>「{label}」由 CoachMate 体测端承接</h1>
+        <p>
+          当前为经营中枢独立隔离预览，未挂载 CoachMate 体测服务（4178），因此「{label}」暂不可打开；这不是菜单或路径故障。
+          生产环境由统一入口 <code>/assessment/</code> 按路径分流至 CoachMate（<code>/overview</code>、<code>/assessment</code>、<code>/students</code>、<code>/coaches</code>），分流路径保持不变。
+        </p>
+        <div className="s4-cross-actions">
+          <a className="s4-btn s4-btn-primary" href="/assessment/">返回经营首页</a>
+          <a className="s4-btn s4-btn-secondary" href="/assessment/performance">查看业绩看板</a>
+        </div>
+      </section>
+    </AppLayout>
+  );
 }
 
 function BootSplash() {
@@ -93,7 +135,12 @@ export function App() {
     );
   }
 
-  if (!ownRoutes.includes(nextRoute)) return <CrossSurface path={nextRoute} />;
+  if (!ownRoutes.includes(nextRoute)) {
+    const targetPath = ('/assessment' + nextRoute).replace(/\/+$/, '') || '/';
+    const currentPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (currentPath === targetPath) return <CoachmateUnavailable path={nextRoute} />;
+    return <CrossSurface path={nextRoute} />;
+  }
 
   return (
     <Routes location={route}>

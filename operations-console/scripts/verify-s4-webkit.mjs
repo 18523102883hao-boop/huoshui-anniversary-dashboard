@@ -232,7 +232,16 @@ async function runViewportMatrix(browser) {
         tierCards: [...document.querySelectorAll('.s4-m-card')].filter((el) => el.getBoundingClientRect().width > 0).length,
         desktopTierVisible: (() => { const el = q('.s4-desktop-only .data-table'); return el ? el.getBoundingClientRect().width > 0 : false; })(),
         mobileTabsVisible: q('.s4-mobile-tabs') ? getComputedStyle(q('.s4-mobile-tabs')).display !== 'none' : false,
-        chartTitles: [...document.querySelectorAll('.s4-viz-subhead strong')].map((e) => e.textContent)
+        chartTitles: [...document.querySelectorAll('.s4-viz-subhead strong')].map((e) => e.textContent),
+        sidebarWidth: q('.s4-sidebar')?.getBoundingClientRect().width || 0,
+        navItems: [...document.querySelectorAll('.s4-sidebar .nav-item')].map((el) => ({
+          text: el.textContent?.trim() || '',
+          oneLine: el.getBoundingClientRect().height <= 44 && el.scrollWidth <= el.clientWidth + 1
+        })),
+        primaryBottom: (() => { const el = q('.s4-primary'); return el ? Math.round(el.getBoundingClientRect().bottom + window.scrollY) : null; })(),
+        inspectorBottom: (() => { const el = q('.s4-inspector'); const r = el?.getBoundingClientRect(); return r && r.width > 0 ? Math.round(r.bottom + window.scrollY) : null; })(),
+        supportRect: (() => { const el = q('.s4-support-row'); if (!el) return null; const r = el.getBoundingClientRect(); return { top: Math.round(r.top + window.scrollY), height: Math.round(r.height) }; })(),
+        quickCols: (() => { const el = q('.s4-support-row .s4-quick-grid'); return el ? getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length : 0; })()
       };
     });
     const a = metrics.audit || {};
@@ -248,6 +257,10 @@ async function runViewportMatrix(browser) {
     if (vp.width >= 1080) {
       check(`vp_${vp.name}_desktop_shell`, metrics.sidebarDisplay !== 'none' && metrics.tabletTopbar === 'none' && metrics.mobileBar === 'none', JSON.stringify({ sidebar: metrics.sidebarDisplay, tablet: metrics.tabletTopbar, mobile: metrics.mobileBar }));
       check(`vp_${vp.name}_desktop_table`, metrics.desktopTierVisible === true);
+      check(`vp_${vp.name}_sidebar_narrow_184`, metrics.sidebarWidth >= 176 && metrics.sidebarWidth <= 192, `width=${metrics.sidebarWidth}`);
+      check(`vp_${vp.name}_nav_single_line`, metrics.navItems.length >= 10 && metrics.navItems.every((item) => item.oneLine), JSON.stringify(metrics.navItems.filter((item) => !item.oneLine)));
+      check(`vp_${vp.name}_columns_balanced`, metrics.primaryBottom != null && metrics.inspectorBottom != null && Math.abs(metrics.primaryBottom - metrics.inspectorBottom) <= 180, `primaryBottom=${metrics.primaryBottom} inspectorBottom=${metrics.inspectorBottom} diff=${Math.abs(metrics.primaryBottom - metrics.inspectorBottom)}`);
+      check(`vp_${vp.name}_support_row_below`, Boolean(metrics.supportRect) && metrics.supportRect.height > 100 && metrics.quickCols === 2 && metrics.supportRect.top >= Math.max(metrics.primaryBottom, metrics.inspectorBottom) - 2, JSON.stringify(metrics.supportRect));
     } else if (vp.width >= 768) {
       check(`vp_${vp.name}_tablet_shell`, metrics.sidebarDisplay === 'none' && metrics.tabletTopbar !== 'none' && metrics.mobileBar === 'none', JSON.stringify({ sidebar: metrics.sidebarDisplay, tablet: metrics.tabletTopbar, mobile: metrics.mobileBar }));
       check(`vp_${vp.name}_tablet_table`, metrics.desktopTierVisible === true);
@@ -496,6 +509,30 @@ async function runStatefulFlows(browser) {
     check('legacy_performance_retained', frameSrc === '/assessment/performance/boss.html' && oldText.includes('经营总览'), `src=${frameSrc}`);
     check('old_vs_new_director_numbers', oldText.includes('19,900.95') && oldText.includes('228,600') && oldText.includes('8.7%') && audit0.completion === 8.7, 'old board ↔ Home 使用同一 snapshot 口径');
     await page.screenshot({ path: join(SHOTS, 'legacy-performance-desktop.png') });
+
+    // 体测/教练 4 个入口：隔离预览未挂载 CoachMate 时给出友好降级说明（不白屏、不循环跳转）
+    for (const [label, routePath] of [['体测总览', '/overview'], ['体测中心', '/assessment'], ['学员名册', '/students'], ['教练团队', '/coaches']]) {
+      await page.goto(`${serverA.origin}/assessment${routePath}`, { waitUntil: 'load' });
+      const fallback = page.getByTestId('coachmate-unavailable');
+      await fallback.waitFor({ timeout: 9000 }).catch(() => {});
+      const fbText = await fallback.innerText().catch(() => '');
+      check(`fitness_fallback_${routePath.slice(1)}`, fbText.includes(label) && fbText.includes('CoachMate') && fbText.includes('未挂载') && fbText.includes('返回经营首页') && page.url().endsWith(`/assessment${routePath}`), `${page.url()} :: ${fbText.slice(0, 80).replace(/\n/g, ' ')}`);
+    }
+    await page.goto(`${serverA.base}/`, { waitUntil: 'load' });
+    await page.waitForSelector('[data-testid="s4-home"]');
+    await page.waitForTimeout(500);
+    await page.locator('.s4-sidebar').getByRole('link', { name: '体测总览' }).click();
+    await page.waitForLoadState('load');
+    await page.waitForSelector('[data-testid="coachmate-unavailable"]', { timeout: 9000 });
+    check('fitness_menu_click_friendly', page.url().endsWith('/assessment/overview') && (await page.getByTestId('coachmate-unavailable').innerText()).includes('CoachMate'), page.url());
+    await page.screenshot({ path: join(SHOTS, 'fitness-unavailable-desktop.png') });
+    await page.getByRole('link', { name: '返回经营首页' }).click();
+    await page.waitForLoadState('load');
+    await page.waitForSelector('[data-testid="s4-home"]', { timeout: 10000 });
+    check('fitness_fallback_back_home', page.url().replace(/\?.*$/, '').endsWith('/assessment/'), page.url());
+    await page.goto(`${serverA.base}/#/overview`, { waitUntil: 'load' });
+    await page.waitForSelector('[data-testid="coachmate-unavailable"]', { timeout: 10000 }).catch(() => {});
+    check('fitness_hash_hop_no_loop', (await page.getByTestId('coachmate-unavailable').count()) === 1 && page.url().includes('/assessment/overview'), page.url());
     await ctx.close();
 
     // 结束 CLI 本机桥
@@ -523,6 +560,10 @@ async function runStatefulFlows(browser) {
     const mgrLeaks = mgrForbidden.filter((w) => mgrText.includes(w));
     check('manager_desktop_zero_leaks', mgrLeaks.length === 0, mgrLeaks.join(','));
     check('manager_scope_correct', mgrAudit?.scope === 'manager' && mgrAudit?.allActual === '17,500.9' && mgrAudit?.completion === 7.1, JSON.stringify({ scope: mgrAudit?.scope, allActual: mgrAudit?.allActual, completion: mgrAudit?.completion }));
+    const mgrOverflow = await safeOverflow(mgrPage);
+    check('manager_desktop_no_overflow', mgrOverflow.sw <= mgrOverflow.cw + 1, `sw=${mgrOverflow.sw} cw=${mgrOverflow.cw}`);
+    const mgrSupport = await mgrPage.locator('.s4-support-row').isVisible();
+    check('manager_desktop_support_row', mgrSupport);
     const mgrNav = (await mgrPage.locator('.s4-sidebar .nav-item').allInnerTexts()).map((s) => s.trim());
     check('manager_nav_no_director_items', !mgrNav.includes('经理日报') && !mgrNav.includes('Sales 28'), mgrNav.join(','));
     check('manager_no_director_chunks', !mgrRequests.some((u) => /Sales28Panel|ManagerReportsPage/i.test(u)) && !mgrRequests.some((u) => u.includes('/api/advisor/') || u.includes('/api/manager-reports/')), mgrRequests.filter((u) => /advisor|manager-reports|Sales28|ManagerReports/i.test(u)).join(','));
@@ -567,6 +608,12 @@ async function runStatefulFlows(browser) {
     await mmPage.getByTestId('home-tab-todos').click();
     await mmPage.waitForTimeout(300);
     await mmPage.screenshot({ path: join(SHOTS, 'manager-mobile-home.png') });
+    await mmPage.getByTestId('home-tab-alerts').click();
+    await mmPage.waitForTimeout(350);
+    check('manager_mobile_alerts_panel', await mmPage.locator('[data-panel="alerts"]').isVisible());
+    await mmPage.getByTestId('home-tab-more').click();
+    await mmPage.waitForTimeout(350);
+    check('manager_mobile_more_panel', await mmPage.locator('[data-panel="more"]').isVisible());
     await mgrMobile.close();
 
     /* ---- 教练接口 403 ---- */

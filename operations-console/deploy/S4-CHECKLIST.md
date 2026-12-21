@@ -6,7 +6,7 @@
 ## ① 发布前检查与备份
 
 - [ ] 确认审批记录、上线窗口与回滚负责人；确认本次只发布 `operations-console/`，不触碰 `tv/`、`report/`、`operations-sync/`、CoachMate 体测与既有 Orca 自动化配置。
-- [ ] 核对提交 SHA 与制品 SHA-256；确认隔离验收产物存在且通过：`docs/s4/results-summary.json`（单测 128/128、PGlite 61/61、WebKit 181/181、e2e 9 passed / 7 skipped）。
+- [ ] 核对提交 SHA 与制品 SHA-256；确认隔离验收产物存在且通过：`docs/s4/results-summary.json`（单测 129/129、PGlite 61/61、WebKit 204/204、e2e 10 passed / 8 skipped）。
 - [ ] 备份 `assessment_private` 相关对象：`pg_dump` 逻辑备份 + 记录 `assessment_director_task_mutate(text,jsonb)` 当前定义与权限 + 任务表 `source_dedupe_key` 使用计数（SQL 见 `S4-RELEASE.md` §1）。
 - [ ] 备份线上 `operations-console` 当前发布制品、`dist-web`、`release.json` 与环境变量清单（脱敏保存，不写入仓库/日志）。
 - [ ] 只读导出两项既有自动化配置快照（周复盘 `943aac4e-128c-4639-8ae7-c82fb82eaa72`、晨报 `29f0b7b9-bfa0-4e6d-b62a-948a9c4c3b94`），确认未启用任何新调度器。
@@ -45,7 +45,7 @@
 
 ## ④ 应用构建与发布
 
-- [ ] 在 `operations-console` 执行并全部通过：`npm ci` → `npm test`（128/128）→ `npm run typecheck` → `npm run package`，记录制品 SHA-256。
+- [ ] 在 `operations-console` 执行并全部通过：`npm ci` → `npm test`（129/129）→ `npm run typecheck` → `npm run package`，记录制品 SHA-256。
 - [ ] 按既有运营发布流程上线新制品并重启运营 BFF；不改生产库结构以外的任何服务配置。
 - [ ] 启动/更新本机 Pull Worker（无入站监听；仅主动出站 HMAC 拉取）：`node scripts/advisor-bridge.mjs --base "$ADVISOR_BRIDGE_BASE" --secret "$ADVISOR_BRIDGE_HMAC_SECRET" --interval 500 --worker-id "<host>-advisor-bridge"`，使用受控守护进程与脱敏日志。
 - [ ] 确认 45894 静态原型与其他既有预览/端口未受影响。
@@ -75,5 +75,5 @@
 
 - [ ] **真实 Orca responder 接线**：用实际 Orca/Claude 调用替换 `scripts/advisor-bridge.mjs` 内置的本地确定性 responder（通过 `runBridgeOnce({ responder })` 注入点），并完成日志脱敏、凭据托管、超时与限流评审。
 - [ ] **晨报 / 周报自动化 ingest 接线**：在既有自动化保留聊天输出的前提下，批准后追加 `scripts/advisor-bridge.mjs --ingest-brief <facts.json> --kind morning|weekly --automation-id <既有ID>` 写入受限简报（`run_key` 幂等）；先核实晨报首跑 `lastRunAt` 非空。
-- [ ] **iPhone 真机 Safari 复验**：在真机确认 Tailscale/局域网可达、Dynamic Island/Home Indicator 安全区、原生软键盘与滚动惯性（隔离 WebKit 27.2 仿真已通过 181/181）；计划在私网预览 `http://100.100.1.1:45896/` 进行。
+- [ ] **iPhone 真机 Safari 复验**：在真机确认 Tailscale/局域网可达、Dynamic Island/Home Indicator 安全区、原生软键盘与滚动惯性（隔离 WebKit 27.2 仿真已通过 204/204）；计划在私网预览 `http://100.100.1.1:45896/` 进行。
 - [ ] （参考）预发 Supabase 重放迁移 + `advisor-db.mjs` 复验；PR 审查与批准后合并（**当前禁止合并**）。

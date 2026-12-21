@@ -44,7 +44,8 @@ test.describe('总监（admin）全链路', () => {
         outerScrollDelta: document.documentElement.scrollHeight - window.innerHeight
       };
     });
-    expect(layoutMetrics.sidebarWidth).toBeGreaterThanOrEqual(200);
+    expect(layoutMetrics.sidebarWidth).toBeGreaterThanOrEqual(176);
+    expect(layoutMetrics.sidebarWidth).toBeLessThanOrEqual(192);
     expect(layoutMetrics.frameW).toBeGreaterThanOrEqual(layoutMetrics.viewportW - layoutMetrics.sidebarWidth - 2);
     expect(layoutMetrics.frameH).toBeGreaterThanOrEqual(layoutMetrics.viewportH - 2);
     expect(layoutMetrics.outerScrollDelta).toBeLessThanOrEqual(2);

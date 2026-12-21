@@ -10,7 +10,7 @@
 
 - [ ] 审批：浩哥/大内总管批准上线窗口、迁移审批、环境变量与桥令牌下发方式（只交运维，不入库/不入 Git）。
 - [ ] 当前发布提交与制品：记录线上正在运行的 `operations-console` 版本（`release.json`/提交 SHA）、`dist-web` 与打包制品 SHA-256；本次提交留档。
-- [ ] 隔离实测结果复核：`docs/s4/results-webkit.json`（181/181）、`node test/advisor-db.mjs`（61/61）、`npm test`（128/128）、`npm run typecheck`。
+- [ ] 隔离实测结果复核：`docs/s4/results-webkit.json`（204/204）、`node test/advisor-db.mjs`（61/61）、`npm test`（129/129）、`npm run typecheck`。
 - [ ] 既有 45894 原型与 45892 等预览保持可回退；新预览 `45896` 的私网托管不占用生产端口。
 - [ ] 确认 `PERFORMANCE_UPSTREAM_BASE` / `PERFORMANCE_UPSTREAM_API_KEY` / `PERFORMANCE_UPSTREAM_DIRECTOR_TOKEN` 已在运营 BFF 环境（已有，用于业绩/任务/经理日报）——参谋复用同一上游，**不新增库连接**。
 - [ ] 准备新密钥（仅运维可读）：

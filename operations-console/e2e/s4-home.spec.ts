@@ -24,6 +24,33 @@ test.describe('S4 经营首页与旧版看板保留', () => {
     expect(audit?.completion).toBe(8.7);
     expect((audit?.balance as { moneyOk?: boolean; countOk?: boolean })?.moneyOk).toBe(true);
     expect((audit?.balance as { moneyOk?: boolean; countOk?: boolean })?.countOk).toBe(true);
+    // 桌面布局平衡：侧栏收窄至 184px（176–192）、菜单单行不截断、左右栏底部高度接近、辅助区位于两栏之后
+    const layout = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+      const sidebar = rect('.s4-sidebar');
+      const primary = rect('.s4-primary');
+      const inspector = rect('.s4-inspector');
+      const support = rect('.s4-support-row');
+      const nav = [...document.querySelectorAll('.s4-sidebar .nav-item')].map((el) => {
+        const box = el.getBoundingClientRect();
+        return { text: el.textContent?.trim() || '', oneLine: box.height <= 44 && el.scrollWidth <= el.clientWidth + 1 };
+      });
+      return {
+        sidebarWidth: sidebar?.width || 0,
+        primaryBottom: primary ? primary.bottom + window.scrollY : 0,
+        inspectorBottom: inspector ? inspector.bottom + window.scrollY : 0,
+        supportTop: support ? support.top + window.scrollY : 0,
+        supportHeight: support?.height || 0,
+        nav
+      };
+    });
+    expect(layout.sidebarWidth).toBeGreaterThanOrEqual(176);
+    expect(layout.sidebarWidth).toBeLessThanOrEqual(192);
+    expect(layout.nav.length).toBeGreaterThanOrEqual(10);
+    expect(layout.nav.every((item) => item.oneLine), `菜单不得截断或折行: ${JSON.stringify(layout.nav.filter((i) => !i.oneLine))}`).toBe(true);
+    expect(Math.abs(layout.primaryBottom - layout.inspectorBottom), `左右栏底部高度差过大: ${layout.primaryBottom} vs ${layout.inspectorBottom}`).toBeLessThanOrEqual(180);
+    expect(layout.supportHeight).toBeGreaterThan(100);
+    expect(layout.supportTop).toBeGreaterThanOrEqual(Math.max(layout.primaryBottom, layout.inspectorBottom) - 2);
     await shot(page, 's4-home-desktop');
 
     await page.getByTestId('radar-audit').click();
@@ -35,6 +62,22 @@ test.describe('S4 经营首页与旧版看板保留', () => {
     await expect(page).toHaveURL(/\/assessment\/performance\/?$/);
     await expect(page.locator('iframe[title="业绩看板"]')).toHaveAttribute('src', '/assessment/performance/boss.html');
     await expect(page.locator('iframe[title="业绩看板"]').contentFrame().locator('#dashboard')).toBeVisible();
+  });
+
+  test('隔离预览：体测/教练入口展示友好降级说明（不白屏/不循环），返回经营首页可用', async ({ page, isMobile }) => {
+    test.skip(isMobile, '桌面端执行一次即可');
+    test.skip(Boolean(process.env.LOCAL_COACHMATE_CONSOLE), '仅在独立 mock-server 未挂载 CoachMate 时验证降级页');
+    await login(page, ACCOUNTS.admin);
+    await page.locator('.s4-sidebar').getByRole('link', { name: '体测总览' }).click();
+    const fallback = page.getByTestId('coachmate-unavailable');
+    await expect(fallback).toBeVisible();
+    await expect(page).toHaveURL(/\/assessment\/overview$/);
+    await expect(fallback).toContainText('CoachMate');
+    await expect(fallback).toContainText('未挂载');
+    await expect(fallback).toContainText('返回经营首页');
+    await page.getByRole('link', { name: '返回经营首页' }).click();
+    await expect(page.getByTestId('s4-home')).toBeVisible();
+    await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
   });
 
   test('经理：默认经营首页零总监泄漏，Sales 28 / 经理日报 API 与页面均 403', async ({ page, isMobile }) => {

@@ -1,10 +1,10 @@
 {
   "engine": "Playwright WebKit 26 (webkit-2215) headless",
   "preview": "http://100.100.1.1:45896/assessment",
-  "startedAt": "2026-12-21T10:28:46.269Z",
-  "finishedAt": "2026-12-21T10:30:04.482Z",
-  "total": 181,
-  "passed": 181,
+  "startedAt": "2026-12-21T11:46:44.380Z",
+  "finishedAt": "2026-12-21T11:48:06.002Z",
+  "total": 204,
+  "passed": 204,
   "failed": 0,
   "consoleErrors": [],
   "legacyPerformanceCspNotices": 2,
@@ -93,7 +93,7 @@
     {
       "name": "vp_desktop_1440_charts_4_nonempty",
       "ok": true,
-      "detail": "[{\"w\":326,\"h\":138,\"cssW\":326,\"cssH\":138},{\"w\":326,\"h\":138,\"cssW\":326,\"cssH\":138},{\"w\":326,\"h\":204,\"cssW\":326,\"cssH\":204},{\"w\":708,\"h\":132,\"cssW\":708,\"cssH\":132}]"
+      "detail": "[{\"w\":337,\"h\":138,\"cssW\":337,\"cssH\":138},{\"w\":337,\"h\":138,\"cssW\":337,\"cssH\":138},{\"w\":337,\"h\":204,\"cssW\":337,\"cssH\":204},{\"w\":730,\"h\":132,\"cssW\":730,\"cssH\":132}]"
     },
     {
       "name": "vp_desktop_1440_no_test_leaks",
@@ -109,6 +109,26 @@
       "name": "vp_desktop_1440_desktop_table",
       "ok": true,
       "detail": ""
+    },
+    {
+      "name": "vp_desktop_1440_sidebar_narrow_184",
+      "ok": true,
+      "detail": "width=184"
+    },
+    {
+      "name": "vp_desktop_1440_nav_single_line",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "vp_desktop_1440_columns_balanced",
+      "ok": true,
+      "detail": "primaryBottom=2067 inspectorBottom=2071 diff=4"
+    },
+    {
+      "name": "vp_desktop_1440_support_row_below",
+      "ok": true,
+      "detail": "{\"top\":2087,\"height\":341}"
     },
     {
       "name": "vp_desktop_1280_no_errors",
@@ -143,7 +163,7 @@
     {
       "name": "vp_desktop_1280_charts_4_nonempty",
       "ok": true,
-      "detail": "[{\"w\":285,\"h\":138,\"cssW\":285,\"cssH\":138},{\"w\":285,\"h\":138,\"cssW\":285,\"cssH\":138},{\"w\":285,\"h\":204,\"cssW\":285,\"cssH\":204},{\"w\":626,\"h\":132,\"cssW\":626,\"cssH\":132}]"
+      "detail": "[{\"w\":286,\"h\":138,\"cssW\":286,\"cssH\":138},{\"w\":286,\"h\":138,\"cssW\":286,\"cssH\":138},{\"w\":286,\"h\":204,\"cssW\":286,\"cssH\":204},{\"w\":628,\"h\":132,\"cssW\":628,\"cssH\":132}]"
     },
     {
       "name": "vp_desktop_1280_no_test_leaks",
@@ -159,6 +179,26 @@
       "name": "vp_desktop_1280_desktop_table",
       "ok": true,
       "detail": ""
+    },
+    {
+      "name": "vp_desktop_1280_sidebar_narrow_184",
+      "ok": true,
+      "detail": "width=184"
+    },
+    {
+      "name": "vp_desktop_1280_nav_single_line",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "vp_desktop_1280_columns_balanced",
+      "ok": true,
+      "detail": "primaryBottom=2060 inspectorBottom=2103 diff=43"
+    },
+    {
+      "name": "vp_desktop_1280_support_row_below",
+      "ok": true,
+      "detail": "{\"top\":2115,\"height\":337}"
     },
     {
       "name": "vp_desktop_1920_no_errors",
@@ -193,7 +233,7 @@
     {
       "name": "vp_desktop_1920_charts_4_nonempty",
       "ok": true,
-      "detail": "[{\"w\":566,\"h\":138,\"cssW\":566,\"cssH\":138},{\"w\":566,\"h\":138,\"cssW\":566,\"cssH\":138},{\"w\":566,\"h\":204,\"cssW\":566,\"cssH\":204},{\"w\":1188,\"h\":132,\"cssW\":1188,\"cssH\":132}]"
+      "detail": "[{\"w\":552,\"h\":138,\"cssW\":552,\"cssH\":138},{\"w\":552,\"h\":138,\"cssW\":552,\"cssH\":138},{\"w\":552,\"h\":204,\"cssW\":552,\"cssH\":204},{\"w\":1160,\"h\":132,\"cssW\":1160,\"cssH\":132}]"
     },
     {
       "name": "vp_desktop_1920_no_test_leaks",
@@ -209,6 +249,26 @@
       "name": "vp_desktop_1920_desktop_table",
       "ok": true,
       "detail": ""
+    },
+    {
+      "name": "vp_desktop_1920_sidebar_narrow_184",
+      "ok": true,
+      "detail": "width=184"
+    },
+    {
+      "name": "vp_desktop_1920_nav_single_line",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "vp_desktop_1920_columns_balanced",
+      "ok": true,
+      "detail": "primaryBottom=1940 inspectorBottom=1877 diff=63"
+    },
+    {
+      "name": "vp_desktop_1920_support_row_below",
+      "ok": true,
+      "detail": "{\"top\":1956,\"height\":293}"
     },
     {
       "name": "vp_tablet_768_portrait_no_errors",
@@ -553,12 +613,12 @@
     {
       "name": "cross_page_todo_to_tasks",
       "ok": true,
-      "detail": "/assessment/tasks?focus=pending_review -> http://127.0.0.1:50231/assessment/tasks?focus=pending_review"
+      "detail": "/assessment/tasks?focus=pending_review -> http://127.0.0.1:56793/assessment/tasks?focus=pending_review"
     },
     {
       "name": "nav_back_home",
       "ok": true,
-      "detail": "http://127.0.0.1:50231/assessment/"
+      "detail": "http://127.0.0.1:56793/assessment/"
     },
     {
       "name": "director_nav_complete",
@@ -613,7 +673,7 @@
     {
       "name": "draft_created_by_director_chat",
       "ok": true,
-      "detail": "{\"id\":\"15809b26-b869-470a-9f4c-2e5c15942407\",\"createdBy\":\"demo_admin\",\"sourceType\":\"chat\"}"
+      "detail": "{\"id\":\"034a008d-2fd9-404b-aae3-1934f84bc2a8\",\"createdBy\":\"demo_admin\",\"sourceType\":\"chat\"}"
     },
     {
       "name": "tasks_page_shows_confirmed_draft",
@@ -666,6 +726,41 @@
       "detail": "old board ↔ Home 使用同一 snapshot 口径"
     },
     {
+      "name": "fitness_fallback_overview",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/overview :: 隔离预览 · CoachMate 体测服务未挂载 「体测总览」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_fallback_assessment",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/assessment :: 隔离预览 · CoachMate 体测服务未挂载 「体测中心」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_fallback_students",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/students :: 隔离预览 · CoachMate 体测服务未挂载 「学员名册」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_fallback_coaches",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/coaches :: 隔离预览 · CoachMate 体测服务未挂载 「教练团队」由 CoachMate 体测端承接  当前为经营中枢独立隔离预览，未挂载 CoachMate 体测"
+    },
+    {
+      "name": "fitness_menu_click_friendly",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/overview"
+    },
+    {
+      "name": "fitness_fallback_back_home",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/"
+    },
+    {
+      "name": "fitness_hash_hop_no_loop",
+      "ok": true,
+      "detail": "http://127.0.0.1:56793/assessment/overview"
+    },
+    {
       "name": "manager_first_login_forced_change",
       "ok": true,
       "detail": ""
@@ -679,6 +774,16 @@
       "name": "manager_scope_correct",
       "ok": true,
       "detail": "{\"scope\":\"manager\",\"allActual\":\"17,500.9\",\"completion\":7.1}"
+    },
+    {
+      "name": "manager_desktop_no_overflow",
+      "ok": true,
+      "detail": "sw=1430 cw=1430"
+    },
+    {
+      "name": "manager_desktop_support_row",
+      "ok": true,
+      "detail": ""
     },
     {
       "name": "manager_nav_no_director_items",
@@ -741,6 +846,16 @@
       "detail": "sw=390 cw=390"
     },
     {
+      "name": "manager_mobile_alerts_panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "manager_mobile_more_panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
       "name": "coach_api_advisor_403",
       "ok": true,
       "detail": ""
@@ -783,7 +898,7 @@
     {
       "name": "retry_claimed_by_bridge",
       "ok": true,
-      "detail": "{\"claimed\":true,\"completed\":true,\"jobId\":\"b42f9dbe-a97b-4803-b382-e869f69f47e8\",\"status\":\"succeeded\"}"
+      "detail": "{\"claimed\":true,\"completed\":true,\"jobId\":\"012129bf-133d-40ec-b478-e48a08fd919c\",\"status\":\"succeeded\"}"
     },
     {
       "name": "retry_success_preserves_question",

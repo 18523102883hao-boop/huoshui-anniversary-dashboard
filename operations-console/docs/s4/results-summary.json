@@ -15,9 +15,10 @@
   },
   "unitTests": {
     "command": "npm test",
-    "total": 128,
-    "passed": 128,
-    "failed": 0
+    "total": 129,
+    "passed": 129,
+    "failed": 0,
+    "notes": "新增 test/s4-routing.test.mjs（生产统一入口分流）"
   },
   "pgliteDb": {
     "command": "PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/advisor-db.mjs",
@@ -27,17 +28,31 @@
   },
   "webkit": {
     "command": "node scripts/verify-s4-webkit.mjs",
-    "total": 181,
-    "passed": 181,
+    "total": 204,
+    "passed": 204,
     "failed": 0,
     "preview": "http://100.100.1.1:45896/assessment",
     "legacyPerformanceCspNotices": 2,
-    "resultsFile": "docs/s4/results-webkit.json"
+    "resultsFile": "docs/s4/results-webkit.json",
+    "addedInFollowup": [
+      "vp_desktop_*_sidebar_narrow_184",
+      "vp_desktop_*_nav_single_line",
+      "vp_desktop_*_columns_balanced",
+      "vp_desktop_*_support_row_below",
+      "fitness_fallback_* (4 routes)",
+      "fitness_menu_click_friendly",
+      "fitness_fallback_back_home",
+      "fitness_hash_hop_no_loop",
+      "manager_desktop_no_overflow",
+      "manager_desktop_support_row",
+      "manager_mobile_alerts_panel",
+      "manager_mobile_more_panel"
+    ]
   },
   "chromiumE2E": {
     "command": "E2E_USE_MOCK_SERVER=1 E2E_PORT=45902 npx playwright test --config e2e/playwright.config.ts e2e/s4-home.spec.ts e2e/manager-reports.spec.ts e2e/tasks.spec.ts",
-    "passed": 9,
-    "skipped": 7,
+    "passed": 10,
+    "skipped": 8,
     "failed": 0
   },
   "preview": {
@@ -49,5 +64,37 @@
       "http://127.0.0.1:45896/"
     ],
     "existing45894Alive": true
+  },
+  "followupRevision": {
+    "date": "2026-12-21",
+    "feedback": "桌面 1440 预览三项反馈：布局失衡、体测入口打不开、侧栏收窄",
+    "layoutBalance": {
+      "sidebarWidthPx": 184,
+      "columnBottomDiffPx": {
+        "1440x900": 4,
+        "1280x800": 43,
+        "1920x1080": 63
+      },
+      "pageScrollHeightPx": {
+        "1440x900": 2428,
+        "1280x800": 2513,
+        "1920x1080": 2249
+      },
+      "screenshots": [
+        "home-desktop_1440_before.png",
+        "home-desktop_1440_after.png",
+        "home-desktop_1280_before.png",
+        "home-desktop_1280_after.png",
+        "home-desktop_1920_before.png",
+        "home-desktop_1920_after.png"
+      ]
+    },
+    "fitnessEntry": {
+      "productionRouting": "routeOwner: /assessment/{overview,assessment,students,coaches} → assessment (CoachMate 4178)，未见生产分流错误；新增 test/s4-routing.test.mjs",
+      "isolatedPreview": "App.tsx 新增 CoachmateUnavailable 降级页与 CrossSurface 防循环守卫，4 个入口均展示友好说明并可返回经营首页",
+      "screenshot": "fitness-unavailable-desktop.png"
+    },
+    "screenshotsCount": 38,
+    "screenshotsSize": "12M"
   }
 }

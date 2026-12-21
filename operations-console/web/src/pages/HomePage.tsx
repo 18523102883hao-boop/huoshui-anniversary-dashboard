@@ -458,7 +458,7 @@ export default function HomePage() {
         return 4;
       };
       const sorted = [...data.tasks].sort((a, b) => rank(a) - rank(b) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
-      const items = sorted.slice(0, 6).map((task) => {
+      const items = sorted.slice(0, 5).map((task) => {
         let label = '进行中'; let tone = 'info'; let href = '/assessment/tasks?focus=all';
         if (task.status === 'pending_review') { label = '待验收'; tone = 'warn'; href = '/assessment/tasks?focus=pending_review'; }
         else if (task.isOverdue) { label = '已逾期'; tone = 'danger'; href = '/assessment/tasks?focus=overdue'; }
@@ -475,7 +475,7 @@ export default function HomePage() {
     const data = tasksData as ManagerTasksResponse;
     const rank = (task: typeof data.tasks[number]): number => (task.isMine && task.isOverdue ? 0 : task.isMine && task.status === 'open' ? 1 : task.status === 'pending_review' ? 2 : 3);
     const sorted = [...data.tasks].sort((a, b) => rank(a) - rank(b));
-    const items = sorted.slice(0, 6).map((task) => {
+    const items = sorted.slice(0, 5).map((task) => {
       let label = '进行中'; let tone = 'info'; let href = '/assessment/tasks?focus=my_open';
       if (task.status === 'pending_review') { label = '待验收'; tone = 'warn'; href = '/assessment/tasks?focus=pending_review'; }
       else if (task.isMine && task.isOverdue) { label = '已逾期'; tone = 'danger'; href = '/assessment/tasks?focus=my_open'; }
@@ -954,50 +954,53 @@ export default function HomePage() {
             )}
           </section>
 
-          <section className="s4-card s4-panel" data-panel="alerts" aria-label="未开单预警">
-            <div className="s4-card-head">
-              <h2>未开单预警</h2>
-              <button type="button" className="s4-link" onClick={() => setSheet({ kind: 'nodays' })}>完整名单 ›</button>
-            </div>
-            {idleList.length === 0 ? <div className="s4-empty">当前无 ≥2 天未开单预警。</div> : (
-              <div className="s4-list-stack">
-                {idleList.slice(0, 6).map((person) => (
-                  <button key={person.id} type="button" className="s4-list-row" onClick={() => setSheet({ kind: 'staff', param: person.name })} data-testid="home-idle-row">
-                    <div style={{ minWidth: 0 }}>
-                      <strong>{(person.daysSince >= 4 ? '▲ ' : '') + person.name}</strong>
-                      <span className="meta">{person.dept?.name || ''} · {person.lastDeal ? `最近 ${person.lastDeal}` : '区间无成交'}</span>
-                    </div>
-                    <span className={`s4-badge ${person.daysSince >= 4 ? 's4-badge-danger' : 's4-badge-warn'}`}>连续 {person.daysSince} 天</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="s4-card s4-panel" data-panel="more" aria-label="更多入口与快捷导航">
-            <div className="s4-card-head">
-              <h2>导航与更多入口</h2>
-              <span className="s4-sub">保留旧版独立入口与既有功能</span>
-            </div>
-            <div className="s4-list-stack">
-              <a className="s4-list-row" href="/assessment/performance"><div><strong>业绩看板（旧版）</strong><span className="meta">完整保留 /assessment/performance 深链与原样可视化</span></div><ChevronRight size={16} /></a>
-              {isDirector ? (
-                <a className="s4-list-row" href="/assessment/tasks?focus=drafts"><div><strong>任务盯办与待审草稿箱</strong><span className="meta">总监审稿拆单、经理提交、连续验收与退回重做</span></div><ChevronRight size={16} /></a>
-              ) : (
-                <a className="s4-list-row" href="/assessment/tasks?focus=my_open"><div><strong>任务盯办</strong><span className="meta">我的待办、团队公开协作与提交验收</span></div><ChevronRight size={16} /></a>
-              )}
-              {isDirector ? (
-                <a className="s4-list-row" href="/assessment/manager-reports"><div><strong>经理日报 &amp; 管理动作</strong><span className="meta">仅总监可见 · 核账红条、五格 TDL、复制问话与 28 度追办</span></div><ChevronRight size={16} /></a>
-              ) : null}
-              <a className="s4-list-row" href="/assessment/social-media"><div><strong>社媒管理</strong><span className="meta">电脑端全宽内嵌本机麦田；手机端仅保留本机链接管理</span></div><ChevronRight size={16} /></a>
-              <a className="s4-list-row" href="/assessment/tv-control"><div><strong>电视大屏控制</strong><span className="meta">测试喜报发射台与一次性配对（设备授权仅总监）</span></div><ChevronRight size={16} /></a>
-              <button type="button" className="s4-list-row" onClick={() => setSheet({ kind: 'nodays' })}>
-                <div><strong>未开单预警完整名单</strong><span className="meta">当前可见范围共 {idleList.length} 人需关注</span></div>
-                <ChevronRight size={16} />
-              </button>
-            </div>
-          </section>
         </aside>
+      </div>
+
+      <div className="s4-support-row" aria-label="预警与快捷入口">
+        <section className="s4-card s4-panel s4-alert-panel" data-panel="alerts" aria-label="未开单预警">
+          <div className="s4-card-head">
+            <h2>未开单预警</h2>
+            <button type="button" className="s4-link" onClick={() => setSheet({ kind: 'nodays' })}>完整名单 ›</button>
+          </div>
+          {idleList.length === 0 ? <div className="s4-empty">当前无 ≥2 天未开单预警。</div> : (
+            <div className="s4-list-stack">
+              {idleList.slice(0, 6).map((person) => (
+                <button key={person.id} type="button" className="s4-list-row" onClick={() => setSheet({ kind: 'staff', param: person.name })} data-testid="home-idle-row">
+                  <div style={{ minWidth: 0 }}>
+                    <strong>{(person.daysSince >= 4 ? '▲ ' : '') + person.name}</strong>
+                    <span className="meta">{person.dept?.name || ''} · {person.lastDeal ? `最近 ${person.lastDeal}` : '区间无成交'}</span>
+                  </div>
+                  <span className={`s4-badge ${person.daysSince >= 4 ? 's4-badge-danger' : 's4-badge-warn'}`}>连续 {person.daysSince} 天</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="s4-card s4-panel s4-quick-panel" data-panel="more" aria-label="更多入口与快捷导航">
+          <div className="s4-card-head">
+            <h2>导航与更多入口</h2>
+            <span className="s4-sub">保留旧版独立入口与既有功能</span>
+          </div>
+          <div className="s4-list-stack s4-quick-grid">
+            <a className="s4-list-row" href="/assessment/performance"><div><strong>业绩看板（旧版）</strong><span className="meta">完整保留 /assessment/performance 深链与原样可视化</span></div><ChevronRight size={16} /></a>
+            {isDirector ? (
+              <a className="s4-list-row" href="/assessment/tasks?focus=drafts"><div><strong>任务盯办与待审草稿箱</strong><span className="meta">总监审稿拆单、经理提交、连续验收与退回重做</span></div><ChevronRight size={16} /></a>
+            ) : (
+              <a className="s4-list-row" href="/assessment/tasks?focus=my_open"><div><strong>任务盯办</strong><span className="meta">我的待办、团队公开协作与提交验收</span></div><ChevronRight size={16} /></a>
+            )}
+            {isDirector ? (
+              <a className="s4-list-row" href="/assessment/manager-reports"><div><strong>经理日报 &amp; 管理动作</strong><span className="meta">仅总监可见 · 核账红条、五格 TDL、复制问话与 28 度追办</span></div><ChevronRight size={16} /></a>
+            ) : null}
+            <a className="s4-list-row" href="/assessment/social-media"><div><strong>社媒管理</strong><span className="meta">电脑端全宽内嵌本机麦田；手机端仅保留本机链接管理</span></div><ChevronRight size={16} /></a>
+            <a className="s4-list-row" href="/assessment/tv-control"><div><strong>电视大屏控制</strong><span className="meta">测试喜报发射台与一次性配对（设备授权仅总监）</span></div><ChevronRight size={16} /></a>
+            <button type="button" className="s4-list-row" onClick={() => setSheet({ kind: 'nodays' })}>
+              <div><strong>未开单预警完整名单</strong><span className="meta">当前可见范围共 {idleList.length} 人需关注</span></div>
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        </section>
       </div>
 
       <S4Sheet

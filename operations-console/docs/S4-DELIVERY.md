@@ -15,7 +15,7 @@
 | Git 起始状态 | `git status` 干净；`origin/main = 490a1abd841b`；开发始于独立 worktree `dragonfish` |
 | 既有预览保护 | 45894 静态原型（PID 31003，绑定 `100.100.1.1 / 192.168.68.213 / 192.168.8.42 / 127.0.0.1`）全程存活并返回 200，未重启、未改动 |
 | 既有 Orca 自动化（只读核实） | `Sales 28 每周经营复盘（周一 09:00）` id `943aac4e-128c-4639-8ae7-c82fb82eaa72`，`rrule 0 9 * * 1`，`enabled:true`，`agentId:claude`，`lastRunAt` 非空；`Sales 28 每日作战简报（周二至周日 08:30）` id `29f0b7b9-bfa0-4e6d-b62a-948a9c4c3b94`，`rrule 30 8 * * 0,2-6`，`enabled:true`，`lastRunAt:null`（首跑计划 2026-12-22 08:30，尚未到达） |
-| 基线测试 | `npm run typecheck` 通过；`npm test` 119/119 通过；本轮交付结束时 128/128 通过 |
+| 基线测试 | `npm run typecheck` 通过；`npm test` 119/119 通过；本轮交付结束时 129/129 通过（含验收后修订新增路由分流测试） |
 
 ---
 
@@ -33,7 +33,7 @@
 | 8 | 超时/失败保留原问题重试 | 租约到期自动重排一次（`attempt<=2`），总过期标记 `timed_out`；UI 错误卡保留原问题、区间/部门/快照上下文，提供「保留原问题与上下文重试」；重试使用新幂等键、复用原快照绑定 | ✅ 短 TTL 隔离服务实测超时与失败两路径 |
 | 9 | 确认后幂等入草稿 → 另行下发 + 效果跟踪 | 复用首选单路径 `POST /api/tasks`（`status='draft'`, `sourceType='chat'`, `createdBy=actor.id`），新增 `sourceDedupeKey` 复用 `source_dedupe_key` 唯一索引并 `ON CONFLICT DO NOTHING` 返回既有草稿；另行下发仍走 `PATCH /api/tasks/:id` 或 `/batch`；不新建第二草稿表、不自动外发、不新建调度器；回访效果采用 BigInt 前后快照差值并固定标注「对照观察，非因果归因」 | ✅ 并发/重复确认、取消零写入、显式下发实测 |
 | 10 | 最小权限 SQL 迁移与回退脚本 | `sql/20261222_advisor_bridge_and_task_idempotency.sql`（3 张受限表 + RLS 无放开策略 + 独立 `assessment_advisor_bridge` 角色 + 8 个 RPC + 任务 mutate 幂等扩展）；`deploy/s4-advisor-rollback.sql`（撤销全部新增对象并还原 mutate 原实现） | ✅ PGlite 61/61（含回退后行为） |
-| 11 | 隔离预览与实测交付 | 新端口 45896 私网 + 回环可靠托管（自动拉起后端与本机桥）；`scripts/verify-s4-webkit.mjs` 真实 WebKit 全量验收；`docs/s4/screenshots/` 截图与 `results-webkit.json`；e2e 规格更新与新增 | ✅ 181/181 WebKit |
+| 11 | 隔离预览与实测交付 | 新端口 45896 私网 + 回环可靠托管（自动拉起后端与本机桥）；`scripts/verify-s4-webkit.mjs` 真实 WebKit 全量验收；`docs/s4/screenshots/` 截图与 `results-webkit.json`；e2e 规格更新与新增 | ✅ 204/204 WebKit（验收后修订） |
 
 **未触碰清单（已核对 diff）**：`operations-console/tv/`、`operations-console/report/`、`operations-console/performance/`、`operations-sync/`、`scripts/sync_manager_reports.py`、`scripts/build_sales28_daily_facts.py`、`scripts/run_sales28_refresh.py`、`supabase-migration/`、orchestration 自动化配置、`server.mjs` 中既有 TV/报单/企微/业绩配置逻辑（仅新增参谋上游与桥密钥字段）。
 
@@ -106,17 +106,17 @@
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
 | 类型检查 | `npm run typecheck` | ✅ 通过 |
-| 单元/接口测试 | `npm test`（含 `test/advisor.test.mjs` 6 项） | ✅ **128/128** |
+| 单元/接口测试 | `npm test`（含 `test/advisor.test.mjs` 6 项、`test/s4-routing.test.mjs` 1 项） | ✅ **129/129** |
 | 真实 SQL 隔离库 | `PGLITE_MODULE=… node test/advisor-db.mjs` | ✅ **61/61**（含回退还原） |
-| WebKit 全量验收 | `node scripts/verify-s4-webkit.mjs`（对私网 `100.100.1.1:45896` + 进程内隔离服务） | ✅ **181/181**，结果 `docs/s4/results-webkit.json` |
-| Chromium e2e（mock-server） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=45902 npx playwright test --config e2e/playwright.config.ts e2e/s4-home.spec.ts e2e/manager-reports.spec.ts e2e/tasks.spec.ts` | ✅ **9 passed / 7 skipped**（跳过项为跨端/非目标视口） |
+| WebKit 全量验收 | `node scripts/verify-s4-webkit.mjs`（对私网 `100.100.1.1:45896` + 进程内隔离服务） | ✅ **204/204**（验收后修订新增 23 项），结果 `docs/s4/results-webkit.json` |
+| Chromium e2e（mock-server） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=45902 npx playwright test --config e2e/playwright.config.ts e2e/s4-home.spec.ts e2e/manager-reports.spec.ts e2e/tasks.spec.ts` | ✅ **10 passed / 8 skipped**（跳过项为跨端/非目标视口） |
 | 浏览器引擎 | Playwright **WebKit 27.2**（`webkit-2388`，与本仓 `@playwright/test 1.65.1` 匹配；机器同时保留原型使用的 `webkit-2215`）与 Chromium | 均为真实引擎无头实测 |
 
 ### 5.1 WebKit 多设备矩阵（只读私网预览，总监）
 
 | 设备 | 视口 | 结果要点 |
 | --- | --- | --- |
-| 桌面 1280 / 1440 / 1920 | 1280×800 / 1440×900 / 1920×1080 | 固定侧栏 216px、3 个雷达卡、五档表、≥4 个非空 ECharts canvas、零横向溢出、零错误、BigInt 配平 |
+| 桌面 1280 / 1440 / 1920 | 1280×800 / 1440×900 / 1920×1080 | 固定侧栏 184px（验收后由 216px 收窄）、3 个雷达卡、五档表、≥4 个非空 ECharts canvas、零横向溢出、零错误、BigInt 配平 |
 | 平板竖/横 | 768×1024 / 1024×768 | 顶部胶囊导航、单列工作区、表格保留、零溢出（WebKit 桌面滚动条下 768 视口内部宽度 758 仍命中平板断点） |
 | 手机 | 375×667 / 390×844 / 430×932 | 顶部栏 + 四格底栏 + 分区 Tab + 移动卡片；注入 `--sim-sat:59px; --sim-sab:34px` 后顶栏 paddingTop≥65px、底栏 paddingBottom≥38px、底栏与部门胶囊触控高度均 ≥44px；输入框字号 16px 防 iOS 聚焦缩放 |
 
@@ -169,7 +169,7 @@
 4. **既有自动化接线**：按约束未修改两项 Orca 自动化；受限写入端点和 `--ingest-brief` 脚本已就绪。晨报自动化首跑时间为 2026-12-22 08:30（`lastRunAt` 仍为 `null`），首跑实证需到点后观察；周复盘此前仅聊天产出，尚未写入结构化简报。
 5. **SQL 验证介质**：使用 PGlite 与既有迁移链做真实 PostgreSQL 语义验证（角色切换、RLS、RPC、回退）；上线前仍建议在预发 Supabase 实例重放同一脚本与 `advisor-db.mjs` 并检查 PostgREST schema reload（迁移末尾含 `NOTIFY pgrst, 'reload schema'`）。
 6. **真机与外设**：WebKit 27.2 桌面仿真已覆盖 iPhone 15 Pro/Pro Max/SE 视口、安全区变量与软键盘场景；真实 iPhone Safari（Tailscale、Dynamic Island、原生软键盘与惯性滚动）需真机确认。社媒麦田真实本机服务、真实电视配对与喜报硬件、企微报单回调未在本轮实测（相关代码未改）。
-7. **完整 CoachMate 拆分组合 e2e**：当前工作区未提供 CoachMate 隔离目录，`LOCAL_COACHMATE_CONSOLE` 全量组合回归未跑；已更新受影响的 `e2e/` 规格并在 mock-server 下跑通 `s4-home`、`manager-reports`、`tasks`（9 passed / 7 skipped）。
+7. **完整 CoachMate 拆分组合 e2e**：当前工作区未提供 CoachMate 隔离目录，`LOCAL_COACHMATE_CONSOLE` 全量组合回归未跑；已更新受影响的 `e2e/` 规格并在 mock-server 下跑通 `s4-home`、`manager-reports`、`tasks`（10 passed / 8 skipped）。
 8. **预览状态提示**：预览为内存合成数据；经理首次网页登录改密会变更内存口令，重启托管进程即恢复初始（`13800000004/000004`）。
 
 ---
@@ -189,7 +189,7 @@
 - 后端/桥：`src/advisor-core.mjs`、`src/advisor-upstream.mjs`、`src/advisor-mock.mjs`、`scripts/advisor-bridge.mjs`、`scripts/s4-preview-host.mjs`
 - SQL：`sql/20261222_advisor_bridge_and_task_idempotency.sql`、`deploy/s4-advisor-rollback.sql`
 - 前端：`web/src/pages/HomePage.tsx`、`web/src/lib/s4-model.ts`、`web/src/components/S4Charts.tsx`、`web/src/components/s4/{Sales28Panel,S4Sheet}.tsx`、`web/src/styles/s4.css`
-- 测试/验收：`test/advisor.test.mjs`、`test/advisor-sql.test.mjs`、`test/advisor-db.mjs`、`scripts/verify-s4-webkit.mjs`、`e2e/s4-home.spec.ts`
+- 测试/验收：`test/advisor.test.mjs`、`test/advisor-sql.test.mjs`、`test/advisor-db.mjs`、`test/s4-routing.test.mjs`、`scripts/verify-s4-webkit.mjs`、`e2e/s4-home.spec.ts`
 - 文档与产物：`docs/S4-DELIVERY.md`、`deploy/S4-RELEASE.md`、`docs/s4/results-webkit.json`、`docs/s4/screenshots/*.png`
 
 **修改**
@@ -197,3 +197,45 @@
 - 前端：`web/src/App.tsx`、`web/src/components/AppLayout.tsx`、`web/src/pages/TasksPage.tsx`（`?focus=` 跨页定位）、`web/src/lib/api.ts`、`web/src/lib/types.ts`、`web/src/main.tsx`、`web/index.html`（浅色首屏内联背景）、`web/src/styles/s4.css`
 - 依赖：`package.json` / `package-lock.json` 新增 `echarts@^5.6.0`
 - e2e：`e2e/helpers.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`、`e2e/manager-reports.spec.ts`、`e2e/performance.spec.ts`、`e2e/tasks.spec.ts`、`e2e/playwright.config.ts`（`E2E_PORT` 可配，避免占用既有 45892 预览）
+
+---
+
+## 九、验收后修订记录（2026-12-21 · 桌面预览三项反馈）
+
+> 针对浩哥查看桌面预览 `http://127.0.0.1:45896/` 后反馈的三项问题完成修订，追加在同一分支 `feat/sales28-s4-home-advisor-bridge` 并更新 PR #3；未触碰生产、既有自动化与 45894/45896 约束保持（仅按流程重启 45896 托管进程加载新构建）。
+
+### 9.1 布局失衡（左右两栏高度差与下方空白）
+
+- **定位（修改前实测）**：桌面主栏与右侧 Inspector 底部差距：`1440×900` 主栏 2067px vs 右栏 2840px（差 **773px**）、`1280×800` 差 **852px**、`1920×1080` 差 **900px**。根因：右侧栏堆叠了 Sales 28（1506px）+ 今日待办（569px）+ 未开单预警（126px）+ 导航与更多入口（510px），而左栏主分析区约 1860–2100px，导致左栏结束后下方出现大块空白。
+- **整改**：
+  1. 右侧栏精简为「Sales 28 经营参谋 + 今日待办（桌面展示前 5 条，保留全部任务入口）」；
+  2. 新增全宽下方辅助区 `.s4-support-row`：未开单预警 + 导航与更多入口并排（快捷入口桌面 2 列栅格、手机单列），位于主/右栏之后；
+  3. 右栏宽度自适应：1440 为 400px、1080–1380 为 370px、≥1700 为 450px；1080–1380 紧凑表格字号/内边距并禁止档位标签折行；
+  4. 经理视图（无 Sales 28）桌面改为单列主区 + 辅助区并排，避免另一侧空白；
+  5. 平板（752–1079）维持单列顺排、手机维持原分区 Tab（首页 / Sales 28 或预警 / 待办 / 更多），`alerts`/`more` 面板 CSS 选择器同步适配新容器。
+- **修订后实测**：左右栏底部差 `1440×900` **4px**、`1280×800` **43px**、`1920×1080` **63px**；整页高度降低至 2428 / 2513 / 2249px（原 2876 / 3068 / 2876px）；无横向溢出，图表 4 个 canvas 正常，平板/手机回归通过。
+- **前后对比截图**：
+  - `docs/s4/screenshots/home-desktop_1440_before.png` → `docs/s4/screenshots/home-desktop_1440_after.png`
+  - `docs/s4/screenshots/home-desktop_1280_before.png` → `docs/s4/screenshots/home-desktop_1280_after.png`
+  - `docs/s4/screenshots/home-desktop_1920_before.png` → `docs/s4/screenshots/home-desktop_1920_after.png`
+
+### 9.2 体测入口无法打开
+
+- **生产分流核实（无误）**：`src/route-owner.mjs` 将 `/overview`、`/assessment`、`/students`、`/coaches` 及 `/assessment/...` 同前缀路径判归 `assessment`（CoachMate，`edge.mjs` 转发至 `ASSESSMENT_PORT=4178`）；经营路径与 `/api/advisor/*`、`/api/performance|tasks|manager-reports/*` 归 `operations`。新增 `test/s4-routing.test.mjs` 固化断言。
+- **隔离预览根因（已修复）**：45896 为独立经营预览，未挂载 CoachMate（4178），请求 `/assessment/overview` 等路径由经营端 SPA 自身返回；原 `CrossSurface` 对同一 URL 执行 `window.location.replace('/assessment/overview')` 造成整页重载打转、页面空白（实测 `body` 无内容）。菜单链接本身路径正确，无需改动生产分流。
+- **修复**：`web/src/App.tsx` 新增 `CoachmateUnavailable` 友好降级页（`data-testid="coachmate-unavailable"`）与 `CrossSurface` sessionStorage 防循环守卫；当经营端 SPA 自行承载 CoachMate 路径时显示「隔离预览 · CoachMate 体测服务未挂载」、当前入口名、生产分流说明与「返回经营首页 / 查看业绩看板」按钮；样式见 `s4.css` `.s4-cross-fallback`。图片：`docs/s4/screenshots/fitness-unavailable-desktop.png`。
+- **覆盖**：体测总览 `/assessment/overview`、体测中心 `/assessment/assessment`、学员名册 `/assessment/students`、教练团队 `/assessment/coaches` 及 hash 深链 `#/overview` 均不再白屏/循环；`e2e/s4-home.spec.ts` 与 WebKit 各新增回归。
+
+### 9.3 左侧菜单栏收窄
+
+- CSS 变量 `--s4-sidebar-w: 184px`（176–192px 区间）；同步收窄内边距与图标间距；10 个中文菜单全部单行、无截断（`scrollWidth <= clientWidth + 1`，项高 40px），选中态白底圆角保持舒适；主内容区相应增宽（1440 左栏 750→772px、1920 左栏 1230→1252px）。
+- 新增自动断言：`vp_desktop_{1280,1440,1920}_sidebar_narrow_184`、`vp_desktop_*_nav_single_line`、`vp_desktop_*_columns_balanced`、`vp_desktop_*_support_row_below`。
+
+### 9.4 修订后验证汇总
+
+- `npm run typecheck`：通过；`npm test`：**129/129**（新增 `test/s4-routing.test.mjs`）；PGlite `node test/advisor-db.mjs`：**61/61**。
+- WebKit 27.2 全量：**204/204**（原 181 项 + 布局平衡/侧栏/体测降级/经理辅助区 23 项）；`docs/s4/results-webkit.json` 已更新。
+- Chromium e2e（mock-server）：`s4-home`、`manager-reports`、`tasks` 共 **10 passed / 8 skipped**。
+- 45896 预览已重启托管进程（加载最新构建）：`127.0.0.1 / 100.100.1.1 / 192.168.68.213 / 192.168.8.42:45896` 均 HTTP 200；45894 未触碰并保持 200。
+- 截图：`docs/s4/screenshots/` 共 38 张 PNG（约 12MB，全部为脱敏合成夹具截图），新增 6 张 before/after 对比与 `fitness-unavailable-desktop.png`。
+
