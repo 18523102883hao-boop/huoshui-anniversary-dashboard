@@ -35,7 +35,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 
-DOCID = "s3_AF0AVgZ8AE8CNm3O7T2a1SVu9jdh2"
+DOCID = os.environ.get("WECOM_WORKLOAD_DOC_ID", "")
 # 连接与最小权限令牌仅从受控环境/受控 env 文件读取；不再内置任何 publishable/anon key 回退。
 
 
@@ -67,6 +67,11 @@ def _parse_env_file(path):
         if key:
             parsed[key] = val
     return parsed
+
+
+def require_sync_configuration():
+    if not DOCID:
+        raise RuntimeError("缺少 WECOM_WORKLOAD_DOC_ID")
 
 
 def load_postgrest_config():
@@ -392,6 +397,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只预览不写库")
     ap.add_argument('--apply', action='store_true', help='原子写入 Supabase worklogs')
     args = ap.parse_args()
+    require_sync_configuration()
     if args.days < 0 or (args.apply and args.dry_run):
         ap.error('--days 不能为负；--apply 与 --dry-run 不能同时使用')
 

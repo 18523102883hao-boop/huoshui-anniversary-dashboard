@@ -18,18 +18,18 @@ test('sync least-privilege SQL: ingester-only RPCs, no anon revoke yet, idempote
   assert.doesNotMatch(sql, /REVOKE[^;]*FROM[^;]*\banon\b[^;]*;[\s\S]*public\.staff/i);
 });
 
-test('anon revoke SQL: precise 8-table + dependent view + storage policy revoke with verification', async () => {
+test('anon revoke SQL: only SELECT on five sync source tables', async () => {
   const sql = await readFile(new URL('sql/20261224_revoke_anon_public_reads.sql', root), 'utf8');
   assert.match(sql, /^BEGIN;/m);
   assert.match(sql, /^COMMIT;/m);
-  for (const table of ['deals', 'staff', 'products', 'targets', 'worklogs', 'settings', 'wecom_deals', 'wecom_sync_meta']) {
-    assert.match(sql, new RegExp(`public\\.${table}`), `缺少目标表 public.${table}`);
+  for (const table of ['staff', 'targets', 'worklogs', 'wecom_deals', 'wecom_sync_meta']) {
+    assert.ok(sql.includes(`'public.${table}'::regclass`));
   }
-  assert.match(sql, /DROP POLICY %I ON %I\.%I/);
-  assert.match(sql, /deal_media_anon_insert/);
-  assert.match(sql, /deal_media_anon_select/);
-  assert.match(sql, /to_regprocedure\('public\.assessment_sync_facts_tables\(date,date\)'\) IS NULL/);
-  assert.match(sql, /NOTIFY pgrst, 'reload schema';/);
+  for (const table of ['deals', 'products', 'settings']) {
+    assert.ok(!sql.includes(`'public.${table}'::regclass`));
+  }
+  assert.match(sql, /REVOKE SELECT ON TABLE %s FROM anon/);
+  assert.doesNotMatch(sql, /REVOKE ALL|DROP POLICY/);
 });
 
 test('advisor bridge lease TTL covers real responder latency', async () => {

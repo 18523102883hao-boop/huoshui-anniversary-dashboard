@@ -35,7 +35,7 @@ chmod 644 "$runtime/scripts"/*.mjs "$runtime/src"/*.mjs
 say "已更新 advisor runtime：$runtime"
 
 # 2) huoshui-sync scripts（先备份）
-for name in build_sales28_daily_facts.py sync_manager_reports.py run_sales28_refresh.py run_sales28_refresh_and_ingest.py sync_workload.py; do
+for name in build_sales28_daily_facts.py sync_manager_reports.py run_sales28_refresh.py run_sales28_refresh_and_ingest.py sync_workload.py sync_deals.py; do
   [ -f "$src_local/huoshui-sync/$name" ] || die "上线包缺少 local/huoshui-sync/$name"
   if [ -f "$sync_dir/$name" ]; then cp -p "$sync_dir/$name" "$sync_dir/$name.bak-$stamp"; fi
   cp -p "$src_local/huoshui-sync/$name" "$sync_dir/$name"

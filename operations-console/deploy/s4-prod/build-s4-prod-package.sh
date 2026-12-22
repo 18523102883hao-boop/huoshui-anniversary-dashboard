@@ -37,7 +37,8 @@ fi
 # 新增同步最小权限/匿名收权 SQL 源文件自带 BEGIN/COMMIT，构建时直接拷贝并校验事务包裹
 sync_sql_src="$ops_dir/sql/20261223_sync_least_privilege.sql"
 revoke_sql_src="$ops_dir/sql/20261224_revoke_anon_public_reads.sql"
-for f in "$sync_sql_src" "$revoke_sql_src"; do
+deals_sql_src="$ops_dir/sql/20261225_sync_deals_upsert.sql"
+for f in "$sync_sql_src" "$revoke_sql_src" "$deals_sql_src"; do
   [ -s "$f" ] || { printf '[中止] 缺少 %s\n' "$f" >&2; exit 1; }
   grep -qE '^BEGIN;' "$f" || { printf '[中止] %s 缺少 BEGIN;\n' "$f" >&2; exit 1; }
   grep -qE '^COMMIT;' "$f" || { printf '[中止] %s 缺少 COMMIT;\n' "$f" >&2; exit 1; }
@@ -76,6 +77,7 @@ cp -p "$script_dir/mint-advisor-bridge-token.mjs" "$out/mint-advisor-bridge-toke
 cp -p "$script_dir/RUNBOOK.md" "$out/RUNBOOK.md"
 cp -p "$script_dir"/db/0*.sql "$out/db/"
 cp -p "$sync_sql_src" "$out/db/06-sync-least-privilege.sql"
+cp -p "$deals_sql_src" "$out/db/10-sync-deals-upsert.sql"
 cp -p "$revoke_sql_src" "$out/db/08-revoke-anon-public-reads.sql"
 cp -p "$script_dir/launchd/com.hao.sales28-advisor-bridge.plist" "$out/launchd/com.hao.sales28-advisor-bridge.plist"
 cp -p "$ops_dir/scripts/advisor-bridge.mjs" "$out/local/sales28-advisor/scripts/advisor-bridge.mjs"
@@ -86,6 +88,7 @@ cp -p "$repo_root/scripts/build_sales28_daily_facts.py" "$out/local/huoshui-sync
 cp -p "$repo_root/scripts/sync_manager_reports.py" "$out/local/huoshui-sync/sync_manager_reports.py"
 cp -p "$repo_root/scripts/run_sales28_refresh.py" "$out/local/huoshui-sync/run_sales28_refresh.py"
 cp -p "$repo_root/scripts/run_sales28_refresh_and_ingest.py" "$out/local/huoshui-sync/run_sales28_refresh_and_ingest.py"
+cp -p "$repo_root/operations-sync/sync_deals.py" "$out/local/huoshui-sync/sync_deals.py"
 cp -p "$repo_root/sync_workload.py" "$out/local/huoshui-sync/sync_workload.py"
 cp -p "$artifact" "$out/"
 if [ -f "$artifact.sha256" ]; then cp -p "$artifact.sha256" "$out/"; fi

@@ -3,8 +3,8 @@
  * 同步最小权限迁移 + 匿名读权限精准收回 PGlite 隔离实测（不连接任何线上库）：
  *   PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/sync-least-privilege-db.mjs
  * 覆盖：迁移幂等、最小权限 RPC 授权矩阵（ingester/service_role）、事实表返回字段、
- *       workload upsert 幂等与整批拒绝、匿名权限收回（表/列/策略/依赖视图/storage 匿名策略）、
- *       收权后 ingester RPC 仍可用且 anon/authenticated 拒绝。
+ *       workload upsert 幂等与整批拒绝、五张同步源表的 anon SELECT 收回、
+ *       收权后 ingester RPC 仍可用且 匿名读取拒绝。
  */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -76,6 +76,7 @@ try {
     await db.exec(`CREATE POLICY ${table}_anon_all ON public.${table} FOR ALL TO anon USING (true) WITH CHECK (true);`);
   }
   await db.exec('GRANT SELECT ON TABLE public.staff_public_view TO anon, authenticated;');
+  await db.exec('GRANT SELECT (name) ON TABLE public.staff TO anon;');
   await db.exec(`CREATE POLICY deal_media_anon_insert ON storage.objects FOR INSERT TO anon WITH CHECK (bucket_id='deal-media' AND name LIKE 'deals/%');`);
   await db.exec(`CREATE POLICY deal_media_anon_select ON storage.objects FOR SELECT TO anon USING (bucket_id='deal-media' AND name LIKE 'deals/%');`);
   await db.exec('GRANT SELECT, INSERT ON TABLE storage.objects TO anon;');
@@ -153,41 +154,57 @@ try {
   check('ingester_upsert_batch_reject_no_partial_write', noPartial.c === 0);
   check('ingester_upsert_rejects_test_inactive_role_mismatch', true);
 
-  // 3) 精准收回匿名读权限：可执行两次（幂等）
-  const revokeSql = await readFile(new URL('../sql/20261224_revoke_anon_public_reads.sql', import.meta.url), 'utf8');
-  await db.exec(revokeSql);
-  await db.exec(revokeSql);
-  check('revoke_migration_idempotent_twice', true);
-  for (const table of publicTables) {
-    for (const role of ['anon', 'authenticated']) {
-      const row = await one(`SELECT has_table_privilege($1, $2, 'SELECT,INSERT,UPDATE,DELETE') AS t,
-        has_any_column_privilege($1, $2, 'SELECT') AS c`, [role, 'public.' + table]);
-      check(`revoked_${role}_${table}`, row.t === false && row.c === false, JSON.stringify(row));
-    }
-    const policies = await sql(`SELECT policyname FROM pg_policies WHERE schemaname='public' AND tablename=$1`, [table]);
-    check(`no_anon_policies_${table}`, policies.length === 0, JSON.stringify(policies));
+  // 3) 生产逐单 RPC：验证权限、原键幂等、无隐式删除及整批拒绝。
+  const dealsMigration = '../sql/20261225_sync_deals_upsert.sql';
+  await runSqlFile(dealsMigration);
+  await runSqlFile(dealsMigration);
+  const dealsSignature = 'public.assessment_sync_deals_upsert(date,date,jsonb,jsonb)';
+  for (const role of ['anon', 'authenticated', 'service_role', 'assessment_task_ingester']) {
+    const { allowed } = await one('SELECT has_function_privilege($1, $2, $3) AS allowed', [role, dealsSignature, 'EXECUTE']);
+    check(`deals_upsert_${role}`, allowed === (role === 'assessment_task_ingester'));
   }
-  const viewPriv = await one(`SELECT has_table_privilege('anon', 'public.staff_public_view', 'SELECT') AS ok`);
-  check('revoked_anon_dependent_view', viewPriv.ok === false);
-  const storagePolicies = await sql(`SELECT policyname FROM pg_policies WHERE schemaname='storage' AND tablename='objects' AND policyname LIKE 'deal_media_anon_%'`);
-  check('revoked_storage_anon_policies', storagePolicies.length === 0);
+  const deal = { deal_date: '2026-12-19', dept: '会籍部', staff_name: '合成员工甲',
+    staff_raw: '合成员工甲', slot: 2, product: '年卡', amount: 100, raw: {} };
+  const writeDeals = rows => one(`SELECT public.assessment_sync_deals_upsert(
+    DATE '2026-12-19', DATE '2026-12-19', $1::jsonb, '{}'::jsonb) AS result`, [JSON.stringify(rows)]);
+  await db.exec('SET ROLE assessment_task_ingester');
+  check('deals_upsert_first_receipt', (await writeDeals([deal])).result.rows === 1);
+  const receipt = (await writeDeals([{ ...deal, amount: 120 }])).result;
+  await assert.rejects(() => writeDeals([{ ...deal, amount: 130 }, { ...deal, slot: 3, staff_name: '测试' }]), /校验失败/);
+  await assert.rejects(() => writeDeals([]), /无有效数据/);
+  await db.exec('RESET ROLE');
+  const dealRows = await sql('SELECT slot, amount FROM public.wecom_deals ORDER BY slot');
+  const watermark = await one(`SELECT value FROM public.wecom_sync_meta WHERE key = 'deals_last_sync'`);
+  check('deals_upsert_keeps_unsubmitted_rows_and_ignores_invalid_batch',
+    dealRows.length === 2 && Number(dealRows[0].amount) === 2898.5 && Number(dealRows[1].amount) === 120);
+  check('deals_upsert_watermark_matches_receipt', watermark.value.synced_at === receipt.synced_at && receipt.rows === 1);
 
-  // 4) 收权后：匿名/登录角色 REST 等效访问被拒；ingester RPC 仍然可用（业务无损）
+  // 4) 精准收回五张同步源表的匿名读权限。
+  const revokeMigration = '../sql/20261224_revoke_anon_public_reads.sql';
+  await runSqlFile(revokeMigration);
+  await runSqlFile(revokeMigration);
+  const syncTables = ['staff', 'targets', 'worklogs', 'wecom_deals', 'wecom_sync_meta'];
+  for (const table of publicTables) {
+    const grants = await one(`SELECT has_any_column_privilege('anon', $1, 'SELECT') AS anon_read,
+      has_table_privilege('anon', $1, 'INSERT') AS anon_insert,
+      has_table_privilege('authenticated', $1, 'SELECT') AS authenticated_read`, [`public.${table}`]);
+    check(`table_privileges_${table}`, grants.anon_read === !syncTables.includes(table)
+      && grants.anon_insert && grants.authenticated_read);
+    const policies = await sql(`SELECT policyname FROM pg_policies WHERE schemaname='public' AND tablename=$1`, [table]);
+    check(`preserved_anon_policy_${table}`, policies.some(({ policyname }) => policyname === `${table}_anon_all`));
+  }
+  const storagePolicies = await sql(`SELECT policyname FROM pg_policies WHERE schemaname='storage' AND tablename='objects' AND policyname LIKE 'deal_media_anon_%'`);
+  check('preserved_storage_anon_policies', storagePolicies.length === 2);
   await db.exec('SET ROLE anon');
   await assert.rejects(() => sql('SELECT * FROM public.staff LIMIT 1'), /permission denied/i);
   await assert.rejects(() => sql('SELECT * FROM public.wecom_deals LIMIT 1'), /permission denied/i);
   await assert.rejects(() => sql(`SELECT public.assessment_sync_facts_tables(DATE '2026-12-01', DATE '2027-01-01')`), /permission denied/i);
-  await assert.rejects(() => sql('INSERT INTO public.worklogs (staff_name, log_date, metrics) VALUES (\'合成员工甲\', DATE \'2026-12-22\', \'{}\'::jsonb)'), /permission denied/i);
   await db.exec('RESET ROLE');
-  await db.exec('SET ROLE authenticated');
-  await assert.rejects(() => sql('SELECT * FROM public.wecom_deals LIMIT 1'), /permission denied/i);
-  await assert.rejects(() => sql(`SELECT public.assessment_sync_workload_upsert('[]'::jsonb)`), /permission denied/i);
-  await db.exec('RESET ROLE');
-  check('anon_authenticated_denied_after_revoke', true);
+  check('anon_direct_read_denied_after_revoke', true);
 
   await db.exec('SET ROLE assessment_task_ingester');
   const factsAfter = (await one(`SELECT public.assessment_sync_facts_tables(DATE '2026-12-01', DATE '2027-01-01') AS r`)).r;
-  check('ingester_facts_works_after_revoke', factsAfter.wecom_deals.length === 1 && factsAfter.staff.length === 4);
+  check('ingester_facts_works_after_revoke', factsAfter.wecom_deals.length === 2 && factsAfter.staff.length === 4);
   const upsertAfter = (await one('SELECT public.assessment_sync_workload_upsert($1::jsonb) AS r', [JSON.stringify([
     { staff_name: '合成员工乙', log_date: '2026-12-20', role: 'coach', metrics: { 私教课: 2 } }
   ])])).r;

@@ -3,11 +3,11 @@
 
 | 手工入口 | 数据来源与写入开关 |
 |---|---|
-| `/absolute/python /absolute/operations-sync/run_job.py deals --since YYYY-MM-DD --until YYYY-MM-DD` | 使用绝对 `WECOM_CLI`、`WECOM_WORKLOAD_DOC_ID`、私有历史对账配置和显式 `OPERATIONS_SYNC_ENABLED=yes`。写入额外要求 `--apply --manifest /private/verified.json` 和 `OPERATIONS_DEALS_WRITER_TOKEN`。独立的 `OPERATIONS_SUPABASE_KEY`（publishable）仅作网关 `apikey`；名册与写入一律使用最小权限 `TASK_INGEST_TOKEN` 或 `OPERATIONS_SUPABASE_INGESTER_TOKEN`（`assessment_sync_staff_roster` / `assessment_sync_workload_upsert` / `assessment_replace_deals_v2`），不再匿名直读或直写 public 表。 |
+| `/absolute/python /absolute/operations-sync/run_job.py deals --since YYYY-MM-DD --until YYYY-MM-DD` | 使用绝对 `WECOM_CLI`、`WECOM_WORKLOAD_DOC_ID`、私有历史对账配置和显式 `OPERATIONS_SYNC_ENABLED=yes`。写入额外要求 `--apply`。独立的 `OPERATIONS_SUPABASE_KEY`（publishable）仅作网关 `apikey`；名册与写入一律使用最小权限 `TASK_INGEST_TOKEN` 或 `OPERATIONS_SUPABASE_INGESTER_TOKEN`（`assessment_sync_staff_roster` / `assessment_sync_workload_upsert` / `assessment_sync_deals_upsert`），不再匿名直读或直写 public 表。 |
 | `/absolute/python /absolute/operations-sync/run_job.py workload --days N` | 使用同一授权只读日报来源。可用 `--plan /private/new.json` 输出私有预览。只有获批后设置 `--apply` 和对应最小权限令牌（`TASK_INGEST_TOKEN` 或 `OPERATIONS_SUPABASE_INGESTER_TOKEN`）；写入经 `assessment_sync_workload_upsert` RPC 校验花名册并幂等 upsert。 |
 | `/absolute/python /absolute/operations-sync/run_job.py meeting /private/export.json` | 消费明确选定的会议导出。只有 `OPERATIONS_MEETING_ENABLED=yes` 配合 `--apply` 才调用草稿 RPC。经理不可自动接收私密草稿。 |
 
-逐单导入按完整区间原子替换两部门的逐单明细，较旧观察结果不能覆盖新状态。逐日组成独立验收文件，以日期为键，值为按部门、员工 UTF-8 字节排序的 `[部门, 员工, 笔数, 金额分]` 数组。空日、空部门、日报合计差异和覆盖缺失会维持待核对。若日报与快报逐人部门合计分/笔不符，保留临时报单。被更正的已核对日可以恢复为待核对。正式撤销使该日继续待核对，同额独立快报保持可见。日报各次观察保留在私有档案中，等额或更正无法单独证明同一成交。执行前运行 [SQL 发布门禁](../operations-console/deploy/REPORT-RELEASE.md)。
+逐单同步经花名册校验后，按部门、原始员工标识、日期和成交槽位执行幂等 UPSERT，并在同一事务更新同步回执与水位。空批次保留现有数据，区间最多 32 天。配置 `OPERATIONS_RECONCILIATION_CONFIG` 指向私有 JSON 文件，字段为 `check_start`、`check_end`、`expected`、`unsigned_overrides` 和 `known_account_forms`。历史对账基准与员工映射通过该文件随运行环境维护。
 
 会议导出包含 `sourceType`（`getnote` 或 `local_whisper`）、`sourceNoteId`、`sourceTitle` 和带稳定 `id`、`title` 与明确 `visibility` 的 `items`。草稿按来源和条目标识去重，总监在网页上审核下发。麦田接口仍使用各浏览器工作站的受限回环地址及按账号存储的链接。
 

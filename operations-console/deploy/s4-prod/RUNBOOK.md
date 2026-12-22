@@ -1,21 +1,21 @@
 # 经营中枢 S4 · 生产上线与回滚执行手册（OrcaTerm + Supabase 控制台）
 
-> ## ⚠ 2026-12-21 收尾更新（本轮必读，优先于下文旧描述）
+> ## 2026-12-22 生产增量归档（执行顺序以本节为准）
 >
 > 本轮修复并新增以下内容，执行顺序以本节为准：
 > 1. **经营首页跳转修复（4179 接管 `/assessment/`）**：`route-owner.mjs` 将 `/`、`/assessment`、`/assessment/` 归经营端 S4；`deploy-s4-prod.sh` 的 nginx 补丁在保留 4178 体测子路径（`/assessment/overview|assessment|students|coaches`、`/assessment/assessment-assets/*`）的前提下，把 `location = /assessment/` 的 `proxy_pass` 从 4178 改为 4179。部署后 `/assessment/` 即 S4 经营首页，`/assessment/performance` 仍是旧看板直达；`/assessment/overview` 等仍归 4178。
 > 2. **部署脚本修复**：校验顺序固定为「候选包 SHA-256 → 服务与只读基线（含 4178 静态资产基线）→ 版本/幂等判定 → 备份 → 解包校验 → nginx 补丁 → 切换 → 验证」；任何分支（包括已部署复验）都不跳过包校验；旧版归档改为先写列表文件再 `grep`（修复 `set -o pipefail` 下 `tar | grep -q` 的 SIGPIPE 误报）；其余管道（systemctl/grep、curl/cmp）同步去除。允许部署前基线为 `490a1abd841b...` 或 `75f297c8dd1f...`。
 > 3. **Supabase 匿名读取权限收口（先迁移脚本 → 实际同步对账 → 再收权）**：
->    - Supabase SQL Editor 先执行 `db/02-migrate.sql`（幂等重跑，把参谋桥 lease 更新为 150s 以适配真实模型延迟）与 `db/06-sync-least-privilege.sql`，核对 `db/03-verify-permissions.sql`（51 行 ok）与 `db/07-verify-sync-grants.sql`（全部 ok=true）。
->    - 本机安装最小权限运行时：`bash install-local-runtime.sh`（更新 `~/.local/share/huoshui-sync/` 与 `~/.local/share/sales28-advisor/`，旧文件自动备份）。
+>    - Supabase SQL Editor 先执行 `db/02-migrate.sql`（幂等重跑，把参谋桥 lease 更新为 150s 以适配真实模型延迟）、`db/06-sync-least-privilege.sql` 和 `db/10-sync-deals-upsert.sql`，核对 `db/03-verify-permissions.sql`（51 行 ok）与 `db/07-verify-sync-grants.sql`（全部 ok=true）。
+>    - 本机安装最小权限运行时：`bash install-local-runtime.sh`（更新 `~/.local/share/huoshui-sync/` 与 `~/.local/share/sales28-advisor/`，旧文件自动备份）。在受控环境提供 `WECOM_WORKLOAD_DOC_ID`。逐单同步另需 `OPERATIONS_RECONCILIATION_CONFIG` 指向私有历史对账文件，并通过 `assessment_sync_deals_upsert` 写入及更新水位。
 >    - 实际同步对账（必须在新 RPC 生效后、收权前执行）：`/Library/Frameworks/Python.framework/Versions/3.13/bin/python3 ~/.local/share/huoshui-sync/run_sales28_refresh_and_ingest.py --mode daily --days 14 --skip-sync`（或 `--mode weekly`）确认输出 `manager_sync_status`/`is_green` 正常且 `advisor_brief_ingest` 为 ingested 或 skipped_not_configured；另在具备 `OPERATIONS_SUPABASE_INGESTER_TOKEN`（或 `TASK_INGEST_TOKEN`）的终端执行一次工作量同步预览/实际同步，核对写入条数与回执。
->    - 业务核对通过后，在 Supabase SQL Editor 执行 `db/08-revoke-anon-public-reads.sql`，再执行 `db/09-verify-anon-denied.sql`（全部 ok=true）。随后验证匿名 REST 读 `deals/staff/products/targets/worklogs/settings/wecom_deals/wecom_sync_meta` 均返回 401/403（例如 `curl -s -o /dev/null -w '%{http_code}' -H "apikey: <publishable>" -H "Authorization: Bearer <publishable>" "$SUPABASE_URL/rest/v1/staff?select=name&limit=1"` 应为 401），并确认 cqbuddy 管理中枢、经理日报、电视、企微报单与同步脚本均正常。**注意：收权后历史静态站 `huoshui-anniversary.app.workbuddy.host` 与依赖 publishable key 直读的旧预览页（8765/8766/8767）将无法读取 Supabase；新经营中枢（cqbuddy.com/assessment）与最小权限脚本不受影响。**
+>    - 业务核对通过后执行 `db/08-revoke-anon-public-reads.sql`，再用 `db/09-verify-anon-denied.sql` 核对五张表：`staff`、`targets`、`worklogs`、`wecom_deals`、`wecom_sync_meta`。收口范围是这五张表的 anon SELECT。
 > 4. **Sales 28 真实 Orca responder / ADVISOR 配置 / 晨报周报自动写入**：
 >    - 运行 `bash deploy-s4-prod.sh` 前先完成上面的 DB 与应用发布；随后生成本机受控配置：`node mint-advisor-bridge-token.mjs --env-out ~/.config/sales28-advisor/advisor.env`（交互输入 Supabase JWT Secret 并隐藏回显；生成 `role=assessment_advisor_bridge` 令牌与 HMAC 密钥，文件 0600，不打印任何值；JWT Secret 也可经 `SUPABASE_JWT_SECRET_FILE` 指向 root-only 文件传入）。
 >    - 把该 `advisor.env` 上传到 OrcaTerm（root-only）并执行 `bash configure-advisor-env.sh --from-env-file /root/.../advisor.env`：脚本自动备份 `/etc/coachmate-operations.env`、仅写入 `ADVISOR_BRIDGE_TOKEN`/`ADVISOR_BRIDGE_HMAC_SECRET`、重启 `coachmate-operations.service`、核对 `advisorBridge=true` 且未签名 `bridge/claim` 返回 403；失败自动恢复。
 >    - 本机执行 `bash install-local-runtime.sh --load-launchd`：加载 `com.hao.sales28-advisor-bridge`，默认 `--responder orca` 调用本机 Orca 托管 Claude CLI（`-p --bare --tools "" --json-schema`，无工具、无会话落盘、仅发送脱敏事实包，超时默认 120s，本地再次校验快照绑定/证据白名单/禁全绿）。
 >    - 现有两项 Orca 自动化（周复盘 `943aac4e-128c-4639-8ae7-c82fb82eaa72`、晨报 `29f0b7b9-bfa0-4e6d-b62a-948a9c4c3b94`）的 precheck 已改为 `run_sales28_refresh_and_ingest.py`（保留原聊天输出，不新增自动化；`run_key` 幂等；未配置 ADVISOR_* 时 ingest 状态为 `skipped_not_configured` 且 precheck 仍返回 0，不阻断简报）。若在其它主机执行，按同样命令用 `orca automations edit <id> --precheck '<python> /Users/Zhuanz/.local/share/huoshui-sync/run_sales28_refresh_and_ingest.py --mode daily|weekly --days 14' --precheck-timeout 180` 更新。
->    - 核验：总监在经营首页提问应 `202 → succeeded` 且答复来自真实模型（带需核对警示/证据/预览建议），`/assessment/api/advisor/briefs/latest?kind=morning` 在首份简报写入后返回 `brief` 非空；经理/教练 `/api/advisor/*` 与 `/assessment/manager-reports` 仍 403；`journalctl -u coachmate-operations --since ... -o cat | grep console.started` 仅出现布尔 `advisorUpstream:true, advisorBridge:true`，无明文秘密。晨报自动化首跑 `lastRunAt` 当前仍为 null（首跑 2026-12-22 08:30），首跑后需复核。
+>    - 核验：总监在经营首页提问应 `202 → succeeded` 且答复来自真实模型（带需核对警示/证据/预览建议），`/assessment/api/advisor/briefs/latest?kind=morning` 在首份简报写入后返回 `brief` 非空；经理/教练 `/api/advisor/*` 与 `/assessment/manager-reports` 仍 403；`journalctl -u coachmate-operations --since ... -o cat | grep console.started` 仅出现布尔 `advisorUpstream:true, advisorBridge:true`，无明文秘密。
 >    - 回滚：`bash configure-advisor-env.sh --remove`（等价 L1，重启 4179 后 `advisorBridge=false`、未签名 bridge 503）并 `launchctl bootout gui/$(id -u)/com.hao.sales28-advisor-bridge`；如需撤销 DB 权限变更按 `08-revoke` 备份/回退策略执行，恢复匿名权限前须先回滚脚本到旧版并评估旧站点依赖。
 >
 > 下文第 0–9 节的其余内容仍适用；与本节冲突之处以本节为准（特别是 `db/` 文件编号新增 06/07/08/09、部署验证中 `/assessment/` 由 4179 承接并在部署前后分别校验 4178 入口资产与 4179 新入口资产）。

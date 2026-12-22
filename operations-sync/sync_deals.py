@@ -303,17 +303,18 @@ def reconcile(reports, since, until, print_report):
         raise RuntimeError('验收基准不符，未写库：' + '；'.join(mismatches))
 
 
-def apply_deals(deals, anomalies, since, until, observed_at, manifest, writer_token):
-    if not deals:
-        raise RuntimeError('来源为空，保留原数据与待对账状态')
-    result = postgrest_request('POST', '/rest/v1/rpc/assessment_replace_deals_v2', payload={
-        'p_since': since.isoformat(), 'p_until': until.isoformat(),
-        'p_rows': deals, 'p_anomalies': anomalies,
-        'p_observed_at': observed_at, 'p_manifest': manifest,
-    }, extra_headers={'Authorization': 'Bearer ' + writer_token})
-    if result != {'rows': len(deals)}:
-        raise RuntimeError('写入回执不可确认，请核对水位后重跑')
-    print(f'原子替换 {len(deals)} 条逐单明细并更新同步元信息')
+def apply_deals(deals, anomalies, since, until):
+    result = postgrest_request(
+        'POST', '/rest/v1/rpc/assessment_sync_deals_upsert',
+        payload={
+            'p_since': since.isoformat(), 'p_until': until.isoformat(),
+            'p_rows': deals, 'p_anomalies': anomalies,
+        },
+    )
+    if not isinstance(result, dict) or result.get('rows') != len(deals) or not result.get('synced_at'):
+        raise RuntimeError('同步回执与本批数据不符，请核对后再重跑')
+    synced_at = datetime.fromisoformat(result['synced_at']).astimezone(ZoneInfo('Asia/Shanghai'))
+    print(f'已写入 {result["rows"]} 条逐单明细；最后同步时间 {synced_at.isoformat()}')
 
 
 def main():
@@ -325,25 +326,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', action='store_true', help='只读预览（默认）')
     mode.add_argument('--apply', action='store_true', help='校验通过后写入隔离表')
-    parser.add_argument('--manifest', type=Path, help='独立核对的逐日部门/员工笔数与金额分 JSON')
     parser.add_argument('--report', action='store_true', help='输出逐人对账和按日明细分布')
     args = parser.parse_args()
-    if args.apply and args.manifest is None:
-        parser.error('--apply 必须提供独立核对的 --manifest')
-    writer_token = os.environ.get('OPERATIONS_DEALS_WRITER_TOKEN', '').strip()
-    if args.apply and not writer_token:
-        parser.error('--apply 必须配置专用 OPERATIONS_DEALS_WRITER_TOKEN')
-    manifest = json.loads(args.manifest.read_text(encoding='utf-8')) if args.manifest else None
     require_sync_configuration()
-    configure_reconciliation(os.environ.get('OPERATIONS_RECONCILIATION_CONFIG'))
-    observed = datetime.now(ZoneInfo('Asia/Shanghai'))
-    today = observed.date()
+    configure_reconciliation(os.environ.get("OPERATIONS_RECONCILIATION_CONFIG"))
+    today = datetime.now(ZoneInfo('Asia/Shanghai')).date()
     until = args.until or today
     if args.days is not None and args.days < 0:
         parser.error('--days 不能为负数')
     since = args.since or (until - timedelta(days=args.days or 0))
-    if until > today or (until - since).days > 31:
-        parser.error('区间至多 32 天且不可包含未来日期')
     if since > until:
         parser.error('--since 不能晚于 --until')
 
@@ -369,7 +360,9 @@ def main():
         raise RuntimeError('员工花名册校验失败，未写库：'
                            + json.dumps(anomalies['unknown_staff'], ensure_ascii=False))
     if args.apply:
-        apply_deals(deals, anomalies, since, until, observed.isoformat(), manifest, writer_token)
+        if not deals:
+            raise RuntimeError('本次没有已核对的明细，保留生产数据')
+        apply_deals(deals, anomalies, since, until)
     else:
         print('预览完成，未写库')
     return 0
