@@ -41,9 +41,12 @@ PROJECT_REF = os.environ.get('OPERATIONS_SUPABASE_PROJECT_REF', '')
 def load_postgrest_config():
     base_url = os.environ.get('OPERATIONS_SUPABASE_URL', '').rstrip('/')
     api_key = os.environ.get('OPERATIONS_SUPABASE_KEY', '')
-    if not base_url or not api_key:
-        raise RuntimeError('缺少显式配置的经营数据库连接')
-    return base_url, api_key
+    token = (os.environ.get('OPERATIONS_SUPABASE_INGESTER_TOKEN', '')
+             or os.environ.get('OPERATIONS_SYNC_INGESTER_TOKEN', '')
+             or os.environ.get('TASK_INGEST_TOKEN', ''))
+    if not base_url or not api_key or not token:
+        raise RuntimeError('缺少显式最小权限配置（OPERATIONS_SUPABASE_URL/KEY + TASK_INGEST_TOKEN 或 OPERATIONS_SUPABASE_INGESTER_TOKEN）；禁止匿名直读或直写 public 表')
+    return base_url, api_key, token
 
 
 def require_sync_configuration():
@@ -51,12 +54,13 @@ def require_sync_configuration():
         raise RuntimeError('同步入口默认关闭，要求显式配置和授权')
 
 
-def postgrest_request(method, path, payload=None, extra_headers=None):
-    """通过 Supabase PostgREST 发起请求（错误消息不泄露任何凭据）。"""
-    base_url, api_key = load_postgrest_config()
+def postgrest_request(method, path, payload=None, extra_headers=None, bearer_token=None):
+    """通过 Supabase PostgREST 发起请求（默认使用最小权限 ingester 令牌；错误消息不泄露任何凭据）。"""
+    base_url, api_key, default_token = load_postgrest_config()
+    token = bearer_token or default_token
     headers = {
         'apikey': api_key,
-        'Authorization': 'Bearer ' + api_key,
+        'Authorization': 'Bearer ' + token,
         'Accept': 'application/json',
     }
     data = None
@@ -102,32 +106,35 @@ def validate_records_against_staff(records, staff_rows):
 
 
 def apply_records_via_postgrest(records):
-    """免 SUPABASE_ACCESS_TOKEN 通道：经由 PostgREST 校验花名册并幂等写入 worklogs。"""
-    staff = postgrest_request('GET', '/rest/v1/staff?select=name,role,active,is_test&limit=1000')
-    if not isinstance(staff, list) or not staff:
+    """最小权限通道：经 assessment_sync_staff_roster / assessment_sync_workload_upsert RPC 校验并幂等写入（不直读/写表）。"""
+    roster = postgrest_request('POST', '/rest/v1/rpc/assessment_sync_staff_roster', payload={})
+    if not isinstance(roster, list) or not roster:
         raise RuntimeError('无法读取员工花名册或花名册为空，未写库')
-    validate_records_against_staff(records, staff)
+    validate_records_against_staff(records, roster)
     if not records:
-        print('无待写入日报记录（PostgREST 通道，0 条变更）')
+        print('无待写入日报记录（最小权限 RPC 通道，0 条变更）')
         return
-    # 按批提交，避免单次请求体过大
-    batch_size = 200
+    total = 0
+    batch_size = 500
     for start in range(0, len(records), batch_size):
         batch = [
             {
                 'staff_name': record['name'],
                 'log_date': record['date'],
+                'role': record['role'],
                 'metrics': record['metrics'],
             }
             for record in records[start:start + batch_size]
         ]
-        postgrest_request(
+        result = postgrest_request(
             'POST',
-            '/rest/v1/worklogs?on_conflict=staff_name,log_date',
-            payload=batch,
-            extra_headers={'Prefer': 'resolution=merge-duplicates,return=minimal'},
+            '/rest/v1/rpc/assessment_sync_workload_upsert',
+            payload={'p_records': batch},
         )
-    print('已通过 PostgREST 幂等写入 %d 条日报；同一员工同一天重复同步不会累加' % len(records))
+        if not isinstance(result, dict) or result.get('count') != len(batch):
+            raise RuntimeError('工作量写入回执不可确认，请核对后重跑')
+        total += len(batch)
+    print('已通过最小权限 RPC 幂等写入 %d 条日报；同一员工同一天重复同步不会累加' % total)
 
 
 def cli_path():
@@ -137,36 +144,9 @@ def cli_path():
     return configured
 
 
-def database_query(sql):
-    token = os.environ.get('SUPABASE_ACCESS_TOKEN')
-    if not token:
-        raise RuntimeError('未设置 SUPABASE_ACCESS_TOKEN，无法调用 Management API')
-    req = Request('https://api.supabase.com/v1/projects/' + PROJECT_REF + '/database/query',
-                  data=json.dumps({'query': sql, 'read_only': False}).encode(),
-                  headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-    try:
-        with urlopen(req, timeout=60) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        raise RuntimeError('Supabase SQL 错误：' + exc.read().decode()[:800]) from None
-
-
 def apply_records(records):
-    if not os.environ.get('SUPABASE_ACCESS_TOKEN'):
-        apply_records_via_postgrest(records)
-        return
-    staff = database_query('SELECT id, name, role, active, is_test FROM public.staff')
-    validate_records_against_staff(records, staff)
-    if not records:
-        print('无待写入日报记录（Management API 通道，0 条变更）')
-        return
-    statements = ['BEGIN', 'CREATE UNIQUE INDEX IF NOT EXISTS worklogs_staff_date_unique ON public.worklogs (staff_name, log_date)']
-    for record in records:
-        statements.append('INSERT INTO public.worklogs (staff_name, log_date, metrics, created_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (staff_name, log_date) DO UPDATE SET metrics=EXCLUDED.metrics' %
-                          (sql_quote(record['name']), sql_quote(record['date']), jsonb_literal(record['metrics'])))
-    statements.append('COMMIT')
-    database_query(';\n'.join(statements) + ';')
-    print('已原子写入 %d 条日报；同一员工同一天重复同步不会累加' % len(records))
+    """仅允许最小权限 RPC 写入；不再支持匿名/Management API 直写路径。"""
+    apply_records_via_postgrest(records)
 
 
 # ---------- 姓名清洗规则 ----------

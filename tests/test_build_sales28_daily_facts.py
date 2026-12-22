@@ -221,18 +221,19 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
 
             def fake_http(method, url, api_key, bearer_token=None, payload=None):
                 called_urls.append((method, url))
-                if '/rest/v1/staff' in url:
-                    return base_fixture()['staff']
-                if '/rest/v1/wecom_deals' in url:
-                    return base_fixture()['wecom_deals']
-                if '/rest/v1/worklogs' in url:
-                    return base_fixture()['worklogs']
-                if '/rest/v1/targets' in url:
-                    return base_fixture()['targets']
-                if '/rest/v1/settings' in url:
-                    return base_fixture()['settings']
-                if '/rest/v1/wecom_sync_meta' in url:
-                    return base_fixture()['wecom_sync_meta']
+                if '/rest/v1/' in url and '/rpc/' not in url:
+                    raise AssertionError(f'不得再直读 public 表（已迁移最小权限 RPC）：{url}')
+                if '/rpc/assessment_sync_facts_tables' in url:
+                    assert method == 'POST' and bearer_token == 'mock_token_xyz789'
+                    assert payload == {'p_from': '2026-12-01', 'p_to': '2027-01-01'}, payload
+                    return {
+                        'staff': base_fixture()['staff'],
+                        'wecom_deals': base_fixture()['wecom_deals'],
+                        'worklogs': base_fixture()['worklogs'],
+                        'targets': base_fixture()['targets'],
+                        'settings': base_fixture()['settings'],
+                        'wecom_sync_meta': base_fixture()['wecom_sync_meta'],
+                    }
                 if '/rpc/assessment_sales28_report_deals' in url:
                     return base_fixture()['report_deals']
                 if '/rpc/assessment_director_manager_reports' in url:
@@ -248,6 +249,7 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
             statuses = {s['name']: s['status'] for s in facts['sections']['data_freshness']['sources']}
             self.assertNotIn('pending_data', statuses.values())
             self.assertNotEqual(facts['overall_status'], '待补数')
+            self.assertTrue(any('assessment_sync_facts_tables' in u for _, u in called_urls))
             self.assertTrue(any('assessment_sales28_report_deals' in u for _, u in called_urls))
             self.assertTrue(any('assessment_director_manager_reports' in u for _, u in called_urls))
             self.assertTrue(any('assessment_director_tasks_list' in u for _, u in called_urls))

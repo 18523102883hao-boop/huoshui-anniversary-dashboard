@@ -146,15 +146,17 @@ try {
   assert.equal((await request(directA + managerReportsPage)).status, 404);
   assert.equal((await request(directA + managerReportsApi)).status, 404);
 
-  for (const [path, dir, cookie] of [['/assessment/', 'assessment-assets', admin], [dashboard, 'ops-assets', admin]]) {
-    const html = await (await get(path, cookie)).text();
-    const js = html.match(new RegExp('src="(/assessment/' + dir + '/[^"]+\\.js)"'))?.[1];
+  for (const path of ['/assessment/', dashboard]) {
+    const html = await (await get(path, admin)).text();
+    const js = html.match(/src="(\/assessment\/ops-assets\/[^"]+\.js)"/)?.[1];
     assert(js, path);
     const response = await get(js);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /javascript/);
-    assert.equal((await request((dir === 'ops-assets' ? directA : directO) + js)).status, 404);
+    assert.equal((await request(directO + js)).status, 200);
+    assert.equal((await request(directA + js)).status, 404);
   }
+  assert.equal((await request(directO + '/assessment/overview')).status, 404);
   assert.equal((await get('/console/performance?view=year')).headers.get('location'), '/assessment/performance?view=year');
   assert.equal((await get('/assessment/api/unknown')).status, 404);
   assert.equal((await request(directA + '/assessment/api/report')).status, 404);

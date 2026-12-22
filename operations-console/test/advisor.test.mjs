@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import {
   buildAdvisorFactPack, buildDeterministicAdvisorReply, buildEffectTracking, buildJobView,
   containsFalseGreenClaim, containsPhone, evaluateJobTimeout, normalizeSnapshotMeta, redactPhones,
@@ -19,6 +21,7 @@ import { createReportMock } from './support/report-mock.mjs';
 import { createTvMock } from '../src/tv-mock.mjs';
 import { createTasksMock } from './support/tasks-mock.mjs';
 import { runBridgeOnce, signedBridgePost, briefFromFacts } from '../scripts/advisor-bridge.mjs';
+import { createOrcaResponder, parseOrcaResponderOutput, buildOrcaResponderPrompt } from '../scripts/advisor-orca-responder.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BRIDGE_SECRET = 'synthetic-local-bridge-hmac-secret';
@@ -509,4 +512,121 @@ test('advisor: 路由归属与桥脚本 briefFromFacts 快照绑定', () => {
   assert.equal(payload.previewActions[0].suggestedDraftKey, 'advisor:brief:morning:2026-12-21');
   assert.throws(() => briefFromFacts({ ...facts, overall_status: '正常', is_green: false }, { kind: 'morning' }), { status: 400 });
   assert.throws(() => briefFromFacts({ ...facts, overall_status: '正常', is_green: true, source_errors: [] }, { kind: 'weekly' }), /不一致/);
+});
+
+
+test('advisor-orca-responder: 真实 responder 输出解析、证据白名单、禁全绿与提示词脱敏', () => {
+  const factPack = {
+    kind: 'sales28.advisor_fact_pack.v1',
+    totals: { allActualCurrency: '¥19,900.95' },
+    evidence: [{ kind: 'audit', label: '核账与差额明细（只读）' }, { kind: 'tier', pct: 100, label: '查看五档目标缺口' }]
+  };
+  const snapshotRef = { ...SNAP_NOT_GREEN, sourceErrors: ['经理日报同步失败（无手机号）'] };
+  const envelope = {
+    type: 'result',
+    structured_output: {
+      answer: '【需核对 · 数据未全绿（需核对）】基于当前快照：实绩 ¥19,900.95，建议先核对差额。',
+      evidenceRefs: [
+        { kind: 'audit', label: '核账与差额明细（只读）' },
+        { kind: 'staff', name: '伪造员工' },
+        { kind: 'tier', pct: 100, label: '查看五档目标缺口' }
+      ],
+      previewActions: [{
+        suggestedDraftKey: 'advisor:ask:abc12345', title: '核对差额', detail: '仅预览，确认后才入草稿箱',
+        department: '跨部门', assignee: '待指派主管', visibility: 'team', dueDate: null
+      }]
+    }
+  };
+  const parsed = parseOrcaResponderOutput(JSON.stringify(envelope), { factPack, snapshotRef });
+  assert.match(parsed.answer, /需核对/);
+  assert.equal(parsed.evidenceRefs.length, 2, '不在事实包白名单的证据必须被过滤');
+  assert.equal(parsed.evidenceRefs.some((e) => e.kind === 'staff'), false);
+  assert.equal(parsed.previewActions.length, 1);
+  assert.equal(parsed.previewActions[0].suggestedDraftKey, 'advisor:ask:abc12345');
+
+  const fenced = parseOrcaResponderOutput(JSON.stringify({
+    result: '```json\n' + JSON.stringify({ answer: '【需核对 · 数据未全绿（需核对）】基于快照。', evidenceRefs: [], previewActions: [] }) + '\n```'
+  }), { factPack, snapshotRef });
+  assert.match(fenced.answer, /需核对/);
+
+  assert.throws(
+    () => parseOrcaResponderOutput(JSON.stringify({ answer: '当前快照数据全绿，可直接汇报。', evidenceRefs: [], previewActions: [] }), { factPack, snapshotRef }),
+    { code: 'FALSE_GREEN_CLAIM' }
+  );
+  assert.throws(() => parseOrcaResponderOutput('not json', { factPack, snapshotRef }), { code: 'RESPONDER_BAD_JSON' });
+  assert.throws(
+    () => parseOrcaResponderOutput(JSON.stringify({ answer: 'x', evidenceRefs: [], previewActions: [{ suggestedDraftKey: 'bad key', title: 't', detail: 'd' }] }), { factPack, snapshotRef }),
+    { status: 400 }
+  );
+  assert.throws(
+    () => buildOrcaResponderPrompt({ question: '测试', context: {}, snapshotRef, factPack: { ...factPack, evidence: [{ kind: 'staff', name: '13800001234' }] } }),
+    { code: 'FACT_PACK_PII' }
+  );
+});
+
+test('advisor-orca-responder: 子进程调用（成功/超时/非零退出）与桥接回写校验', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'advisor-resp-'));
+  try {
+    const okScript = join(dir, 'ok.sh');
+    await writeFile(okScript, `#!/bin/sh\ncat >/dev/null\nprintf '%s' '${JSON.stringify({ structured_output: {
+      answer: '【需核对 · 数据未全绿（需核对）】基于当前快照：实绩 ¥19,900.95，需先核对差额。',
+      evidenceRefs: [{ kind: 'audit', label: '核账与差额明细（只读）' }],
+      previewActions: [{ suggestedDraftKey: 'advisor:ask:ok123456', title: '核对差额', detail: '仅预览', department: '跨部门', assignee: '待指派主管', visibility: 'team', dueDate: null }]
+    } })}'\n`);
+    await chmod(okScript, 0o755);
+    const fast = createOrcaResponder({ command: okScript, timeoutMs: 5000 });
+    const reply = await fast({ question: '差额怎么核对？', context: { view: 'month', range: 'month', deptFilter: 'all' }, factPack: { kind: 'sales28.advisor_fact_pack.v1', evidence: [{ kind: 'audit', label: '核账与差额明细（只读）' }] }, snapshotRef: { ...SNAP_NOT_GREEN, sourceErrors: ['经理日报同步失败（无手机号）'] } });
+    assert.match(reply.answer, /需核对/);
+    assert.equal(reply.evidenceRefs.length, 1);
+    assert.equal(reply.previewActions[0].suggestedDraftKey, 'advisor:ask:ok123456');
+
+    const slowScript = join(dir, 'slow.sh');
+    await writeFile(slowScript, '#!/bin/sh\nsleep 5\n');
+    await chmod(slowScript, 0o755);
+    const slow = createOrcaResponder({ command: slowScript, timeoutMs: 1000 });
+    await assert.rejects(slow({ question: '测试', context: {}, factPack: { evidence: [] }, snapshotRef: { ...SNAP_NOT_GREEN, sourceErrors: ['经理日报同步失败（无手机号）'] } }), { code: 'RESPONDER_TIMEOUT' });
+
+    const badScript = join(dir, 'bad.sh');
+    await writeFile(badScript, '#!/bin/sh\ncat >/dev/null\nexit 3\n');
+    await chmod(badScript, 0o755);
+    const bad = createOrcaResponder({ command: badScript, timeoutMs: 3000 });
+    await assert.rejects(bad({ question: '测试', context: {}, factPack: { evidence: [] }, snapshotRef: { ...SNAP_NOT_GREEN, sourceErrors: ['经理日报同步失败（无手机号）'] } }), { code: 'RESPONDER_EXIT_NONZERO' });
+
+    // runBridgeOnce 必须 await async responder，并在本机拦截全绿误导（走 fail，不发 complete）
+    const calls = [];
+    const job = {
+      jobId: '11111111-1111-4111-8111-111111111111', attempt: 1, question: '当前是否全绿？',
+      context: { view: 'month', range: 'month', deptFilter: 'all' },
+      snapshotRef: { ...SNAP_NOT_GREEN, sourceErrors: ['经理日报同步失败（无手机号）'] }, factPack: { kind: 'sales28.advisor_fact_pack.v1', evidence: [] }
+    };
+    const makeFetch = (reply) => async (url, init) => {
+      const pathname = new URL(url).pathname;
+      calls.push({ pathname, body: init?.body });
+      if (pathname.endsWith('/bridge/claim')) return Response.json({ success: true, data: job });
+      if (pathname.endsWith('/bridge/complete')) return Response.json({ success: true, data: { status: 'succeeded' } });
+      if (pathname.endsWith('/bridge/fail')) return Response.json({ success: true, data: { status: 'failed' } });
+      return Response.json({ success: false }, { status: 404 });
+    };
+    const falseGreen = await runBridgeOnce({
+      base: 'http://127.0.0.1:9/assessment', secret: BRIDGE_SECRET, workerId: 'w-false-green',
+      fetchImpl: makeFetch(), responder: async () => ({ answer: '当前快照数据全绿，可直接汇报。', evidenceRefs: [], previewActions: [] })
+    });
+    assert.equal(falseGreen.failed, true);
+    assert.equal(calls.some((c) => c.pathname.endsWith('/bridge/complete')), false);
+    assert.equal(calls.some((c) => c.pathname.endsWith('/bridge/fail')), true);
+
+    calls.length = 0;
+    const good = await runBridgeOnce({
+      base: 'http://127.0.0.1:9/assessment', secret: BRIDGE_SECRET, workerId: 'w-good',
+      fetchImpl: makeFetch(), responder: async () => ({ answer: '【需核对 · 数据未全绿（需核对）】基于快照：需先核对差额。', evidenceRefs: [], previewActions: [] })
+    });
+    assert.equal(good.completed, true);
+    const completeCall = calls.find((c) => c.pathname.endsWith('/bridge/complete'));
+    assert.ok(completeCall);
+    const completeBody = JSON.parse(completeCall.body);
+    assert.equal(completeBody.result.snapshot.asOfDate, job.snapshotRef.asOfDate);
+    assert.equal(completeBody.result.snapshot.isGreen, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

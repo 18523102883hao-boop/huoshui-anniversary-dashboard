@@ -6,8 +6,9 @@ const assessmentApi = /^\/api\/(?:health$|auth\/(?:login|logout|me|change-passwo
 
 export function routeOwner(pathname) {
   const path = pathname.replace(prefix, '') || '/';
-  if (operations.test(path) || operationsApi.test(path)) return 'operations';
-  if (path === '/' || assessment.test(path) || assessmentApi.test(path)) return 'assessment';
+  // 统一入口根路径 /assessment/ 由经营端 S4 经营首页承接；体测/教练子路径仍归 CoachMate。
+  if (path === '/' || operations.test(path) || operationsApi.test(path)) return 'operations';
+  if (assessment.test(path) || assessmentApi.test(path)) return 'assessment';
   return null;
 }
 

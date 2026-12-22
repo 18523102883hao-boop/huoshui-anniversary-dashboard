@@ -11,15 +11,19 @@
  *    或将回访对照观察通过 `/api/advisor/bridge/effects` 写入（两者均需本机桥签名，run_key / task_id 幂等）。
  *
  * 用法：
- *   node scripts/advisor-bridge.mjs --base http://127.0.0.1:45897/assessment --secret <hmac> [--once] [--interval 600]
+ *   node scripts/advisor-bridge.mjs --base http://127.0.0.1:45897/assessment --secret <hmac> [--once] [--interval 600] [--responder deterministic|orca]
+ *   node scripts/advisor-bridge.mjs --base ... --secret ... --responder orca --responder-command /path/to/claude --responder-timeout 120000
  *   node scripts/advisor-bridge.mjs --base ... --secret ... --ingest-brief /path/facts.json --kind morning --automation-id <id>
  *   node scripts/advisor-bridge.mjs --base ... --secret ... --ingest-effect /path/effect.json
+ * 说明：--responder orca 默认调用本机 Orca 托管的 Claude CLI（--bare --tools "" 无工具、无会话落盘、结构化 JSON），
+ *       仅发送脱敏事实包；也可用 ADVISOR_RESPONDER=orca 环境变量启用；未指定时保持确定性本地 responder。
  * 安全：密钥只从 CLI/环境变量读取，绝不打印到日志；隔离环境示例密钥仅用于本地合成服务。
  */
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { signBridgeRequest, bridgeBodyHash, buildDeterministicAdvisorReply, validateBriefPut, validateEffectObservation, containsPhone } from '../src/advisor-core.mjs';
+import { signBridgeRequest, bridgeBodyHash, buildDeterministicAdvisorReply, validateBriefPut, validateEffectObservation, containsPhone, validateJobResult, containsFalseGreenClaim } from '../src/advisor-core.mjs';
+import { createResponderFromOptions } from './advisor-orca-responder.mjs';
 
 const DEFAULT_WORKER_ID = 'local-mac-bridge';
 
@@ -91,14 +95,18 @@ export async function runBridgeOnce({ base, secret, workerId = DEFAULT_WORKER_ID
     return { claimed: true, completed: false, failed: true, jobId: job.jobId };
   }
   try {
-    const reply = responder({
+    const reply = await responder({
       question: job.question,
       context: job.context || {},
       factPack: job.factPack,
       snapshotRef: job.snapshotRef
     });
-    // 快照绑定：回写结果必须原样携带任务绑定的快照引用
-    const result = { ...reply, snapshot: job.snapshotRef };
+    // 快照绑定：回写结果必须原样携带任务绑定的快照引用，并在本机再次通过脱敏/禁全绿校验
+    const rawResult = { ...(reply && typeof reply === 'object' ? reply : {}), snapshot: job.snapshotRef };
+    const result = validateJobResult(rawResult);
+    if (containsFalseGreenClaim(result.answer, job.snapshotRef?.isGreen === true)) {
+      throw Object.assign(new Error('答复在快照未全绿时宣称全绿，已拦截'), { code: 'FALSE_GREEN_CLAIM' });
+    }
     const view = await signedBridgePost({
       base, secret, path: '/api/advisor/bridge/complete',
       body: { jobId: job.jobId, workerId, result },
@@ -220,6 +228,11 @@ function parseArgs(argv) {
     else if (key === '--kind') args.kind = value;
     else if (key === '--automation-id') args.automationId = value;
     else if (key === '--ingest-effect') args.ingestEffect = value;
+    else if (key === '--responder') args.responder = value;
+    else if (key === '--responder-command') args.responderCommand = value;
+    else if (key === '--responder-timeout') args.responderTimeoutMs = Number(value) || undefined;
+    else if (key === '--responder-model') args.responderModel = value;
+    else if (key === '--responder-max-budget') args.responderMaxBudgetUsd = Number(value) || undefined;
   }
   return args;
 }
@@ -243,19 +256,22 @@ async function main() {
     console.log(JSON.stringify({ event: 'advisor.effect_ingested', ...result }));
     return;
   }
+  const customResponder = createResponderFromOptions(args);
+  const responder = customResponder || buildDeterministicAdvisorReply;
+  const responderMode = customResponder ? 'orca' : 'deterministic';
   if (args.once) {
-    const result = await runBridgeOnce({ base, secret, workerId: args.workerId });
-    console.log(JSON.stringify({ event: 'advisor.bridge_poll', ...result }));
+    const result = await runBridgeOnce({ base, secret, workerId: args.workerId, responder });
+    console.log(JSON.stringify({ event: 'advisor.bridge_poll', responderMode, ...result }));
     return;
   }
-  console.log(JSON.stringify({ event: 'advisor.bridge_started', workerId: args.workerId, intervalMs: args.intervalMs }));
+  console.log(JSON.stringify({ event: 'advisor.bridge_started', workerId: args.workerId, intervalMs: args.intervalMs, responderMode }));
   let stopping = false;
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   while (!stopping) {
     try {
-      const result = await runBridgeOnce({ base, secret, workerId: args.workerId });
+      const result = await runBridgeOnce({ base, secret, workerId: args.workerId, responder });
       if (result.claimed) console.log(JSON.stringify({ event: 'advisor.bridge_result', ...result }));
     } catch (error) {
       console.error(JSON.stringify({ event: 'advisor.bridge_error', code: error?.code || 'BRIDGE_ERROR', status: error?.status || 0 }));
