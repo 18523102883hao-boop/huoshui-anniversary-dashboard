@@ -126,3 +126,27 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
     remove
   };
 }
+
+/**
+ * 持久化适配器未就绪/配置缺失时的失败关闭占位 store：
+ * 仅营销接口返回 503，不影响经营中枢其他模块；绝不静默回退到内存（避免生产重启丢数据）。
+ */
+export function createUnavailableMarketingStore(cause = null) {
+  const message = cause?.code === 'NOT_CONFIGURED'
+    ? '营销数据持久化服务尚未配置，请联系运维'
+    : '营销数据持久化服务暂不可用，请稍后再试';
+  const deny = async () => { throw new StoreError(cause?.code === 'NOT_CONFIGURED' ? 'NOT_CONFIGURED' : 'UPSTREAM_UNAVAILABLE', message, 503); };
+  const methods = [
+    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic',
+    'listBenchmarks', 'getBenchmark', 'createBenchmark', 'updateBenchmark',
+    'listTemplates', 'getTemplate', 'createTemplate', 'updateTemplate',
+    'listKnowledge', 'getKnowledge', 'createKnowledge', 'updateKnowledge',
+    'listChannels', 'getChannel', 'createChannel', 'updateChannel',
+    'listTasks', 'getTask', 'createTask', 'updateTask',
+    'listComments', 'addComment', 'getScoringConfig', 'setScoringConfig',
+    'listHotspots', 'createHotspot', 'exportRaw', 'remove'
+  ];
+  const store = { mode: 'unavailable', newId: (prefix) => `${prefix}_${randomUUID().replaceAll('-', '')}` };
+  for (const name of methods) store[name] = deny;
+  return store;
+}

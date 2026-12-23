@@ -14,6 +14,8 @@ import { createAdvisorUpstream } from './src/advisor-upstream.mjs';
 import { createReportBridgeUpstream, createReportUpstream } from './src/report-upstream.mjs';
 import { createTvUpstream } from './src/tv-upstream.mjs';
 import { createWecomSso, DEFAULT_WECOM_PUBLIC_ORIGIN } from './src/wecom-sso.mjs';
+import { createMarketingStore, createUnavailableMarketingStore } from './src/marketing-store.mjs';
+import { createMarketingPostgrestStore } from './src/marketing-postgrest-store.mjs';
 import { StoreError } from './src/store-utils.mjs';
 
 /**
@@ -155,6 +157,47 @@ if (hasAnyWecomEnv && env.WECOM_REPORT_SSO_ENABLED === '1') {
   }
 }
 
+/*
+ * 营销增长中心数据持久化（S7）：
+ * - MARKETING_STORE_MODE=auto（默认）：配置了 MARKETING_UPSTREAM_TOKEN 时走 Supabase/PostgREST 最小权限 RPC，
+ *   否则使用进程内 store（仅隔离预览/本地开发；重启回种子）；
+ * - MARKETING_STORE_MODE=postgrest：强制真实持久化，配置缺失/不合法时失败关闭（营销接口 503，其他模块不受影响）；
+ * - MARKETING_STORE_MODE=memory：显式进程内模式（仅隔离预览）。
+ * 令牌只经环境变量注入，绝不打印、不入库、不写入前端。
+ */
+const marketingMode = String(env.MARKETING_STORE_MODE || 'auto').trim().toLowerCase() || 'auto';
+const marketingBase = String(env.MARKETING_UPSTREAM_BASE || env.PERFORMANCE_UPSTREAM_BASE || '').trim();
+const marketingApiKey = String(env.MARKETING_UPSTREAM_API_KEY || env.PERFORMANCE_UPSTREAM_API_KEY || '').trim();
+const marketingToken = String(env.MARKETING_UPSTREAM_TOKEN || '').trim();
+let marketingStore = null;
+let marketingStoreMode = 'unavailable';
+try {
+  if (marketingMode === 'memory') {
+    marketingStore = createMarketingStore({ now: () => Date.now() });
+    marketingStoreMode = 'memory';
+  } else if (marketingMode === 'postgrest' || (marketingMode === 'auto' && marketingToken)) {
+    if (!marketingBase || !marketingApiKey || !marketingToken) {
+      throw new StoreError('NOT_CONFIGURED', '营销数据持久化上游未配置', 503);
+    }
+    marketingStore = createMarketingPostgrestStore({
+      baseUrl: marketingBase,
+      apiKey: marketingApiKey,
+      token: marketingToken,
+      timeoutMs: Number(env.MARKETING_UPSTREAM_TIMEOUT_MS) || 8000
+    });
+    marketingStoreMode = 'postgrest';
+  } else if (marketingMode === 'auto') {
+    marketingStore = createMarketingStore({ now: () => Date.now() });
+    marketingStoreMode = 'memory';
+  } else {
+    throw new StoreError('NOT_CONFIGURED', 'MARKETING_STORE_MODE 配置无效', 503);
+  }
+} catch (error) {
+  marketingStore = createUnavailableMarketingStore(error);
+  marketingStoreMode = 'unavailable';
+  console.error(JSON.stringify({ event: 'marketing.store_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+}
+
 const config = {
   secret: String(env.ASSESSMENT_CONSOLE_SECRET || ''),
   pepper: String(env.WEB_AUTH_PEPPER || ''),
@@ -176,6 +219,7 @@ const config = {
   advisorBridgeSecret: String(env.ADVISOR_BRIDGE_HMAC_SECRET || '').trim(),
   tvUpstream,
   wecomSso,
+  marketingStore,
   sessionTtlMs: 12 * 60 * 60 * 1000,
   sessionCacheTtlMs: 0,
   tvDeviceCacheTtlMs: 0,
@@ -202,6 +246,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

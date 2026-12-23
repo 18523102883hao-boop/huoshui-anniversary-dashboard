@@ -17,9 +17,11 @@ test('S4 生产统一入口分流：体测/教练路径归 CoachMate，经营路
     '/', '/assessment', '/assessment/',
     '/assessment/performance', '/assessment/tasks', '/assessment/manager-reports',
     '/assessment/social-media', '/assessment/tv-control', '/assessment/tv',
+    '/assessment/marketing', '/assessment/marketing/', '/console/marketing',
     '/assessment/ops-assets/index-d7rsUaef.js',
     '/assessment/api/performance/snapshot', '/assessment/api/tasks', '/assessment/api/manager-reports/overview',
     '/assessment/api/advisor/briefs/latest', '/assessment/api/advisor/ask', '/api/advisor/bridge/claim',
+    '/assessment/api/marketing/bootstrap', '/assessment/api/marketing/topics', '/console/api/marketing/topics',
     '/console/tasks', '/console/api/advisor/jobs/00000000-0000-4000-8000-000000000000'
   ]) {
     assert.equal(routeOwner(path), 'operations', `经营路径必须归经营端: ${path}`);

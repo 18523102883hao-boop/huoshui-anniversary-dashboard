@@ -1,0 +1,554 @@
+/**
+ * S7 营销增长中心持久化 PGlite 隔离实测（不连接任何线上库）：
+ *   PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs
+ *
+ * 覆盖：
+ *   1) 迁移 SQL 两次执行幂等、回滚脚本两次执行幂等；
+ *   2) RLS 默认 deny、零 policy、无表直读/直写授权、仅 marketing_bff 可执行 9 个 marketing_* RPC；
+ *      真实 SET ROLE 切换验证 anon / authenticated / service_role / marketing_bff 越权全部拒绝；
+ *   3) 数据库第二道保险：低粉硬门禁 CHECK、计数须 source_url、平台作品去重唯一索引、
+ *      宣传任务 pending_review 举证、评分配置权重合计=100、渠道码格式、id 不可经 update 篡改；
+ *   4) 真实 PostgREST 适配器（src/marketing-postgrest-store.mjs）经 HTTP RPC 契约对接真实 SQL 函数与
+ *      经营 BFF（src/http-app.mjs）：低粉门禁/证据字段/去重/经理切片/点评/任务提交验收/评分配置/导出；
+ *   5) 模拟服务重启（新适配器 + 新 BFF 进程实例）后数据全部恢复、种子不重复、权限不回归；
+ *   6) 回滚后 marketing_* 对象全部移除且既有 assessment_* 对象与匿名旧授权不受影响。
+ */
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+if (!process.env.PGLITE_MODULE) throw new Error('请设置 PGLITE_MODULE 指向本地 @electric-sql/pglite 入口文件');
+const { PGlite } = await import(pathToFileURL(process.env.PGLITE_MODULE).href);
+
+const { createMarketingPostgrestStore } = await import('../src/marketing-postgrest-store.mjs');
+const { createHandler } = await import('../src/http-app.mjs');
+const { hashPassword } = await import('../src/auth-core.mjs');
+const { createMemoryStore } = await import('./support/memory-store.mjs');
+const { demoSeed, DEMO_ACCOUNTS } = await import('./support/demo-seed.mjs');
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const TEST_PASSWORD = 'MarketingPersist2026';
+const NOW_MS = Date.UTC(2026, 11, 23, 6, 0, 0);
+const recentDate = (daysAgo) => new Date(Date.UTC(2026, 11, 23 - daysAgo)).toISOString().slice(0, 10);
+const EXPECTED_API_KEY = 'test-marketing-anon-key';
+const EXPECTED_TOKEN = 'test-marketing-bff-token';
+
+const db = new PGlite();
+const sql = (statement, params) => db.query(statement, params).then((result) => result.rows);
+const one = async (statement, params) => (await sql(statement, params))[0];
+let passed = 0;
+function check(name, cond, detail = '') {
+  if (!cond) throw new Error(`FAIL ${name} ${detail}`);
+  passed += 1;
+  console.log(`PASS ${name}${detail ? ' :: ' + detail : ''}`);
+}
+async function withRole(role, fn) {
+  await db.exec(`SET ROLE ${role}`);
+  try { return await fn(); } finally { await db.exec('RESET ROLE'); }
+}
+
+/* ------------------------- 伪 PostgREST 传输：真实执行 SQL RPC ------------------------- */
+const RPC_SQL = Object.freeze({
+  marketing_list: { args: ['p_resource'], sql: 'SELECT public.marketing_list($1::text) AS data', json: [] },
+  marketing_get: { args: ['p_resource', 'p_id'], sql: 'SELECT public.marketing_get($1::text, $2::text) AS data', json: [] },
+  marketing_find_topic: { args: ['p_platform', 'p_item_id'], sql: 'SELECT public.marketing_find_topic($1::text, $2::text) AS data', json: [] },
+  marketing_create: { args: ['p_resource', 'p_doc'], sql: 'SELECT public.marketing_create($1::text, $2::jsonb) AS data', json: ['p_doc'] },
+  marketing_update: { args: ['p_resource', 'p_id', 'p_patch'], sql: 'SELECT public.marketing_update($1::text, $2::text, $3::jsonb) AS data', json: ['p_patch'] },
+  marketing_delete: { args: ['p_resource', 'p_id'], sql: 'SELECT public.marketing_delete($1::text, $2::text) AS data', json: [] },
+  marketing_get_scoring_config: { args: [], sql: 'SELECT public.marketing_get_scoring_config() AS data', json: [] },
+  marketing_set_scoring_config: { args: ['p_config'], sql: 'SELECT public.marketing_set_scoring_config($1::jsonb) AS data', json: ['p_config'] },
+  marketing_seed_if_empty: { args: ['p_seed'], sql: 'SELECT public.marketing_seed_if_empty($1::jsonb) AS data', json: ['p_seed'] }
+});
+let rpcCalls = 0;
+let dbChain = Promise.resolve();
+function enqueue(fn) {
+  const run = dbChain.then(fn, fn);
+  dbChain = run.catch(() => {});
+  return run;
+}
+function createPgliteFetch() {
+  return async (url, init) => {
+    const target = new URL(String(url));
+    const match = /^\/rest\/v1\/rpc\/([a-z_]+)$/.exec(target.pathname);
+    if (!match || target.hostname !== 'example.supabase.co') {
+      return new Response(JSON.stringify({ code: '404', message: 'not found' }), { status: 404 });
+    }
+    const spec = RPC_SQL[match[1]];
+    if (!spec) return new Response(JSON.stringify({ code: '42883', message: 'unknown rpc' }), { status: 404 });
+    // 验证适配器确实以独立 apikey + marketing_bff 令牌调用，而非复用其他角色令牌
+    if (init?.headers?.apikey !== EXPECTED_API_KEY || init?.headers?.Authorization !== 'Bearer ' + EXPECTED_TOKEN) {
+      return new Response(JSON.stringify({ code: '42501', message: 'unauthorized rpc caller' }), { status: 401 });
+    }
+    const body = JSON.parse(init.body || '{}');
+    const values = spec.args.map((name) => {
+      const value = body[name];
+      if (value === undefined || value === null) return null;
+      return spec.json.includes(name) ? JSON.stringify(value) : String(value);
+    });
+    return enqueue(async () => {
+      rpcCalls += 1;
+      await db.exec('SET ROLE marketing_bff');
+      try {
+        const rows = await sql(spec.sql, values);
+        const data = rows[0]?.data ?? null;
+        return new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+      } catch (error) {
+        const code = String(error?.code || 'XX000');
+        const status = code === '42501' ? 403 : 400;
+        return new Response(JSON.stringify({ code, message: error?.message || 'rpc error', details: null, hint: null }), { status, headers: { 'content-type': 'application/json' } });
+      } finally {
+        await db.exec('RESET ROLE');
+      }
+    });
+  };
+}
+
+/* ------------------------- BFF 测试夹具 ------------------------- */
+function buildAuthSeed() {
+  const seed = demoSeed();
+  const hashed = hashPassword(TEST_PASSWORD, { pepper: '', salt: '00112233445566778899aabbccddeeff' });
+  seed.auth = {
+    demo_marketing: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_manager: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_manager_m: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false }
+  };
+  return seed;
+}
+async function startServer() {
+  const store = createMemoryStore(buildAuthSeed());
+  const marketingStore = createMarketingPostgrestStore({
+    baseUrl: 'https://example.supabase.co', apiKey: EXPECTED_API_KEY, token: EXPECTED_TOKEN,
+    fetchImpl: createPgliteFetch(), now: () => NOW_MS, timeoutMs: 20000
+  });
+  const handler = createHandler({
+    store,
+    config: {
+      secret: 'test-marketing-persistence-secret', pepper: '',
+      staticDir: join(ROOT, 'dist-web'), performanceDir: join(ROOT, 'performance'),
+      marketingPhones: ['13800000006'], managerDepartments: '13800000004=huiji,13800000005=yongxun',
+      localPublicMount: true, sessionCacheTtlMs: 0, marketingStore, now: () => NOW_MS
+    }
+  });
+  const server = createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return { base, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+async function loginClient(base, phone, password) {
+  const loginRes = await fetch(`${base}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone, password })
+  });
+  assert.equal(loginRes.status, 200, `login ${phone}`);
+  const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+  return {
+    cookie,
+    async request(path, { method = 'GET', body } = {}) {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: { cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { json = null; }
+      return { status: res.status, headers: res.headers, body: json, text };
+    }
+  };
+}
+
+const RPC_FUNCTIONS = [
+  ['marketing_list', 'public.marketing_list(text)'],
+  ['marketing_get', 'public.marketing_get(text, text)'],
+  ['marketing_find_topic', 'public.marketing_find_topic(text, text)'],
+  ['marketing_create', 'public.marketing_create(text, jsonb)'],
+  ['marketing_update', 'public.marketing_update(text, text, jsonb)'],
+  ['marketing_delete', 'public.marketing_delete(text, text)'],
+  ['marketing_get_scoring_config', 'public.marketing_get_scoring_config()'],
+  ['marketing_set_scoring_config', 'public.marketing_set_scoring_config(jsonb)'],
+  ['marketing_seed_if_empty', 'public.marketing_seed_if_empty(jsonb)']
+];
+const MARKETING_TABLES = [
+  'marketing_topics', 'marketing_benchmarks', 'marketing_templates', 'marketing_tasks', 'marketing_comments',
+  'marketing_channels', 'marketing_knowledge', 'marketing_scoring_config', 'marketing_hotspots', 'marketing_meta'
+];
+
+try {
+  await db.exec(`
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE ROLE authenticator;
+    CREATE ROLE assessment_director_reader NOLOGIN NOINHERIT;
+    CREATE SCHEMA assessment_private;
+    CREATE TABLE assessment_private.legacy_tasks (id text PRIMARY KEY, title text);
+    INSERT INTO assessment_private.legacy_tasks VALUES ('legacy-1', '既有任务不动');
+    CREATE TABLE public.assessment_legacy_kv (key text PRIMARY KEY, value text);
+    GRANT SELECT ON public.assessment_legacy_kv TO anon;
+    INSERT INTO public.assessment_legacy_kv VALUES ('k', 'v');
+  `);
+  const migrationSql = await readFile(new URL('../sql/20261223_marketing_pilot_schema.sql', import.meta.url), 'utf8');
+  const rollbackSql = await readFile(new URL('../deploy/marketing-rollback.sql', import.meta.url), 'utf8');
+
+  /* ============================== 1. 迁移幂等 ============================== */
+  await db.exec(migrationSql);
+  await db.exec(migrationSql);
+  check('migration_idempotent_twice', true);
+
+  /* ============================== 2. 权限矩阵 / RLS ============================== */
+  const tableRows = await sql(`SELECT c.relname, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relkind='r' ORDER BY c.relname`);
+  check('marketing_tables_created', MARKETING_TABLES.every((name) => tableRows.some((row) => row.relname === name)), tableRows.map((r) => r.relname).join(','));
+  check('all_marketing_tables_rls_enabled', tableRows.every((row) => row.relrowsecurity === true));
+  const policies = await sql(`SELECT policyname FROM pg_policies WHERE schemaname='marketing_private'`);
+  check('no_rls_policies_default_deny', policies.length === 0);
+
+  for (const [rpc, signature] of RPC_FUNCTIONS) {
+    const exists = await one(`SELECT to_regprocedure($1) AS fn`, [signature]);
+    check(`rpc_exists_${rpc}`, exists?.fn !== null, signature);
+    for (const role of ['anon', 'authenticated', 'service_role', 'assessment_director_reader']) {
+      const row = await one(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS allowed`, [role, signature]);
+      check(`deny_${role}_${rpc}`, row.allowed === false);
+    }
+    const allowed = await one(`SELECT has_function_privilege('marketing_bff', $1, 'EXECUTE') AS allowed`, [signature]);
+    check(`allow_marketing_bff_${rpc}`, allowed.allowed === true);
+  }
+  for (const role of ['anon', 'authenticated', 'service_role', 'marketing_bff']) {
+    const usage = await one(`SELECT has_schema_privilege($1, 'marketing_private', 'USAGE') AS allowed`, [role]);
+    check(`deny_schema_usage_${role}`, usage.allowed === false);
+  }
+  for (const table of MARKETING_TABLES) {
+    for (const priv of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+      const leaks = await sql(`
+        SELECT r.rolname FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) AS r(rolname)
+        WHERE has_table_privilege(r.rolname, $1, $2)`, [`marketing_private.${table}`, priv]);
+      check(`deny_${priv}_${table}`, leaks.length === 0, JSON.stringify(leaks));
+    }
+  }
+  for (const helper of [
+    'marketing_private.iso_ts(timestamptz)', 'marketing_private.resource_table(text)', 'marketing_private.resource_pk(text)',
+    'marketing_private.resource_columns(text)', 'marketing_private.resource_defaults(text)'
+  ]) {
+    for (const role of ['anon', 'authenticated', 'service_role', 'marketing_bff']) {
+      const row = await one(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS allowed`, [role, helper]);
+      check(`deny_private_${role}_${helper.split('.')[1].split('(')[0]}`, row.allowed === false);
+    }
+  }
+
+  // 真实 SET ROLE 越权拒绝
+  for (const role of ['anon', 'authenticated', 'service_role']) {
+    await withRole(role, async () => {
+      await assert.rejects(() => sql(`SELECT public.marketing_list('topics')`), /permission denied/);
+      await assert.rejects(() => sql(`SELECT * FROM marketing_private.marketing_topics`), /permission denied/);
+      await assert.rejects(() => sql(`SELECT public.marketing_seed_if_empty('{}'::jsonb)`), /permission denied/);
+    });
+    check(`role_${role}_anonymous_access_denied`, true);
+  }
+  await withRole('marketing_bff', async () => {
+    await assert.rejects(() => sql(`SELECT * FROM marketing_private.marketing_topics`), /permission denied/);
+    await assert.rejects(() => sql(`SELECT marketing_private.iso_ts(now())`), /permission denied/);
+    const list = await one(`SELECT public.marketing_list('topics') AS r`);
+    check('bff_rpc_list_ok_without_table_grant', Array.isArray(list.r) && list.r.length === 0);
+  });
+
+  /* ============================== 3. 数据库约束（第二道保险） ============================== */
+  const baseTopic = {
+    id: 'mt_db_1', title: '数据库约束样本', captured_by: 'u1', source_url: 'https://example.com/db/1',
+    platform: 'douyin', platform_item_id: 'db-item-1', author_fans: 1000, likes: 900, publish_date: '2026-12-20',
+    fans_status: 'verified', low_fan_status: 'low_fan_verified', low_fan_verified: true, low_fan_label: '已核实低粉高赞',
+    low_fan_reasons: [], low_fan_ratio: 0.9, business_line: 'general', status: 'idea', score_total: 0,
+    weight_label: '圆桌权重·待与原ICE口径对齐', count_history: [], created_at: '2026-12-23T01:00:00.000Z', updated_at: '2026-12-23T01:00:00.000Z'
+  };
+  await withRole('marketing_bff', async () => {
+    // 低粉硬门禁：缺粉丝却标 low_fan_verified=true → 拒绝
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_bad', platform_item_id: 'db-item-bad', author_fans: null, fans_status: 'missing', low_fan_status: 'pending_verify', low_fan_verified: true })]),
+      (error) => error.code === '23514' && /low_fan_requires_verified_fans/.test(error.message)
+    );
+    check('db_low_fan_hard_gate_check', true);
+    // 计数无来源链接 → 拒绝
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_bad2', platform_item_id: 'db-item-bad2', source_url: '' })]),
+      (error) => error.code === '23514' && /counts_require_source/.test(error.message)
+    );
+    check('db_counts_require_source_url', true);
+    // 同平台作品唯一
+    await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify(baseTopic)]);
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_dup' })]),
+      (error) => error.code === '23505'
+    );
+    check('db_platform_item_unique_dedupe', true);
+    // 空 platform_item_id 不参与唯一索引（允许多条手工/热点录入）
+    await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_noitem1', platform_item_id: '', platform: 'xhs', author_fans: null, likes: 10, fans_status: 'missing', low_fan_status: 'pending_verify', low_fan_verified: false, low_fan_ratio: null })]);
+    await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_noitem2', platform_item_id: '', platform: 'xhs', author_fans: null, likes: 10, fans_status: 'missing', low_fan_status: 'pending_verify', low_fan_verified: false, low_fan_ratio: null })]);
+    check('db_empty_platform_item_not_unique', true);
+    // update 不允许篡改 id/code；显式 null 可清空字段
+    const updated = await one(`SELECT public.marketing_update('topics', 'mt_db_1', $1::jsonb) AS r`, [JSON.stringify({ id: 'hacked', author_fans: null, status: 'selected' })]);
+    check('db_update_cannot_change_id', updated.r.id === 'mt_db_1' && updated.r.author_fans === null && updated.r.status === 'selected');
+    // 宣传任务 pending_review 必须带成果说明与凭据；source_type 固定 marketing
+    const baseTask = { id: '9f1c3e2a-7b4d-4c5e-8a6f-00000000aa01', title: '约束任务', status: 'open', department: 'huiji', created_at: '2026-12-23T01:00:00.000Z', updated_at: '2026-12-23T01:00:00.000Z' };
+    await sql(`SELECT public.marketing_create('tasks', $1::jsonb)`, [JSON.stringify(baseTask)]);
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_update('tasks', $1, $2::jsonb)`, [baseTask.id, JSON.stringify({ status: 'pending_review' })]),
+      (error) => error.code === '23514' && /pending_review_requires_proof/.test(error.message)
+    );
+    check('db_task_pending_review_requires_proof', true);
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_create('tasks', $1::jsonb)`, [JSON.stringify({ ...baseTask, id: '9f1c3e2a-7b4d-4c5e-8a6f-00000000aa02', source_type: 'manual' })]),
+      (error) => error.code === '23514'
+    );
+    check('db_task_source_type_marketing_only', true);
+    // 评分配置权重合计≠100 拒绝
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_set_scoring_config($1::jsonb)`, [JSON.stringify({ thresholds: { fansMax: 10000, fansPreferredMax: 3000, likesMin: 500, withinDays: 30 }, weights: { replicability: 30, businessRelevance: 25, leadValue: 20, contentPerformance: 15, productionEase: 10, timeliness: 5 }, weightLabel: 'x', dimensions: [], updatedAt: '2026-12-23T01:00:00.000Z', updatedBy: 'u' })]),
+      (error) => error.code === '23514' && /scoring_config_shapes/.test(error.message)
+    );
+    check('db_scoring_weights_sum_100', true);
+    // 渠道码格式约束
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_create('channels', $1::jsonb)`, [JSON.stringify({ code: 'bad code!' })]),
+      (error) => error.code === '23514'
+    );
+    check('db_channel_code_format', true);
+    // 清理约束测试数据，避免影响后续种子首灌判定（库内已有数据 → seed_if_empty 会跳过；先清空让 BFF 首灌）
+    await sql(`SELECT public.marketing_delete('topics', $1)`, ['mt_db_1']);
+    await sql(`SELECT public.marketing_delete('topics', $1)`, ['mt_db_noitem1']);
+    await sql(`SELECT public.marketing_delete('topics', $1)`, ['mt_db_noitem2']);
+    await sql(`SELECT public.marketing_delete('tasks', $1)`, [baseTask.id]);
+  });
+
+  /* ============================== 4. 真实适配器 + BFF 全链路 ============================== */
+  const srv1 = await startServer();
+  let ids;
+  let countsAfterFirstRun;
+  try {
+    const marketing = await loginClient(srv1.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv1.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const huiji = await loginClient(srv1.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const yongxun = await loginClient(srv1.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
+    const coach = await loginClient(srv1.base, DEMO_ACCOUNTS.coachA.phone, DEMO_ACCOUNTS.coachA.password);
+
+    const boot = await marketing.request('/api/marketing/bootstrap');
+    check('bff_bootstrap_ok', boot.status === 200 && boot.body?.success === true, JSON.stringify(boot.body).slice(0, 160));
+    const b = boot.body.data;
+    check('seed_topics_benchmarks_templates_knowledge_channels', b.topics.length >= 3 && b.benchmarks.length >= 2 && b.templates.length >= 4 && b.knowledge.length >= 8 && b.channels.length === 6);
+    check('seed_scoring_config_shape', b.config.weightLabel === '圆桌权重·待与原ICE口径对齐' && b.config.dimensions.length === 6 && b.config.weights.replicability === 25, JSON.stringify(b.config.weights));
+    check('seed_topic_order_preserved', b.topics.map((item) => item.id).join(',') === 'mt_seed_1,mt_seed_2,mt_seed_3');
+    check('bff_coach_denied', (await coach.request('/api/marketing/bootstrap')).status === 403 && (await coach.request('/marketing')).status === 403);
+    check('bff_marketing_shell_ok', (await marketing.request('/marketing')).status === 200 && (await marketing.request('/assessment/marketing')).status === 200);
+
+    // 缺粉丝 → 待核（永不判低粉）；证据字段由服务端注入，忽略伪造 captured_by
+    const pendingRes = await marketing.request('/api/marketing/topics', {
+      method: 'POST',
+      body: {
+        title: '缺粉丝样本：第一次去游泳馆', source_type: 'collection', platform: 'xhs', platform_item_id: 'xhs-pg-9001',
+        source_url: 'https://example.com/xhs/9001', author_name: '合成作者', likes: 3200, publish_date: recentDate(1),
+        business_line: 'yongxun', captured_by: 'spoofed_admin', captured_at: '2026-12-22T08:00:00.000Z', evidence_note: '合成测试样本'
+      }
+    });
+    check('topic_missing_fans_pending', pendingRes.status === 200 && pendingRes.body.data.topic.low_fan_status === 'pending_verify' && pendingRes.body.data.topic.low_fan_verified === false && pendingRes.body.data.topic.low_fan_label === '优秀内容候选·粉丝待核');
+    const pending = pendingRes.body.data.topic;
+    check('evidence_fields_server_injected', pending.captured_by === 'demo_marketing' && pending.captured_by_name === '市场部示例' && pending.captured_at === '2026-12-22T08:00:00.000Z' && pending.evidence_note === '合成测试样本');
+
+    const approxRes = await marketing.request('/api/marketing/topics', {
+      method: 'POST',
+      body: { title: '约数粉丝样本', source_type: 'collection', source_url: 'https://example.com/xhs/9002', platform: 'xhs', platform_item_id: 'xhs-pg-9002', author_fans: '约1.5万', likes: 6000, publish_date: recentDate(2) }
+    });
+    check('topic_approx_fans_pending', approxRes.status === 200 && approxRes.body.data.topic.low_fan_status === 'pending_verify' && approxRes.body.data.topic.low_fan_verified === false);
+
+    const verifiedRes = await marketing.request('/api/marketing/topics', {
+      method: 'POST',
+      body: { title: '已核实低粉高赞样本', source_type: 'collection', source_url: 'https://example.com/dy/9003', platform: 'douyin', platform_item_id: 'dy-pg-9003', author_fans: 1800, likes: 900, publish_date: recentDate(3), business_line: 'huiji', scores: { replicability: 90, businessRelevance: 80, leadValue: 80, contentPerformance: 70, productionEase: 80, timeliness: 90 } }
+    });
+    check('topic_verified_low_fan', verifiedRes.status === 200 && verifiedRes.body.data.topic.low_fan_status === 'low_fan_verified' && verifiedRes.body.data.topic.low_fan_verified === true && verifiedRes.body.data.topic.is_preferred === true && verifiedRes.body.data.topic.low_fan_ratio === 0.5 && verifiedRes.body.data.topic.score_breakdown.weightLabel === '圆桌权重·待与原ICE口径对齐');
+    const verified = verifiedRes.body.data.topic;
+
+    const dupRes = await marketing.request('/api/marketing/topics', {
+      method: 'POST',
+      body: { title: '低粉高赞样本（复采）', source_type: 'collection', source_url: 'https://example.com/dy/9003', platform: 'douyin', platform_item_id: 'dy-pg-9003', author_fans: 2200, likes: 1500, publish_date: recentDate(3), evidence_note: '复采更新' }
+    });
+    check('topic_dedupe_updates_and_history', dupRes.status === 200 && dupRes.body.data.deduped === true && dupRes.body.data.topic.id === verified.id && dupRes.body.data.topic.likes === 1500 && dupRes.body.data.topic.count_history.length === 1 && dupRes.body.data.topic.count_history[0].likes === 900);
+
+    const patched = await marketing.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}`, { method: 'PATCH', body: { status: 'selected', notes: '拆解要点' } });
+    check('topic_patch_status_notes', patched.status === 200 && patched.body.data.topic.status === 'selected' && patched.body.data.topic.captured_by === 'demo_marketing');
+    const cleared = await marketing.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}`, { method: 'PATCH', body: { author_fans: null } });
+    check('topic_clear_fans_reverts_pending', cleared.status === 200 && cleared.body.data.topic.low_fan_status === 'pending_verify' && cleared.body.data.topic.low_fan_verified === false);
+    const noUrl = await marketing.request('/api/marketing/topics', { method: 'POST', body: { title: '缺链接', likes: 800, author_fans: 1000 } });
+    check('topic_counts_without_url_400', noUrl.status === 400 && noUrl.body.field === 'source_url');
+
+    const bench = await marketing.request('/api/marketing/benchmarks', { method: 'POST', body: { platform: 'douyin', account_name: '合成对标号', url: 'https://example.com/account/x', business_line: 'yongxun', category: '亲子泳训' } });
+    const bench2 = await marketing.request('/api/marketing/benchmarks', { method: 'POST', body: { platform: 'xhs', account_name: '合成对标号2', url: 'https://example.com/account/y', followers: 4200, business_line: 'huiji' } });
+    check('benchmark_create_status', bench.status === 200 && bench.body.data.benchmark.followers_status === 'missing' && bench2.body.data.benchmark.followers_status === 'verified');
+    const benchPatch = await marketing.request(`/api/marketing/benchmarks/${encodeURIComponent(bench.body.data.benchmark.id)}`, { method: 'PATCH', body: { followers: 2800 } });
+    check('benchmark_patch', benchPatch.status === 200 && benchPatch.body.data.benchmark.followers === 2800 && benchPatch.body.data.benchmark.followers_status === 'verified');
+
+    const template = await marketing.request('/api/marketing/templates', { method: 'POST', body: { name: '持久化测试模板', platform: 'douyin', format: '口播', business_line: 'general', structure: { gold3s: '开场' }, body_md: '正文' } });
+    const templatePatch = await marketing.request(`/api/marketing/templates/${encodeURIComponent(template.body.data.template.id)}`, { method: 'PATCH', body: { body_md: '更新正文', structure: { gold3s: '新开场', cta: '评论区留言' } } });
+    check('template_create_patch', template.status === 200 && templatePatch.status === 200 && templatePatch.body.data.template.body_md === '更新正文' && templatePatch.body.data.template.structure.cta === '评论区留言');
+
+    const knowledge = await marketing.request('/api/marketing/knowledge', { method: 'POST', body: { category: '常见问题', title: '孩子怕水怎么办', content: '先适应水性，不强迫下水。', business_line: 'yongxun', source: '手工脱敏录入' } });
+    const knowledgePatch = await marketing.request(`/api/marketing/knowledge/${encodeURIComponent(knowledge.body.data.knowledge.id)}`, { method: 'PATCH', body: { content: '先适应水性，不强迫下水；必要时由教练一对一引导。' } });
+    check('knowledge_create_patch', knowledge.status === 200 && knowledge.body.data.knowledge.updated_by === '市场部示例' && knowledgePatch.status === 200 && knowledgePatch.body.data.knowledge.content.includes('一对一引导'));
+
+    check('marketing_cannot_config', (await marketing.request('/api/marketing/scoring-config', { method: 'PATCH', body: { thresholds: { likesMin: 600 } } })).status === 403);
+    const ch = await admin.request('/api/marketing/channels', { method: 'POST', body: { code: 'DY-HJ02', campaign: '抖音 · 会籍二店', platform: 'douyin', department: 'huiji', notes: '合成测试渠道' } });
+    check('channel_create_admin', ch.status === 200 && ch.body.data.channel.code === 'DY-HJ02');
+    check('channel_duplicate_409', (await admin.request('/api/marketing/channels', { method: 'POST', body: { code: 'DY-HJ02', campaign: '重复' } })).status === 409);
+    const chPatch = await admin.request('/api/marketing/channels/DY-HJ02', { method: 'PATCH', body: { active: false, campaign: '已停用活动' } });
+    check('channel_patch_admin', chPatch.status === 200 && chPatch.body.data.channel.active === false);
+    check('marketing_cannot_patch_channel', (await marketing.request('/api/marketing/channels/DY-HJ02', { method: 'PATCH', body: { active: true } })).status === 403);
+
+    // 经理行级切片与点评
+    const huijiBoot = await huiji.request('/api/marketing/bootstrap');
+    const huijiTopicIds = huijiBoot.body.data.topics.map((item) => item.id);
+    check('manager_row_slice', !huijiTopicIds.includes('mt_seed_1') && huijiTopicIds.includes('mt_seed_2') && huijiTopicIds.includes('mt_seed_3') && !huijiTopicIds.includes(pending.id) && huijiTopicIds.includes(verified.id) && huijiBoot.body.data.actor.canEdit === false);
+    check('manager_write_403', (await huiji.request('/api/marketing/topics', { method: 'POST', body: { title: '越权', source_url: 'https://example.com/x' } })).status === 403);
+    check('manager_cross_dept_comment_403', (await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_1', body: '跨部门点评' } })).status === 403);
+    const huijiComment = await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_3', body: '会籍角度：强调到店体验流程', department: 'yongxun', author_id: 'spoofed' } });
+    check('manager_comment_dept_injected', huijiComment.status === 200 && huijiComment.body.data.comment.department === 'huiji' && huijiComment.body.data.comment.author_id === 'demo_manager' && huijiComment.body.data.comment.author_role === 'manager');
+    const yongxunComments = await yongxun.request('/api/marketing/comments');
+    check('manager_comment_isolated', yongxunComments.body.data.items.some((item) => item.id === huijiComment.body.data.comment.id) === false);
+
+    // 宣传任务状态机：经理提交 → 总监退回（必填原因）→ 再提交 → 通过
+    const taskId = '9f1c3e2a-7b4d-4c5e-8a6f-000000000101';
+    check('task_submit_manager', (await huiji.request(`/api/marketing/tasks/${taskId}/submit`, { method: 'POST', body: { submitNote: '完成拍摄', evidence: '素材链接' } })).status === 200);
+    check('marketing_cannot_review', (await marketing.request(`/api/marketing/tasks/${taskId}/review`, { method: 'POST', body: { decision: 'approve', reviewNote: '' } })).status === 403);
+    check('review_reject_requires_note', (await admin.request(`/api/marketing/tasks/${taskId}/review`, { method: 'POST', body: { decision: 'reject', reviewNote: '' } })).status === 400);
+    const rejected = await admin.request(`/api/marketing/tasks/${taskId}/review`, { method: 'POST', body: { decision: 'reject', reviewNote: '开头3秒不够聚焦，请补充水质公示镜头' } });
+    check('review_reject_reopens', rejected.status === 200 && rejected.body.data.task.status === 'open');
+    check('task_resubmit', (await huiji.request(`/api/marketing/tasks/${taskId}/submit`, { method: 'POST', body: { submitNote: '已补拍水质公示', evidence: '新素材链接' } })).status === 200);
+    const approved = await admin.request(`/api/marketing/tasks/${taskId}/review`, { method: 'POST', body: { decision: 'approve', reviewNote: '通过' } });
+    check('review_approve_done', approved.status === 200 && approved.body.data.task.status === 'done' && Boolean(approved.body.data.task.closed_at));
+    const adminTask = await admin.request('/api/marketing/tasks', { method: 'POST', body: { title: '总监派发任务', detail: '验证状态机', status: 'open', department: 'yongxun', due_date: '2026-12-30', topic_id: 'mt_seed_1', template_id: 'ml_seed_douyin_oral', channel_code: 'XHS-ET01' } });
+    check('task_admin_create_refs', adminTask.status === 200 && adminTask.body.data.task.source_type === 'marketing' && adminTask.body.data.task.topic_title.includes('怕水'));
+    const draft = await marketing.request('/api/marketing/tasks', { method: 'POST', body: { title: '市场部草稿任务', status: 'draft', department: 'huiji', due_date: '2026-12-31' } });
+    const published = await marketing.request(`/api/marketing/tasks/${draft.body.data.task.id}`, { method: 'PATCH', body: { action: 'publish' } });
+    const closed = await admin.request(`/api/marketing/tasks/${draft.body.data.task.id}`, { method: 'PATCH', body: { action: 'close' } });
+    check('task_draft_publish_close', draft.body.data.task.status === 'draft' && published.body.data.task.status === 'open' && closed.body.data.task.status === 'done');
+    check('task_invalid_channel_400', (await marketing.request('/api/marketing/tasks', { method: 'POST', body: { title: '无效渠道', status: 'open', department: 'huiji', channel_code: 'NOPE-01' } })).status === 400);
+
+    // 评分配置
+    check('scoring_bad_weights_400', (await admin.request('/api/marketing/scoring-config', { method: 'PATCH', body: { weights: { replicability: 40 } } })).status === 400);
+    const cfgRes = await admin.request('/api/marketing/scoring-config', {
+      method: 'PATCH',
+      body: { thresholds: { likesMin: 1000, fansMax: 8000, fansPreferredMax: 2000, withinDays: 14 }, weights: { replicability: 30, businessRelevance: 20, leadValue: 20, contentPerformance: 15, productionEase: 10, timeliness: 5 }, weightLabel: '圆桌权重·待与原ICE口径对齐（已调整）' }
+    });
+    check('scoring_patch_admin', cfgRes.status === 200 && cfgRes.body.data.config.thresholds.likesMin === 1000 && cfgRes.body.data.config.weights.replicability === 30 && cfgRes.body.data.config.updatedBy === 'demo_admin' && cfgRes.body.data.config.dimensions.length === 6);
+    const below = await marketing.request('/api/marketing/topics', { method: 'POST', body: { title: '800赞未达新阈值', source_type: 'collection', source_url: 'https://example.com/dy/pg-9100', platform: 'douyin', platform_item_id: 'dy-pg-9100', author_fans: 1500, likes: 800, publish_date: recentDate(1) } });
+    const above = await marketing.request('/api/marketing/topics', { method: 'POST', body: { title: '1200赞达到新阈值', source_type: 'collection', source_url: 'https://example.com/dy/pg-9101', platform: 'douyin', platform_item_id: 'dy-pg-9101', author_fans: 1500, likes: 1200, publish_date: recentDate(1) } });
+    check('scoring_threshold_effective', below.body.data.topic.low_fan_status === 'not_qualified' && below.body.data.topic.low_fan_reasons.includes('likes_below_min') && above.body.data.topic.low_fan_status === 'low_fan_verified' && above.body.data.topic.is_preferred === true);
+
+    // 导出：CSV/JSON 按角色切片
+    const mCsv = await marketing.request('/api/marketing/export?resource=topics&format=csv');
+    check('export_csv_marketing', mCsv.status === 200 && /text\/csv/.test(mCsv.headers.get('content-type') || '') && mCsv.text.includes('孩子第一次下水怕水') && mCsv.text.includes('已核实低粉高赞') && mCsv.text.includes('优秀内容候选·粉丝待核'));
+    const huijiCsv = await huiji.request('/api/marketing/export?resource=topics&format=csv');
+    check('export_csv_manager_sliced', huijiCsv.status === 200 && huijiCsv.text.includes('第一次去游泳馆') === true && huijiCsv.text.includes('成人减脂游泳计划') === true && huijiCsv.text.includes('孩子第一次下水怕水') === false);
+    const huijiTasksCsv = await huiji.request('/api/marketing/export?resource=tasks&format=csv');
+    check('export_tasks_manager_sliced', huijiTasksCsv.status === 200 && huijiTasksCsv.text.includes('会籍获客短视频') === true && huijiTasksCsv.text.includes('泳训部口播') === false);
+    const adminAll = await admin.request('/api/marketing/export?resource=all&format=json');
+    const bundle = JSON.parse(adminAll.text);
+    check('export_all_json_admin', adminAll.status === 200 && bundle.exported_by.role === 'admin' && bundle.channels.length === 7 && bundle.scoring_config.thresholds.likesMin === 1000 && bundle.topics.some((item) => item.id === verified.id));
+    const huijiJson = await huiji.request('/api/marketing/export?resource=topics&format=json');
+    const huijiBundle = JSON.parse(huijiJson.text);
+    check('export_json_manager_sliced', huijiBundle.items.some((item) => item.id === 'mt_seed_1') === false && huijiBundle.items.some((item) => item.id === 'mt_seed_2') === true);
+    check('export_invalid_args_400', (await admin.request('/api/marketing/export?resource=all&format=csv')).status === 400 && (await admin.request('/api/marketing/export?resource=unknown&format=csv')).status === 400 && (await admin.request('/api/marketing/export?resource=topics&format=xml')).status === 400);
+
+    ids = {
+      pendingId: pending.id, approxId: approxRes.body.data.topic.id, verifiedId: verified.id,
+      benchId: bench.body.data.benchmark.id, templateId: template.body.data.template.id,
+      knowledgeId: knowledge.body.data.knowledge.id, commentId: huijiComment.body.data.comment.id,
+      adminTaskId: adminTask.body.data.task.id, draftTaskId: draft.body.data.task.id,
+      channelCode: 'DY-HJ02'
+    };
+    countsAfterFirstRun = {
+      topics: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics`)).n,
+      knowledge: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_knowledge`)).n,
+      templates: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates`)).n,
+      benchmarks: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_benchmarks`)).n,
+      tasks: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_tasks`)).n,
+      comments: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_comments`)).n,
+      channels: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_channels`)).n,
+      rpcCalls
+    };
+  } finally {
+    await srv1.close();
+  }
+
+  /* ============================== 5. 模拟服务重启：数据恢复 + 不重复灌种子 + 权限不回归 ============================== */
+  const srv2 = await startServer();
+  try {
+    const marketing = await loginClient(srv2.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv2.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const huiji = await loginClient(srv2.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const coach = await loginClient(srv2.base, DEMO_ACCOUNTS.coachA.phone, DEMO_ACCOUNTS.coachA.password);
+
+    const boot = await marketing.request('/api/marketing/bootstrap');
+    check('restart_bootstrap_ok', boot.status === 200, JSON.stringify(boot.body).slice(0, 160));
+    const b = boot.body.data;
+    const countsAfterRestart = {
+      topics: b.topics.length, knowledge: b.knowledge.length, templates: b.templates.length,
+      benchmarks: b.benchmarks.length, tasks: b.tasks.length, comments: b.comments.length, channels: b.channels.length
+    };
+    check('restart_no_reseed_duplication', JSON.stringify(countsAfterRestart) === JSON.stringify({
+      topics: countsAfterFirstRun.topics, knowledge: countsAfterFirstRun.knowledge, templates: countsAfterFirstRun.templates,
+      benchmarks: countsAfterFirstRun.benchmarks, tasks: countsAfterFirstRun.tasks, comments: countsAfterFirstRun.comments, channels: countsAfterFirstRun.channels
+    }), JSON.stringify(countsAfterRestart));
+
+    const byId = (list, id) => list.find((item) => item.id === id);
+    const pendingTopic = byId(b.topics, ids.pendingId);
+    check('restart_topic_pending_persisted', pendingTopic && pendingTopic.low_fan_status === 'pending_verify' && pendingTopic.low_fan_verified === false && pendingTopic.captured_by === 'demo_marketing' && pendingTopic.captured_at === '2026-12-22T08:00:00.000Z' && pendingTopic.evidence_note === '合成测试样本');
+    const verifiedTopic = byId(b.topics, ids.verifiedId);
+    check('restart_topic_dedupe_patch_persisted', verifiedTopic && verifiedTopic.low_fan_status === 'pending_verify' && verifiedTopic.author_fans === null && verifiedTopic.notes === '拆解要点' && verifiedTopic.status === 'selected' && Array.isArray(verifiedTopic.count_history) && verifiedTopic.count_history.length === 1 && verifiedTopic.count_history[0].likes === 900);
+    const bench = byId(b.benchmarks, ids.benchId);
+    check('restart_benchmark_persisted', bench && bench.followers === 2800 && bench.followers_status === 'verified');
+    const template = byId(b.templates, ids.templateId);
+    check('restart_template_persisted', template && template.body_md === '更新正文' && template.structure.cta === '评论区留言');
+    const knowledge = byId(b.knowledge, ids.knowledgeId);
+    check('restart_knowledge_persisted', knowledge && knowledge.content.includes('一对一引导') && knowledge.updated_by === '市场部示例');
+    const channel = b.channels.find((item) => item.code === ids.channelCode);
+    check('restart_channel_persisted', channel && channel.active === false && channel.campaign === '已停用活动');
+    const comment = byId(b.comments, ids.commentId);
+    check('restart_comment_persisted', comment && comment.department === 'huiji' && comment.author_id === 'demo_manager');
+    const doneTask = byId(b.tasks, '9f1c3e2a-7b4d-4c5e-8a6f-000000000101');
+    check('restart_task_done_persisted', doneTask && doneTask.status === 'done' && doneTask.review_note === '通过' && doneTask.submitted_by === 'demo_manager' && Boolean(doneTask.closed_at));
+    const adminTask = byId(b.tasks, ids.adminTaskId);
+    check('restart_admin_task_persisted', adminTask && adminTask.topic_title.includes('怕水') && adminTask.department === 'yongxun');
+    check('restart_scoring_config_persisted', b.config.thresholds.likesMin === 1000 && b.config.weights.replicability === 30 && b.config.weightLabel === '圆桌权重·待与原ICE口径对齐（已调整）' && b.config.dimensions.length === 6);
+
+    // 权限不回归：经理切片/跨部门拒绝/教练 403；重启后仍可写
+    const huijiTopicIds = b.topics.map((item) => item.id);
+    check('restart_manager_slice_enforced', b.actor.role === 'marketing' && b.actor.canEdit === true && b.topics.some((item) => item.id === ids.pendingId));
+    const huijiBoot = await huiji.request('/api/marketing/bootstrap');
+    const huijiIds = huijiBoot.body.data.topics.map((item) => item.id);
+    check('restart_manager_slice_huiji', huijiBoot.body.data.actor.canEdit === false && !huijiIds.includes('mt_seed_1') && !huijiIds.includes(ids.pendingId) && huijiIds.includes('mt_seed_2') && huijiIds.includes(ids.verifiedId));
+    check('restart_manager_cross_comment_403', (await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_1', body: '越权' } })).status === 403);
+    check('restart_coach_403', (await coach.request('/api/marketing/bootstrap')).status === 403);
+    const postRestartPatch = await marketing.request(`/api/marketing/knowledge/${encodeURIComponent(ids.knowledgeId)}`, { method: 'PATCH', body: { source: '重启后更新' } });
+    check('restart_write_still_works', postRestartPatch.status === 200 && postRestartPatch.body.data.knowledge.source === '重启后更新');
+    const adminAll = await admin.request('/api/marketing/export?resource=all&format=json');
+    const bundle = JSON.parse(adminAll.text);
+    check('restart_export_includes_persisted', bundle.topics.some((item) => item.id === ids.pendingId) && bundle.scoring_config.thresholds.likesMin === 1000 && bundle.channels.length === 7);
+  } finally {
+    await srv2.close();
+  }
+
+  /* ============================== 6. 回滚幂等 + 不影响既有 assessment_* 对象 ============================== */
+  await db.exec(rollbackSql);
+  await db.exec(rollbackSql);
+  const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);
+  const leftSchema = await one(`SELECT count(*)::int AS n FROM pg_namespace WHERE nspname='marketing_private'`);
+  const leftRole = await one(`SELECT count(*)::int AS n FROM pg_roles WHERE rolname='marketing_bff'`);
+  check('rollback_removes_all_marketing_objects', leftFns.n === 0 && leftSchema.n === 0 && leftRole.n === 0, JSON.stringify({ leftFns, leftSchema, leftRole }));
+  const legacyTask = await one(`SELECT title FROM assessment_private.legacy_tasks WHERE id='legacy-1'`);
+  check('rollback_keeps_existing_assessment_objects', legacyTask?.title === '既有任务不动');
+  const legacyAnon = await withRole('anon', () => one(`SELECT value FROM public.assessment_legacy_kv WHERE key='k'`));
+  check('migration_does_not_revoke_unrelated_legacy_grants', legacyAnon?.value === 'v');
+
+  // 回滚后重跑迁移仍幂等可用（支持重新上线）
+  await db.exec(migrationSql);
+  const reapplied = await withRole('marketing_bff', () => one(`SELECT public.marketing_list('topics') AS r`));
+  check('migration_reapply_after_rollback', Array.isArray(reapplied.r) && reapplied.r.length === 0);
+
+  console.log(`\nALL PASSED: ${passed} checks (rpc calls in BFF runs: ${rpcCalls})`);
+} finally {
+  await db.close();
+}

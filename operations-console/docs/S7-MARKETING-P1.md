@@ -23,7 +23,7 @@
 | 前端 | `web/src/pages/MarketingPage.tsx`、`web/src/styles/marketing.css`、`web/src/App.tsx`、`web/src/components/AppLayout.tsx`、`web/src/lib/api.ts`、`web/src/lib/types.ts`、`web/src/components/ChangePasswordModal.tsx` | 新菜单/路由 `/marketing`「营销增长」（6 Tab：工作台/选题库/对标账号/内容模板/宣传任务/业务知识）；双端响应式浅色 Apple 风格；快速录入（来源链接/粉丝/点赞/发布日期/证据备注，采集人/时点自动注入）；六维评分可选；点评串；宣传任务全流程；麦田发布入口；总监配置权重/阈值/渠道码；类型定义与 API 客户端 |
 | 本地预览 | `scripts/mock-server.mjs`、`scripts/split-local.mjs`、`test/support/demo-seed.mjs`、`test/support/memory-store.mjs` | 合成市场部账号 `13800000006`（初始密码后 6 位，首次登录强制改密）；合成经理部门映射 `13800000004=huiji`（周经理）、`13800000005=yongxun`（钱经理）；内存存储支持 marketing 登录 |
 | 测试 | `test/marketing.test.mjs` | 新增 14 项单元/API/RBAC/门禁/导出测试（含 9→8→3、缺粉丝待核、约数待核、跨部门与教练 403、营销可编辑、经理本部门点评、经理提交→总监验收、阈值可配、强制改密） |
-| 数据库草案 | `sql/20261223_marketing_pilot_schema.sql` | 与 4.4 对应的表结构/约束/RLS 默认 deny 草案（**未执行**，仅供后续持久化接入评审） |
+| 数据库草案 | `sql/20261223_marketing_pilot_schema.sql` | 与 4.4 对应的表结构/约束/RLS 默认 deny 草案（**未执行**；已在 P2 升级为 `marketing_private` + `marketing_bff` RPC 完整迁移草案，见 `docs/S7-MARKETING-LAUNCH.md`） |
 | e2e 期望 | `e2e/admin.spec.ts`、`e2e/mobile.spec.ts`、`e2e/performance.spec.ts` | 一级菜单顺序加入「营销增长」、教练侧菜单断言加入营销增长（未运行完整 Playwright e2e 套件） |
 
 ## 3. 权限与门禁口径（与方案 4.3 / 4.4 对齐）
@@ -85,7 +85,7 @@ node scripts/mock-server.mjs 45882      # 绑定 127.0.0.1，纯合成数据，�
 
 ## 7. 已知缺口与下一步
 
-1. **数据持久化**：P1 数据层为进程内 store（重启回到种子；`sql/20261223_marketing_pilot_schema.sql` 为未执行草案）。下一步评审后接入 Supabase/CloudBase 并做迁移/备份/最小权限 RLS，替换 `marketing-store.mjs` 即可，HTTP/前端无需改动。
+1. **数据持久化（已在 P2 上线准备中完成，见 `docs/S7-MARKETING-LAUNCH.md`）**：P1 数据层原为进程内 store；现新增 Supabase/PostgREST 最小权限 RPC 适配器 `src/marketing-postgrest-store.mjs`（`MARKETING_STORE_MODE=postgrest` + `MARKETING_UPSTREAM_TOKEN`，9 个 `marketing_*` RPC，`marketing_private` schema + `marketing_bff` 角色，RLS 默认 deny），并将 `sql/20261223_marketing_pilot_schema.sql` 升级为可执行迁移草案（**仍未执行**，回滚见 `deploy/marketing-rollback.sql`）。未配置令牌时默认保持隔离预览用的内存 store；`postgrest` 模式缺配置时失败关闭（营销接口 503）。
 2. **宣传任务与原任务盯办上游未合并**：营销任务复用同一状态机与校验规则并写 `source_type='marketing'`，但存放在营销中心独立集合，原 `/tasks` 页面暂不混排；二期可接入 Supabase 任务 RPC 或聚合视图。
 3. **ICE 原始口径缺失**：六维权重目前为圆桌权重并明确标注「圆桌权重·待与原ICE口径对齐」，待浩哥提供原内容运营秘书 ICE 文件后只改配置/权重映射。
 4. **渠道码与 CRM/Sales28 回流**：首版仅建渠道码字典与部门字段预留，未改 CRM pilot / Sales28 / 经理日报；二期做来源与业绩归属分别记录的回流复盘。

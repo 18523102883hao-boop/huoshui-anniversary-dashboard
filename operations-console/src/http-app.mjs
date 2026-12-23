@@ -1561,10 +1561,18 @@ export function createHandler({ store, initError = null, config = {} }) {
     void thresholds;
     return rest;
   }
-  function enrichMarketingTask(task) {
-    const topic = task.topic_id ? marketingStore.getTopic(task.topic_id) : null;
-    const template = task.template_id ? marketingStore.getTemplate(task.template_id) : null;
-    const channel = task.channel_code ? marketingStore.getChannel(task.channel_code) : null;
+  async function enrichMarketingTask(task, lookups = null) {
+    const [topic, template, channel] = lookups
+      ? [
+          lookups.topics.get(String(task.topic_id || '')) || null,
+          lookups.templates.get(String(task.template_id || '')) || null,
+          lookups.channels.get(String(task.channel_code || '').toUpperCase()) || null
+        ]
+      : await Promise.all([
+          task.topic_id ? marketingStore.getTopic(task.topic_id) : null,
+          task.template_id ? marketingStore.getTemplate(task.template_id) : null,
+          task.channel_code ? marketingStore.getChannel(task.channel_code) : null
+        ]);
     const today = shanghaiTodayText(nowFn());
     const isOverdue = task.status === 'open' && Boolean(task.due_date) && task.due_date < today;
     return {
@@ -1592,8 +1600,17 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (isAdminActor(actor) || actor.role === 'marketing') return comments;
     return comments.filter((comment) => canActorViewMarketingItem(actor, comment, 'department'));
   }
-  function visibleMarketingTasks(actor) {
-    return sliceMarketingItems(actor, marketingStore.listTasks(), 'department').map(enrichMarketingTask);
+  async function visibleMarketingTasks(actor) {
+    const tasks = sliceMarketingItems(actor, await marketingStore.listTasks(), 'department');
+    const [topics, templates, channels] = await Promise.all([
+      marketingStore.listTopics(), marketingStore.listTemplates(), marketingStore.listChannels()
+    ]);
+    const lookups = {
+      topics: new Map(topics.map((item) => [String(item.id), item])),
+      templates: new Map(templates.map((item) => [String(item.id), item])),
+      channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item]))
+    };
+    return Promise.all(tasks.map((task) => enrichMarketingTask(task, lookups)));
   }
   function buildMarketingOverview(actor, data) {
     const { topics, benchmarks, templates, tasks, knowledge, comments } = data;
@@ -1621,15 +1638,30 @@ export function createHandler({ store, initError = null, config = {} }) {
       openTasks: tasks.filter((task) => task.status === 'open')
     };
   }
-  function buildMarketingBootstrap(actor) {
-    const config = marketingStore.getScoringConfig();
-    const topics = sliceMarketingItems(actor, marketingStore.listTopics(), 'business_line');
-    const benchmarks = sliceMarketingItems(actor, marketingStore.listBenchmarks(), 'business_line');
-    const templates = sliceMarketingItems(actor, marketingStore.listTemplates(), 'business_line');
-    const knowledge = sliceMarketingItems(actor, marketingStore.listKnowledge(), 'business_line');
-    const tasks = visibleMarketingTasks(actor);
-    const comments = visibleMarketingComments(actor, marketingStore.listComments());
-    const channels = marketingStore.listChannels();
+  async function loadMarketingData() {
+    const [config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks] = await Promise.all([
+      marketingStore.getScoringConfig(), marketingStore.listTopics(), marketingStore.listBenchmarks(),
+      marketingStore.listTemplates(), marketingStore.listKnowledge(), marketingStore.listComments(),
+      marketingStore.listChannels(), marketingStore.listTasks()
+    ]);
+    return { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks };
+  }
+  function marketingLookups(allTopics, allTemplates, channels) {
+    return {
+      topics: new Map(allTopics.map((item) => [String(item.id), item])),
+      templates: new Map(allTemplates.map((item) => [String(item.id), item])),
+      channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item]))
+    };
+  }
+  async function buildMarketingBootstrap(actor) {
+    const { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks } = await loadMarketingData();
+    const lookups = marketingLookups(allTopics, allTemplates, channels);
+    const topics = sliceMarketingItems(actor, allTopics, 'business_line');
+    const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
+    const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
+    const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
+    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(task, lookups)));
+    const comments = visibleMarketingComments(actor, allComments);
     const data = { topics, benchmarks, templates, tasks, knowledge, comments, channels, config };
     return {
       actor: marketingActorDto(actor),
@@ -1640,15 +1672,16 @@ export function createHandler({ store, initError = null, config = {} }) {
       taskCounts: taskCounts(tasks)
     };
   }
-  function marketingExportData(actor) {
-    const topics = sliceMarketingItems(actor, marketingStore.listTopics(), 'business_line');
-    const benchmarks = sliceMarketingItems(actor, marketingStore.listBenchmarks(), 'business_line');
-    const templates = sliceMarketingItems(actor, marketingStore.listTemplates(), 'business_line');
-    const knowledge = sliceMarketingItems(actor, marketingStore.listKnowledge(), 'business_line');
-    const tasks = visibleMarketingTasks(actor);
-    const comments = visibleMarketingComments(actor, marketingStore.listComments());
-    const channels = marketingStore.listChannels();
-    return { topics, benchmarks, templates, tasks, knowledge, comments, channels, scoringConfig: marketingStore.getScoringConfig() };
+  async function marketingExportData(actor) {
+    const { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks } = await loadMarketingData();
+    const lookups = marketingLookups(allTopics, allTemplates, channels);
+    const topics = sliceMarketingItems(actor, allTopics, 'business_line');
+    const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
+    const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
+    const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
+    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(task, lookups)));
+    const comments = visibleMarketingComments(actor, allComments);
+    return { topics, benchmarks, templates, tasks, knowledge, comments, channels, scoringConfig: config };
   }
   function sendDownload(response, { contentType, filename, text }) {
     response.writeHead(200, {
@@ -1659,20 +1692,20 @@ export function createHandler({ store, initError = null, config = {} }) {
     });
     return response.end(text);
   }
-  function validateTaskReferences(fields) {
-    if (fields.topic_id && !marketingStore.getTopic(fields.topic_id)) throw badRequest('关联选题不存在', 'topic_id');
-    if (fields.template_id && !marketingStore.getTemplate(fields.template_id)) throw badRequest('关联模板不存在', 'template_id');
-    if (fields.channel_code && !marketingStore.getChannel(fields.channel_code)) throw badRequest('渠道码不存在', 'channel_code');
+  async function validateTaskReferences(fields) {
+    if (fields.topic_id && !(await marketingStore.getTopic(fields.topic_id))) throw badRequest('关联选题不存在', 'topic_id');
+    if (fields.template_id && !(await marketingStore.getTemplate(fields.template_id))) throw badRequest('关联模板不存在', 'template_id');
+    if (fields.channel_code && !(await marketingStore.getChannel(fields.channel_code))) throw badRequest('渠道码不存在', 'channel_code');
   }
-  function marketingTopicCreate(actor, payload, nowMs) {
+  async function marketingTopicCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
-    const scoring = marketingStore.getScoringConfig();
+    const scoring = await marketingStore.getScoringConfig();
     const nowIso = new Date(nowMs).toISOString();
     const input = { ...(payload || {}) };
     if (!input.captured_at) input.captured_at = nowIso;
     const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
     if (validated.platform_item_id) {
-      const existing = marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      const existing = await marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
       if (existing) {
         if (!canActorViewMarketingItem(actor, existing, 'business_line')) throw new StoreError('FORBIDDEN', '无权更新该选题', 403);
         const history = [...(existing.count_history || [])];
@@ -1683,7 +1716,7 @@ export function createHandler({ store, initError = null, config = {} }) {
         });
         const merged = validateTopicPayload(input, { existing, actor, nowMs, scoringConfig: scoring });
         const gate = stripGateThresholds(evaluateLowFan({ authorFans: merged.author_fans, likes: merged.likes, publishDate: merged.publish_date }, scoring, nowMs));
-        const updated = marketingStore.updateTopic(existing.id, {
+        const updated = await marketingStore.updateTopic(existing.id, {
           ...merged, ...gate, count_history: history.slice(-20), updated_at: nowIso
         });
         return { topic: updated, deduped: true };
@@ -1694,81 +1727,81 @@ export function createHandler({ store, initError = null, config = {} }) {
       ...validated, ...gate, count_history: [],
       created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
     };
-    return { topic: marketingStore.createTopic(doc), deduped: false };
+    return { topic: await marketingStore.createTopic(doc), deduped: false };
   }
-  function marketingTopicUpdate(actor, id, payload, nowMs) {
+  async function marketingTopicUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
-    const existing = marketingStore.getTopic(id);
+    const existing = await marketingStore.getTopic(id);
     if (!existing) throw new StoreError('NOT_FOUND', '选题不存在', 404);
     const input = { ...(payload || {}) };
     const countTouched = ['author_fans', 'likes', 'collects', 'comments_count'].some((key) => Object.prototype.hasOwnProperty.call(input, key));
     if (countTouched && !input.captured_at) input.captured_at = new Date(nowMs).toISOString();
-    const scoring = marketingStore.getScoringConfig();
+    const scoring = await marketingStore.getScoringConfig();
     const validated = validateTopicPayload(input, { existing, actor: countTouched ? actor : null, nowMs, scoringConfig: scoring });
     if (validated.platform_item_id) {
-      const duplicate = marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      const duplicate = await marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
       if (duplicate && String(duplicate.id) !== String(existing.id)) {
         throw new StoreError('CONFLICT', '已存在同一平台作品，请直接编辑原记录（同作品按平台 item id 去重）', 409, 'platform_item_id');
       }
     }
     const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
-    const updated = marketingStore.updateTopic(existing.id, { ...validated, ...gate, updated_at: new Date(nowMs).toISOString() });
+    const updated = await marketingStore.updateTopic(existing.id, { ...validated, ...gate, updated_at: new Date(nowMs).toISOString() });
     return { topic: updated };
   }
-  function marketingBenchmarkCreate(actor, payload, nowMs) {
+  async function marketingBenchmarkCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
     const nowIso = new Date(nowMs).toISOString();
     const validated = validateBenchmarkPayload({ captured_at: nowIso, ...(payload || {}) }, { actor, nowMs });
     const doc = { ...validated, created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
-    return { benchmark: marketingStore.createBenchmark(doc) };
+    return { benchmark: await marketingStore.createBenchmark(doc) };
   }
-  function marketingBenchmarkUpdate(actor, id, payload, nowMs) {
+  async function marketingBenchmarkUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
-    const existing = marketingStore.getBenchmark(id);
+    const existing = await marketingStore.getBenchmark(id);
     if (!existing) throw new StoreError('NOT_FOUND', '对标账号不存在', 404);
     const validated = validateBenchmarkPayload(payload || {}, { existing, actor, nowMs });
-    return { benchmark: marketingStore.updateBenchmark(existing.id, { ...validated, updated_at: new Date(nowMs).toISOString() }) };
+    return { benchmark: await marketingStore.updateBenchmark(existing.id, { ...validated, updated_at: new Date(nowMs).toISOString() }) };
   }
-  function marketingTemplateCreate(actor, payload, nowMs) {
+  async function marketingTemplateCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
     const nowIso = new Date(nowMs).toISOString();
     const validated = validateTemplatePayload(payload || {}, { actor, nowMs });
-    return { template: marketingStore.createTemplate({ ...validated, created_at: nowIso }) };
+    return { template: await marketingStore.createTemplate({ ...validated, created_at: nowIso }) };
   }
-  function marketingTemplateUpdate(actor, id, payload, nowMs) {
+  async function marketingTemplateUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
-    const existing = marketingStore.getTemplate(id);
+    const existing = await marketingStore.getTemplate(id);
     if (!existing) throw new StoreError('NOT_FOUND', '内容模板不存在', 404);
     const validated = validateTemplatePayload(payload || {}, { existing, actor, nowMs });
-    return { template: marketingStore.updateTemplate(existing.id, validated) };
+    return { template: await marketingStore.updateTemplate(existing.id, validated) };
   }
-  function marketingKnowledgeCreate(actor, payload, nowMs) {
+  async function marketingKnowledgeCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
     const nowIso = new Date(nowMs).toISOString();
     const validated = validateKnowledgePayload(payload || {}, { actor, nowMs });
-    return { knowledge: marketingStore.createKnowledge({ ...validated, created_at: nowIso }) };
+    return { knowledge: await marketingStore.createKnowledge({ ...validated, created_at: nowIso }) };
   }
-  function marketingKnowledgeUpdate(actor, id, payload, nowMs) {
+  async function marketingKnowledgeUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
-    const existing = marketingStore.getKnowledge(id);
+    const existing = await marketingStore.getKnowledge(id);
     if (!existing) throw new StoreError('NOT_FOUND', '业务知识不存在', 404);
     const validated = validateKnowledgePayload(payload || {}, { existing, actor, nowMs });
-    return { knowledge: marketingStore.updateKnowledge(existing.id, validated) };
+    return { knowledge: await marketingStore.updateKnowledge(existing.id, validated) };
   }
-  function marketingChannelCreate(actor, payload) {
+  async function marketingChannelCreate(actor, payload) {
     requireMarketingAdmin(actor);
     const validated = validateChannelPayload(payload || {});
-    if (marketingStore.getChannel(validated.code)) throw new StoreError('CONFLICT', '渠道码已存在', 409, 'code');
-    return { channel: marketingStore.createChannel({ ...validated, created_by: actor.id, created_by_name: actor.name }) };
+    if (await marketingStore.getChannel(validated.code)) throw new StoreError('CONFLICT', '渠道码已存在', 409, 'code');
+    return { channel: await marketingStore.createChannel({ ...validated, created_by: actor.id, created_by_name: actor.name }) };
   }
-  function marketingChannelUpdate(actor, code, payload) {
+  async function marketingChannelUpdate(actor, code, payload) {
     requireMarketingAdmin(actor);
-    const existing = marketingStore.getChannel(decodeURIComponent(code));
+    const existing = await marketingStore.getChannel(decodeURIComponent(code));
     if (!existing) throw new StoreError('NOT_FOUND', '渠道码不存在', 404);
     const validated = validateChannelPayload({ ...(payload || {}), code: existing.code }, { existing });
-    return { channel: marketingStore.updateChannel(existing.code, validated) };
+    return { channel: await marketingStore.updateChannel(existing.code, validated) };
   }
-  function findMarketingCommentTarget(actor, targetType, targetId) {
+  async function findMarketingCommentTarget(actor, targetType, targetId) {
     const getters = {
       topic: () => marketingStore.getTopic(targetId),
       task: () => marketingStore.getTask(targetId),
@@ -1776,36 +1809,36 @@ export function createHandler({ store, initError = null, config = {} }) {
       benchmark: () => marketingStore.getBenchmark(targetId)
     };
     const getter = getters[targetType];
-    const target = getter ? getter() : null;
+    const target = getter ? await getter() : null;
     if (!target) throw new StoreError('NOT_FOUND', '点评对象不存在', 404);
     const field = targetType === 'task' ? 'department' : 'business_line';
     if (!canActorViewMarketingItem(actor, target, field)) throw new StoreError('FORBIDDEN', '无权查看或点评其他部门的对象', 403);
     return { target, field };
   }
-  function marketingCommentCreate(actor, payload) {
+  async function marketingCommentCreate(actor, payload) {
     const validated = validateMarketingCommentPayload(payload);
-    const { target, field } = findMarketingCommentTarget(actor, validated.target_type, validated.target_id);
+    const { target, field } = await findMarketingCommentTarget(actor, validated.target_type, validated.target_id);
     const department = isAdminActor(actor) || actor.role === 'marketing'
       ? String(target[field] || 'general')
       : String(actor.department || 'general');
-    const comment = marketingStore.addComment({
+    const comment = await marketingStore.addComment({
       ...validated, author_id: actor.id, author_name: actor.name, author_role: actor.role, department
     });
     return { comment };
   }
-  function marketingTaskCreate(actor, payload, nowMs) {
+  async function marketingTaskCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
     const raw = payload && typeof payload === 'object' ? payload : {};
     const status = String(raw.status ?? 'draft').trim() || 'draft';
     if (status !== 'draft' && status !== 'open') throw badRequest('宣传任务初始状态仅支持草稿或直接下发', 'status');
     const input = { ...raw };
     if (!String(input.department ?? '').trim() && input.channel_code) {
-      const channel = marketingStore.getChannel(input.channel_code);
+      const channel = await marketingStore.getChannel(input.channel_code);
       if (channel) input.department = channel.department;
     }
     if (status === 'open' && !String(input.department ?? '').trim()) throw badRequest('下发宣传任务须指定部门', 'department');
     const fields = validateMarketingTaskPayload(input, { actor });
-    validateTaskReferences(fields);
+    await validateTaskReferences(fields);
     const nowIso = new Date(nowMs).toISOString();
     const doc = {
       ...fields, id: randomUUID(), status,
@@ -1813,22 +1846,22 @@ export function createHandler({ store, initError = null, config = {} }) {
       review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
       created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
     };
-    return { task: enrichMarketingTask(marketingStore.createTask(doc)) };
+    return { task: await enrichMarketingTask(await marketingStore.createTask(doc)) };
   }
-  function marketingTaskUpdate(actor, id, payload, nowMs) {
+  async function marketingTaskUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
-    const existing = marketingStore.getTask(id);
+    const existing = await marketingStore.getTask(id);
     if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
     const { action, fields } = validateMarketingTaskPatchPayload(payload, { existing, actor });
     const nowIso = new Date(nowMs).toISOString();
     let patch;
     if (action === 'update') {
       if (!['draft', 'open'].includes(existing.status)) throw new StoreError('CONFLICT', '当前状态不可编辑，请先退回或重开', 409);
-      validateTaskReferences(fields);
+      await validateTaskReferences(fields);
       patch = { ...fields, updated_at: nowIso };
     } else if (action === 'publish') {
       if (existing.status !== 'draft') throw new StoreError('CONFLICT', '仅待审草稿可下发', 409);
-      validateTaskReferences(fields);
+      await validateTaskReferences(fields);
       patch = { ...fields, status: 'open', updated_at: nowIso };
     } else if (action === 'discard_draft') {
       if (existing.status !== 'draft') throw new StoreError('CONFLICT', '仅待审草稿可丢弃', 409);
@@ -1846,48 +1879,48 @@ export function createHandler({ store, initError = null, config = {} }) {
         patch = { status: 'open', closed_at: null, updated_at: nowIso };
       }
     }
-    const updated = marketingStore.updateTask(existing.id, patch);
-    return { ok: true, affectedIds: [existing.id], count: 1, task: enrichMarketingTask(updated) };
+    const updated = await marketingStore.updateTask(existing.id, patch);
+    return { ok: true, affectedIds: [existing.id], count: 1, task: await enrichMarketingTask(updated) };
   }
-  function marketingTaskSubmit(actor, id, payload, nowMs) {
+  async function marketingTaskSubmit(actor, id, payload, nowMs) {
     if (isAdminActor(actor)) throw new StoreError('FORBIDDEN', '总监请直接使用「确认关闭」或「直接关闭」操作任务', 403);
     if (!(actor.role === 'manager' || actor.isManager === true)) {
       throw new StoreError('FORBIDDEN', '宣传任务由部门经理提交验收，市场部同事请点评或改派', 403);
     }
-    const existing = marketingStore.getTask(id);
+    const existing = await marketingStore.getTask(id);
     if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
     if (!canActorViewMarketingItem(actor, existing, 'department')) throw new StoreError('FORBIDDEN', '无权提交其他部门的宣传任务', 403);
     if (existing.status !== 'open') throw new StoreError('CONFLICT', '仅进行中的宣传任务可提交验收', 409);
     const validated = validateManagerSubmit(payload);
     const nowIso = new Date(nowMs).toISOString();
-    const updated = marketingStore.updateTask(existing.id, {
+    const updated = await marketingStore.updateTask(existing.id, {
       status: 'pending_review', submit_note: validated.submitNote, evidence: validated.evidence,
       submitted_by: actor.id, submitted_by_name: actor.name, submitted_at: nowIso, updated_at: nowIso
     });
-    return { ok: true, id: existing.id, status: 'pending_review', task: enrichMarketingTask(updated) };
+    return { ok: true, id: existing.id, status: 'pending_review', task: await enrichMarketingTask(updated) };
   }
-  function marketingTaskReview(actor, id, payload, nowMs) {
+  async function marketingTaskReview(actor, id, payload, nowMs) {
     if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '只有总监可以验收宣传任务', 403);
-    const existing = marketingStore.getTask(id);
+    const existing = await marketingStore.getTask(id);
     if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
     if (existing.status !== 'pending_review') throw new StoreError('CONFLICT', '仅待验收的宣传任务可验收', 409);
     const validated = validateDirectorReview(payload);
     const nowIso = new Date(nowMs).toISOString();
     const approve = validated.decision === 'approve';
-    const updated = marketingStore.updateTask(existing.id, {
+    const updated = await marketingStore.updateTask(existing.id, {
       status: approve ? 'done' : 'open',
       review_note: validated.reviewNote,
       reviewed_by: actor.id, reviewed_by_name: actor.name, reviewed_at: nowIso,
       ...(approve ? { closed_at: nowIso } : {}),
       updated_at: nowIso
     });
-    return { ok: true, id: existing.id, status: updated.status, task: enrichMarketingTask(updated) };
+    return { ok: true, id: existing.id, status: updated.status, task: await enrichMarketingTask(updated) };
   }
-  function marketingExport(actor, url, response) {
+  async function marketingExport(actor, url, response) {
     const resource = String(url.searchParams.get('resource') || 'topics').toLowerCase();
     const format = String(url.searchParams.get('format') || 'csv').toLowerCase();
     if (!['csv', 'json'].includes(format)) throw badRequest('导出格式仅支持 csv 或 json', 'format');
-    const data = marketingExportData(actor);
+    const data = await marketingExportData(actor);
     const stamp = shanghaiTodayText(nowFn()).replaceAll('-', '');
     if (resource === 'all') {
       if (format !== 'json') throw badRequest('导出全部数据请使用 format=json，或按资源分别导出 CSV', 'resource');
@@ -2283,93 +2316,95 @@ export function createHandler({ store, initError = null, config = {} }) {
       if (path.startsWith('/api/marketing/')) {
         if (path === '/api/marketing/bootstrap' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, buildMarketingBootstrap(actor));
+          return ok(response, await buildMarketingBootstrap(actor));
         }
         if (path === '/api/marketing/overview' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          const bootstrap = buildMarketingBootstrap(actor);
+          const bootstrap = await buildMarketingBootstrap(actor);
           return ok(response, { actor: bootstrap.actor, config: bootstrap.config, overview: bootstrap.overview, taskCounts: bootstrap.taskCounts });
         }
         if (path === '/api/marketing/export' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          return marketingExport(actor, url, response);
+          return await marketingExport(actor, url, response);
         }
         if (path === '/api/marketing/scoring-config' && method === 'GET') {
           await resolveMarketingActor(request, response);
-          return ok(response, { config: marketingStore.getScoringConfig(), meta: marketingMeta() });
+          return ok(response, { config: await marketingStore.getScoringConfig(), meta: marketingMeta() });
         }
         if (path === '/api/marketing/scoring-config' && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
           requireMarketingAdmin(actor);
-          const config = validateScoringConfig(await body(request), marketingStore.getScoringConfig(), actor, nowFn());
-          marketingStore.setScoringConfig(config);
-          return ok(response, { config, meta: marketingMeta() });
+          const current = await marketingStore.getScoringConfig();
+          const config = validateScoringConfig(await body(request), current, actor, nowFn());
+          const saved = await marketingStore.setScoringConfig(config);
+          return ok(response, { config: saved || config, meta: marketingMeta() });
         }
         if (path === '/api/marketing/topics' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          const items = sliceMarketingItems(actor, marketingStore.listTopics(), 'business_line');
-          return ok(response, { items, total: items.length, config: marketingStore.getScoringConfig(), meta: marketingMeta() });
+          const [allTopics, config] = await Promise.all([marketingStore.listTopics(), marketingStore.getScoringConfig()]);
+          const items = sliceMarketingItems(actor, allTopics, 'business_line');
+          return ok(response, { items, total: items.length, config, meta: marketingMeta() });
         }
         if (path === '/api/marketing/topics' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTopicCreate(actor, await body(request), nowFn()));
+          return ok(response, await marketingTopicCreate(actor, await body(request), nowFn()));
         }
         const marketingTopicMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)$/);
         if (marketingTopicMatch && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTopicUpdate(actor, decodeURIComponent(marketingTopicMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingTopicUpdate(actor, decodeURIComponent(marketingTopicMatch[1]), await body(request), nowFn()));
         }
         if (path === '/api/marketing/benchmarks' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, { items: sliceMarketingItems(actor, marketingStore.listBenchmarks(), 'business_line') });
+          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listBenchmarks(), 'business_line') });
         }
         if (path === '/api/marketing/benchmarks' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingBenchmarkCreate(actor, await body(request), nowFn()));
+          return ok(response, await marketingBenchmarkCreate(actor, await body(request), nowFn()));
         }
         const marketingBenchmarkMatch = path.match(/^\/api\/marketing\/benchmarks\/([^/]+)$/);
         if (marketingBenchmarkMatch && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingBenchmarkUpdate(actor, decodeURIComponent(marketingBenchmarkMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingBenchmarkUpdate(actor, decodeURIComponent(marketingBenchmarkMatch[1]), await body(request), nowFn()));
         }
         if (path === '/api/marketing/templates' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, { items: sliceMarketingItems(actor, marketingStore.listTemplates(), 'business_line'), meta: marketingMeta() });
+          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listTemplates(), 'business_line'), meta: marketingMeta() });
         }
         if (path === '/api/marketing/templates' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTemplateCreate(actor, await body(request), nowFn()));
+          return ok(response, await marketingTemplateCreate(actor, await body(request), nowFn()));
         }
         const marketingTemplateMatch = path.match(/^\/api\/marketing\/templates\/([^/]+)$/);
         if (marketingTemplateMatch && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTemplateUpdate(actor, decodeURIComponent(marketingTemplateMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingTemplateUpdate(actor, decodeURIComponent(marketingTemplateMatch[1]), await body(request), nowFn()));
         }
         if (path === '/api/marketing/knowledge' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, { items: sliceMarketingItems(actor, marketingStore.listKnowledge(), 'business_line'), meta: marketingMeta() });
+          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listKnowledge(), 'business_line'), meta: marketingMeta() });
         }
         if (path === '/api/marketing/knowledge' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingKnowledgeCreate(actor, await body(request), nowFn()));
+          return ok(response, await marketingKnowledgeCreate(actor, await body(request), nowFn()));
         }
         const marketingKnowledgeMatch = path.match(/^\/api\/marketing\/knowledge\/([^/]+)$/);
         if (marketingKnowledgeMatch && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingKnowledgeUpdate(actor, decodeURIComponent(marketingKnowledgeMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingKnowledgeUpdate(actor, decodeURIComponent(marketingKnowledgeMatch[1]), await body(request), nowFn()));
         }
         if (path === '/api/marketing/channels' && method === 'GET') {
           await resolveMarketingActor(request, response);
-          return ok(response, { items: marketingStore.listChannels() });
+          return ok(response, { items: await marketingStore.listChannels() });
         }
         if (path === '/api/marketing/channels' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingChannelCreate(actor, await body(request)));
+          return ok(response, await marketingChannelCreate(actor, await body(request)));
         }
         const marketingChannelMatch = path.match(/^\/api\/marketing\/channels\/([^/]+)$/);
         if (marketingChannelMatch && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingChannelUpdate(actor, marketingChannelMatch[1], await body(request)));
+          return ok(response, await marketingChannelUpdate(actor, marketingChannelMatch[1], await body(request)));
         }
         if (path === '/api/marketing/comments' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
@@ -2377,37 +2412,37 @@ export function createHandler({ store, initError = null, config = {} }) {
           const targetId = String(url.searchParams.get('target_id') || '').trim();
           if (targetId) {
             if (!COMMENT_TARGET_TYPES.includes(targetType)) throw badRequest('点评对象类型无效', 'target_type');
-            findMarketingCommentTarget(actor, targetType, targetId);
+            await findMarketingCommentTarget(actor, targetType, targetId);
           }
-          return ok(response, { items: visibleMarketingComments(actor, marketingStore.listComments({ targetType, targetId })) });
+          return ok(response, { items: visibleMarketingComments(actor, await marketingStore.listComments({ targetType, targetId })) });
         }
         if (path === '/api/marketing/comments' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingCommentCreate(actor, await body(request)));
+          return ok(response, await marketingCommentCreate(actor, await body(request)));
         }
         if (path === '/api/marketing/tasks' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          const items = visibleMarketingTasks(actor);
+          const items = await visibleMarketingTasks(actor);
           return ok(response, { items, counts: taskCounts(items), actor: marketingActorDto(actor) });
         }
         if (path === '/api/marketing/tasks' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTaskCreate(actor, await body(request), nowFn()));
+          return ok(response, await marketingTaskCreate(actor, await body(request), nowFn()));
         }
         const marketingTaskPatchMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)$/);
         if (marketingTaskPatchMatch && method === 'PATCH') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTaskUpdate(actor, decodeURIComponent(marketingTaskPatchMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingTaskUpdate(actor, decodeURIComponent(marketingTaskPatchMatch[1]), await body(request), nowFn()));
         }
         const marketingTaskSubmitMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)\/submit$/);
         if (marketingTaskSubmitMatch && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTaskSubmit(actor, decodeURIComponent(marketingTaskSubmitMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingTaskSubmit(actor, decodeURIComponent(marketingTaskSubmitMatch[1]), await body(request), nowFn()));
         }
         const marketingTaskReviewMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)\/review$/);
         if (marketingTaskReviewMatch && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, marketingTaskReview(actor, decodeURIComponent(marketingTaskReviewMatch[1]), await body(request), nowFn()));
+          return ok(response, await marketingTaskReview(actor, decodeURIComponent(marketingTaskReviewMatch[1]), await body(request), nowFn()));
         }
         throw new StoreError('NOT_FOUND', '接口不存在', 404);
       }
