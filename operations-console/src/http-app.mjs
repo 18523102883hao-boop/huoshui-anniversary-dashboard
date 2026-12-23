@@ -12,8 +12,19 @@ import {
 import {
   isStudentOwnedByCoach, assertStudentOwnedByActor, sliceBatchForActor, canActorViewBatch,
   canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor, isAdminActor,
-  resolveWebRole, mustChangePasswordBeforeUse
+  resolveWebRole, mustChangePasswordBeforeUse, canUseMarketingCenter, canAccessSocialMediaConsole, canEditMarketingLibrary,
+  resolveManagerDepartment, parseManagerDepartments, departmentLabel, isMarketingActor
 } from './rbac-core.mjs';
+import { createMarketingStore } from './marketing-store.mjs';
+import {
+  evaluateLowFan, validateTopicPayload, validateBenchmarkPayload, validateTemplatePayload, validateKnowledgePayload,
+  validateChannelPayload, validateMarketingTaskPayload, validateMarketingTaskPatchPayload, validateMarketingCommentPayload,
+  validateScoringConfig, validateManagerSubmit, validateDirectorReview, canActorViewMarketingItem, sliceMarketingItems,
+  exportRowsFor, toCsv, EXPORT_COLUMNS, BUSINESS_LINES, BUSINESS_LINE_LABELS, PLATFORMS, PLATFORM_LABELS,
+  TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
+  SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES
+} from './marketing-core.mjs';
+import { randomUUID } from 'node:crypto';
 import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
 import { parseScore, ScoreError, validateStatus } from './score-core.mjs';
 import { PROJECTS, getProject, isProjectHidden, projectGroups, unitLabel } from './projects.mjs';
@@ -106,6 +117,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   const pepper = String(config.pepper || '');
   const adminPhones = new Set((config.adminPhones || []).map(normalizePhone).filter(Boolean));
   const managerPhones = new Set((config.managerPhones || []).map(normalizePhone).filter(Boolean));
+  const marketingPhones = new Set((config.marketingPhones || []).map(normalizePhone).filter(Boolean));
+  const managerDepartments = parseManagerDepartments(config.managerDepartments || []);
   const staticDir = String(config.staticDir || '');
   const performanceDir = String(config.performanceDir || '');
   const tvDir = String(config.tvDir || '');
@@ -131,6 +144,9 @@ export function createHandler({ store, initError = null, config = {} }) {
   const wecomMountPath = wecomSso?.mountPath ?? '/assessment';
   const limiter = createLoginLimiter({ limits: config.loginLimits || LOGIN_LIMITS });
   const nowFn = typeof config.now === 'function' ? config.now : () => Date.now();
+  const marketingStore = config.marketingStore && typeof config.marketingStore.listTopics === 'function'
+    ? config.marketingStore
+    : createMarketingStore({ now: nowFn });
   const tvPairLimiter = createLoginLimiter({ limits: config.tvPairLimits || TV_PAIR_LIMITS, now: nowFn });
   const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
   const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
@@ -181,7 +197,12 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
   }
   function resolveRoleFor(user, auth = null) {
-    return resolveWebRole({ user, auth, adminPhones, managerPhones });
+    return resolveWebRole({ user, auth, adminPhones, managerPhones, marketingPhones });
+  }
+
+  /** 计算角色所属部门：经理读取环境映射配置，其余角色为通用 */
+  function actorDepartmentFor(role, phone) {
+    return role === 'manager' ? resolveManagerDepartment(phone, managerDepartments) : 'general';
   }
 
   async function body(request) {
@@ -401,6 +422,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       throw new StoreError('AUTH_REQUIRED', '登录状态已失效，请重新登录', 401);
     }
     const role = resolveRoleFor(state, { webRole: state.webRole, phone: state.phone });
+    const department = actorDepartmentFor(role, state.phone);
     if (persistentReport) {
       const actor = { role, webRole: state.webRole, isAdmin: role === 'admin', isManager: role === 'manager', isDefaultPassword: state.isDefaultPassword === true };
       if (!canUseBusinessModules(actor) || mustChangePasswordBeforeUse(actor)) {
@@ -419,6 +441,9 @@ export function createHandler({ store, initError = null, config = {} }) {
       role,
       isAdmin: role === 'admin',
       isManager: role === 'manager',
+      isMarketing: role === 'marketing',
+      department,
+      departmentLabel: departmentLabel(department),
       webRole: String(state.webRole || ''),
       phone: normalizePhone(state.phone),
       phoneMask: maskPhone(state.phone),
@@ -472,6 +497,28 @@ export function createHandler({ store, initError = null, config = {} }) {
     const actor = await resolveActor(request, response, { fresh: true });
     if (!canUsePerformanceBoard(actor)) {
       throw new StoreError('FORBIDDEN', '当前账号无权访问任务盯办', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 营销增长中心：总监/经理/市场部同事可用，教练一律 403；市场部同事同样强制首改密码 */
+  async function resolveMarketingActor(request, response, options = {}) {
+    const actor = await resolveActor(request, response, { fresh: true, ...options });
+    if (!canUseMarketingCenter(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问营销增长中心', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 麦田发布台：为营销闭环允许市场部同事访问；教练仍 403 */
+  async function resolveSocialMediaActor(request, response, options = {}) {
+    const actor = await resolveActor(request, response, { fresh: true, ...options });
+    if (!canAccessSocialMediaConsole(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问麦田发布台', 403);
     }
     if (mustChangePasswordBeforeUse(actor)) {
       throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
@@ -684,6 +731,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   function publicUser(actor) {
     return {
       id: actor.id, name: actor.name, role: actor.role, isAdmin: actor.isAdmin, isManager: actor.role === 'manager',
+      isMarketing: actor.role === 'marketing', department: actor.department || 'general',
+      departmentLabel: actor.departmentLabel || departmentLabel(actor.department || 'general'),
       phoneMask: actor.phoneMask, isDefaultPassword: actor.isDefaultPassword,
       authScope: actor.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY ? WECOM_AUTH_SCOPE_REPORT_ONLY : 'full'
     };
@@ -743,8 +792,10 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const normalizedFoundPhone = normalizePhone(found.phone || phone);
     const role = resolveRoleFor({ ...found, phone: normalizedFoundPhone }, auth);
+    const department = actorDepartmentFor(role, normalizedFoundPhone);
     const actor = {
       id: found.id, name: found.name, role, isAdmin: role === 'admin', isManager: role === 'manager',
+      isMarketing: role === 'marketing', department, departmentLabel: departmentLabel(department),
       webRole: String(auth?.webRole || ''),
       phone: normalizedFoundPhone, phoneMask: maskPhone(normalizedFoundPhone),
       isDefaultPassword, tokenVersion
@@ -1469,6 +1520,410 @@ export function createHandler({ store, initError = null, config = {} }) {
     throw new StoreError('NOT_CONFIGURED', '业绩数据源尚未配置', 503);
   }
 
+  /* --------------------------- 营销增长中心（S7 · P1 MVP） --------------------------- */
+  function shanghaiTodayText(nowMs) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(nowMs));
+  }
+  function requireMarketingEditor(actor) {
+    if (!canEditMarketingLibrary(actor)) throw new StoreError('FORBIDDEN', '当前账号无权编辑营销公共库', 403);
+  }
+  function requireMarketingAdmin(actor) {
+    if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '仅总监可修改该配置', 403);
+  }
+  function marketingActorDto(actor) {
+    const roleLabel = actor.role === 'admin' ? '总监' : actor.role === 'manager' ? '经理' : actor.role === 'marketing' ? '市场部同事' : '教练';
+    const department = actor.department || 'general';
+    return {
+      id: actor.id, name: actor.name, role: actor.role, roleLabel,
+      isAdmin: isAdminActor(actor), isManager: actor.role === 'manager', isMarketing: actor.role === 'marketing',
+      department, departmentLabel: departmentLabel(department),
+      canEdit: canEditMarketingLibrary(actor), canManageConfig: isAdminActor(actor), canReview: isAdminActor(actor)
+    };
+  }
+  function marketingMeta() {
+    return {
+      weightLabel: WEIGHT_LABEL,
+      defaultThresholds: { ...DEFAULT_THRESHOLDS },
+      defaultWeights: { ...DEFAULT_WEIGHTS },
+      businessLines: BUSINESS_LINES.map((value) => ({ value, label: BUSINESS_LINE_LABELS[value] })),
+      platforms: PLATFORMS.map((value) => ({ value, label: PLATFORM_LABELS[value] })),
+      templatePlatforms: TEMPLATE_PLATFORMS.map((value) => ({ value, label: PLATFORM_LABELS[value] })),
+      templateFormats: [...TEMPLATE_FORMATS],
+      knowledgeCategories: [...KNOWLEDGE_CATEGORIES],
+      topicSourceTypes: [...TOPIC_SOURCE_TYPES],
+      topicStatuses: TOPIC_STATUSES.map((value) => ({ value, label: TOPIC_STATUS_LABELS[value] })),
+      benchmarkSources: [...BENCHMARK_SOURCES],
+      scoreDimensions: SCORE_DIMENSIONS.map((item) => ({ ...item }))
+    };
+  }
+  function stripGateThresholds(gate) {
+    const { thresholds, ...rest } = gate;
+    void thresholds;
+    return rest;
+  }
+  function enrichMarketingTask(task) {
+    const topic = task.topic_id ? marketingStore.getTopic(task.topic_id) : null;
+    const template = task.template_id ? marketingStore.getTemplate(task.template_id) : null;
+    const channel = task.channel_code ? marketingStore.getChannel(task.channel_code) : null;
+    const today = shanghaiTodayText(nowFn());
+    const isOverdue = task.status === 'open' && Boolean(task.due_date) && task.due_date < today;
+    return {
+      ...task,
+      department_label: departmentLabel(task.department),
+      topic_title: topic?.title || '',
+      template_name: template?.name || '',
+      channel_campaign: channel?.campaign || '',
+      is_overdue: isOverdue,
+      isOverdue
+    };
+  }
+  function taskCounts(tasks) {
+    return {
+      draft: tasks.filter((item) => item.status === 'draft').length,
+      open: tasks.filter((item) => item.status === 'open').length,
+      pendingReview: tasks.filter((item) => item.status === 'pending_review').length,
+      done: tasks.filter((item) => item.status === 'done').length,
+      canceled: tasks.filter((item) => item.status === 'canceled').length,
+      overdue: tasks.filter((item) => item.is_overdue).length,
+      total: tasks.length
+    };
+  }
+  function visibleMarketingComments(actor, comments) {
+    if (isAdminActor(actor) || actor.role === 'marketing') return comments;
+    return comments.filter((comment) => canActorViewMarketingItem(actor, comment, 'department'));
+  }
+  function visibleMarketingTasks(actor) {
+    return sliceMarketingItems(actor, marketingStore.listTasks(), 'department').map(enrichMarketingTask);
+  }
+  function buildMarketingOverview(actor, data) {
+    const { topics, benchmarks, templates, tasks, knowledge, comments } = data;
+    const pendingVerifyTopics = topics.filter((topic) => topic.low_fan_status === 'pending_verify');
+    const recommended = [...topics]
+      .filter((topic) => topic.low_fan_status !== 'not_qualified')
+      .sort((a, b) => (Number(Boolean(b.low_fan_verified)) - Number(Boolean(a.low_fan_verified))) || (Number(b.score_total || 0) - Number(a.score_total || 0)))
+      .slice(0, 5);
+    return {
+      counts: {
+        topics: topics.length,
+        lowFanVerified: topics.filter((topic) => topic.low_fan_verified === true).length,
+        pendingVerify: pendingVerifyTopics.length,
+        preferred: topics.filter((topic) => topic.low_fan_verified === true && topic.is_preferred === true).length,
+        notQualified: topics.filter((topic) => topic.low_fan_status === 'not_qualified').length,
+        benchmarks: benchmarks.length,
+        templates: templates.length,
+        knowledge: knowledge.length,
+        comments: comments.length,
+        ...taskCounts(tasks)
+      },
+      recommended,
+      pendingVerifyTopics: pendingVerifyTopics.slice(0, 10),
+      pendingReviewTasks: tasks.filter((task) => task.status === 'pending_review'),
+      openTasks: tasks.filter((task) => task.status === 'open')
+    };
+  }
+  function buildMarketingBootstrap(actor) {
+    const config = marketingStore.getScoringConfig();
+    const topics = sliceMarketingItems(actor, marketingStore.listTopics(), 'business_line');
+    const benchmarks = sliceMarketingItems(actor, marketingStore.listBenchmarks(), 'business_line');
+    const templates = sliceMarketingItems(actor, marketingStore.listTemplates(), 'business_line');
+    const knowledge = sliceMarketingItems(actor, marketingStore.listKnowledge(), 'business_line');
+    const tasks = visibleMarketingTasks(actor);
+    const comments = visibleMarketingComments(actor, marketingStore.listComments());
+    const channels = marketingStore.listChannels();
+    const data = { topics, benchmarks, templates, tasks, knowledge, comments, channels, config };
+    return {
+      actor: marketingActorDto(actor),
+      config,
+      meta: marketingMeta(),
+      ...data,
+      overview: buildMarketingOverview(actor, data),
+      taskCounts: taskCounts(tasks)
+    };
+  }
+  function marketingExportData(actor) {
+    const topics = sliceMarketingItems(actor, marketingStore.listTopics(), 'business_line');
+    const benchmarks = sliceMarketingItems(actor, marketingStore.listBenchmarks(), 'business_line');
+    const templates = sliceMarketingItems(actor, marketingStore.listTemplates(), 'business_line');
+    const knowledge = sliceMarketingItems(actor, marketingStore.listKnowledge(), 'business_line');
+    const tasks = visibleMarketingTasks(actor);
+    const comments = visibleMarketingComments(actor, marketingStore.listComments());
+    const channels = marketingStore.listChannels();
+    return { topics, benchmarks, templates, tasks, knowledge, comments, channels, scoringConfig: marketingStore.getScoringConfig() };
+  }
+  function sendDownload(response, { contentType, filename, text }) {
+    response.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    return response.end(text);
+  }
+  function validateTaskReferences(fields) {
+    if (fields.topic_id && !marketingStore.getTopic(fields.topic_id)) throw badRequest('关联选题不存在', 'topic_id');
+    if (fields.template_id && !marketingStore.getTemplate(fields.template_id)) throw badRequest('关联模板不存在', 'template_id');
+    if (fields.channel_code && !marketingStore.getChannel(fields.channel_code)) throw badRequest('渠道码不存在', 'channel_code');
+  }
+  function marketingTopicCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const scoring = marketingStore.getScoringConfig();
+    const nowIso = new Date(nowMs).toISOString();
+    const input = { ...(payload || {}) };
+    if (!input.captured_at) input.captured_at = nowIso;
+    const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
+    if (validated.platform_item_id) {
+      const existing = marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      if (existing) {
+        if (!canActorViewMarketingItem(actor, existing, 'business_line')) throw new StoreError('FORBIDDEN', '无权更新该选题', 403);
+        const history = [...(existing.count_history || [])];
+        history.push({
+          captured_at: existing.captured_at, captured_by: existing.captured_by, captured_by_name: existing.captured_by_name,
+          author_fans: existing.author_fans, likes: existing.likes, collects: existing.collects,
+          comments_count: existing.comments_count, evidence_note: existing.evidence_note
+        });
+        const merged = validateTopicPayload(input, { existing, actor, nowMs, scoringConfig: scoring });
+        const gate = stripGateThresholds(evaluateLowFan({ authorFans: merged.author_fans, likes: merged.likes, publishDate: merged.publish_date }, scoring, nowMs));
+        const updated = marketingStore.updateTopic(existing.id, {
+          ...merged, ...gate, count_history: history.slice(-20), updated_at: nowIso
+        });
+        return { topic: updated, deduped: true };
+      }
+    }
+    const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+    const doc = {
+      ...validated, ...gate, count_history: [],
+      created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+    };
+    return { topic: marketingStore.createTopic(doc), deduped: false };
+  }
+  function marketingTopicUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = marketingStore.getTopic(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    const input = { ...(payload || {}) };
+    const countTouched = ['author_fans', 'likes', 'collects', 'comments_count'].some((key) => Object.prototype.hasOwnProperty.call(input, key));
+    if (countTouched && !input.captured_at) input.captured_at = new Date(nowMs).toISOString();
+    const scoring = marketingStore.getScoringConfig();
+    const validated = validateTopicPayload(input, { existing, actor: countTouched ? actor : null, nowMs, scoringConfig: scoring });
+    if (validated.platform_item_id) {
+      const duplicate = marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      if (duplicate && String(duplicate.id) !== String(existing.id)) {
+        throw new StoreError('CONFLICT', '已存在同一平台作品，请直接编辑原记录（同作品按平台 item id 去重）', 409, 'platform_item_id');
+      }
+    }
+    const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+    const updated = marketingStore.updateTopic(existing.id, { ...validated, ...gate, updated_at: new Date(nowMs).toISOString() });
+    return { topic: updated };
+  }
+  function marketingBenchmarkCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const nowIso = new Date(nowMs).toISOString();
+    const validated = validateBenchmarkPayload({ captured_at: nowIso, ...(payload || {}) }, { actor, nowMs });
+    const doc = { ...validated, created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
+    return { benchmark: marketingStore.createBenchmark(doc) };
+  }
+  function marketingBenchmarkUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = marketingStore.getBenchmark(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '对标账号不存在', 404);
+    const validated = validateBenchmarkPayload(payload || {}, { existing, actor, nowMs });
+    return { benchmark: marketingStore.updateBenchmark(existing.id, { ...validated, updated_at: new Date(nowMs).toISOString() }) };
+  }
+  function marketingTemplateCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const nowIso = new Date(nowMs).toISOString();
+    const validated = validateTemplatePayload(payload || {}, { actor, nowMs });
+    return { template: marketingStore.createTemplate({ ...validated, created_at: nowIso }) };
+  }
+  function marketingTemplateUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = marketingStore.getTemplate(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '内容模板不存在', 404);
+    const validated = validateTemplatePayload(payload || {}, { existing, actor, nowMs });
+    return { template: marketingStore.updateTemplate(existing.id, validated) };
+  }
+  function marketingKnowledgeCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const nowIso = new Date(nowMs).toISOString();
+    const validated = validateKnowledgePayload(payload || {}, { actor, nowMs });
+    return { knowledge: marketingStore.createKnowledge({ ...validated, created_at: nowIso }) };
+  }
+  function marketingKnowledgeUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = marketingStore.getKnowledge(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '业务知识不存在', 404);
+    const validated = validateKnowledgePayload(payload || {}, { existing, actor, nowMs });
+    return { knowledge: marketingStore.updateKnowledge(existing.id, validated) };
+  }
+  function marketingChannelCreate(actor, payload) {
+    requireMarketingAdmin(actor);
+    const validated = validateChannelPayload(payload || {});
+    if (marketingStore.getChannel(validated.code)) throw new StoreError('CONFLICT', '渠道码已存在', 409, 'code');
+    return { channel: marketingStore.createChannel({ ...validated, created_by: actor.id, created_by_name: actor.name }) };
+  }
+  function marketingChannelUpdate(actor, code, payload) {
+    requireMarketingAdmin(actor);
+    const existing = marketingStore.getChannel(decodeURIComponent(code));
+    if (!existing) throw new StoreError('NOT_FOUND', '渠道码不存在', 404);
+    const validated = validateChannelPayload({ ...(payload || {}), code: existing.code }, { existing });
+    return { channel: marketingStore.updateChannel(existing.code, validated) };
+  }
+  function findMarketingCommentTarget(actor, targetType, targetId) {
+    const getters = {
+      topic: () => marketingStore.getTopic(targetId),
+      task: () => marketingStore.getTask(targetId),
+      template: () => marketingStore.getTemplate(targetId),
+      benchmark: () => marketingStore.getBenchmark(targetId)
+    };
+    const getter = getters[targetType];
+    const target = getter ? getter() : null;
+    if (!target) throw new StoreError('NOT_FOUND', '点评对象不存在', 404);
+    const field = targetType === 'task' ? 'department' : 'business_line';
+    if (!canActorViewMarketingItem(actor, target, field)) throw new StoreError('FORBIDDEN', '无权查看或点评其他部门的对象', 403);
+    return { target, field };
+  }
+  function marketingCommentCreate(actor, payload) {
+    const validated = validateMarketingCommentPayload(payload);
+    const { target, field } = findMarketingCommentTarget(actor, validated.target_type, validated.target_id);
+    const department = isAdminActor(actor) || actor.role === 'marketing'
+      ? String(target[field] || 'general')
+      : String(actor.department || 'general');
+    const comment = marketingStore.addComment({
+      ...validated, author_id: actor.id, author_name: actor.name, author_role: actor.role, department
+    });
+    return { comment };
+  }
+  function marketingTaskCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const raw = payload && typeof payload === 'object' ? payload : {};
+    const status = String(raw.status ?? 'draft').trim() || 'draft';
+    if (status !== 'draft' && status !== 'open') throw badRequest('宣传任务初始状态仅支持草稿或直接下发', 'status');
+    const input = { ...raw };
+    if (!String(input.department ?? '').trim() && input.channel_code) {
+      const channel = marketingStore.getChannel(input.channel_code);
+      if (channel) input.department = channel.department;
+    }
+    if (status === 'open' && !String(input.department ?? '').trim()) throw badRequest('下发宣传任务须指定部门', 'department');
+    const fields = validateMarketingTaskPayload(input, { actor });
+    validateTaskReferences(fields);
+    const nowIso = new Date(nowMs).toISOString();
+    const doc = {
+      ...fields, id: randomUUID(), status,
+      submit_note: '', evidence: '', submitted_by: null, submitted_by_name: '', submitted_at: null,
+      review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
+      created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+    };
+    return { task: enrichMarketingTask(marketingStore.createTask(doc)) };
+  }
+  function marketingTaskUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = marketingStore.getTask(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
+    const { action, fields } = validateMarketingTaskPatchPayload(payload, { existing, actor });
+    const nowIso = new Date(nowMs).toISOString();
+    let patch;
+    if (action === 'update') {
+      if (!['draft', 'open'].includes(existing.status)) throw new StoreError('CONFLICT', '当前状态不可编辑，请先退回或重开', 409);
+      validateTaskReferences(fields);
+      patch = { ...fields, updated_at: nowIso };
+    } else if (action === 'publish') {
+      if (existing.status !== 'draft') throw new StoreError('CONFLICT', '仅待审草稿可下发', 409);
+      validateTaskReferences(fields);
+      patch = { ...fields, status: 'open', updated_at: nowIso };
+    } else if (action === 'discard_draft') {
+      if (existing.status !== 'draft') throw new StoreError('CONFLICT', '仅待审草稿可丢弃', 409);
+      patch = { status: 'discarded', updated_at: nowIso };
+    } else if (action === 'cancel') {
+      if (!['draft', 'open', 'pending_review'].includes(existing.status)) throw new StoreError('CONFLICT', '当前状态不可取消', 409);
+      patch = { status: 'canceled', updated_at: nowIso };
+    } else if (action === 'close' || action === 'reopen') {
+      if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '仅总监可关闭或重开宣传任务', 403);
+      if (action === 'close') {
+        if (!['open', 'pending_review'].includes(existing.status)) throw new StoreError('CONFLICT', '仅进行中或待验收任务可关闭', 409);
+        patch = { status: 'done', closed_at: nowIso, updated_at: nowIso };
+      } else {
+        if (!['canceled', 'done'].includes(existing.status)) throw new StoreError('CONFLICT', '仅已取消或已完成任务可重开', 409);
+        patch = { status: 'open', closed_at: null, updated_at: nowIso };
+      }
+    }
+    const updated = marketingStore.updateTask(existing.id, patch);
+    return { ok: true, affectedIds: [existing.id], count: 1, task: enrichMarketingTask(updated) };
+  }
+  function marketingTaskSubmit(actor, id, payload, nowMs) {
+    if (isAdminActor(actor)) throw new StoreError('FORBIDDEN', '总监请直接使用「确认关闭」或「直接关闭」操作任务', 403);
+    if (!(actor.role === 'manager' || actor.isManager === true)) {
+      throw new StoreError('FORBIDDEN', '宣传任务由部门经理提交验收，市场部同事请点评或改派', 403);
+    }
+    const existing = marketingStore.getTask(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
+    if (!canActorViewMarketingItem(actor, existing, 'department')) throw new StoreError('FORBIDDEN', '无权提交其他部门的宣传任务', 403);
+    if (existing.status !== 'open') throw new StoreError('CONFLICT', '仅进行中的宣传任务可提交验收', 409);
+    const validated = validateManagerSubmit(payload);
+    const nowIso = new Date(nowMs).toISOString();
+    const updated = marketingStore.updateTask(existing.id, {
+      status: 'pending_review', submit_note: validated.submitNote, evidence: validated.evidence,
+      submitted_by: actor.id, submitted_by_name: actor.name, submitted_at: nowIso, updated_at: nowIso
+    });
+    return { ok: true, id: existing.id, status: 'pending_review', task: enrichMarketingTask(updated) };
+  }
+  function marketingTaskReview(actor, id, payload, nowMs) {
+    if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '只有总监可以验收宣传任务', 403);
+    const existing = marketingStore.getTask(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
+    if (existing.status !== 'pending_review') throw new StoreError('CONFLICT', '仅待验收的宣传任务可验收', 409);
+    const validated = validateDirectorReview(payload);
+    const nowIso = new Date(nowMs).toISOString();
+    const approve = validated.decision === 'approve';
+    const updated = marketingStore.updateTask(existing.id, {
+      status: approve ? 'done' : 'open',
+      review_note: validated.reviewNote,
+      reviewed_by: actor.id, reviewed_by_name: actor.name, reviewed_at: nowIso,
+      ...(approve ? { closed_at: nowIso } : {}),
+      updated_at: nowIso
+    });
+    return { ok: true, id: existing.id, status: updated.status, task: enrichMarketingTask(updated) };
+  }
+  function marketingExport(actor, url, response) {
+    const resource = String(url.searchParams.get('resource') || 'topics').toLowerCase();
+    const format = String(url.searchParams.get('format') || 'csv').toLowerCase();
+    if (!['csv', 'json'].includes(format)) throw badRequest('导出格式仅支持 csv 或 json', 'format');
+    const data = marketingExportData(actor);
+    const stamp = shanghaiTodayText(nowFn()).replaceAll('-', '');
+    if (resource === 'all') {
+      if (format !== 'json') throw badRequest('导出全部数据请使用 format=json，或按资源分别导出 CSV', 'resource');
+      const bundle = {
+        exported_at: new Date(nowFn()).toISOString(),
+        exported_by: { id: actor.id, name: actor.name, role: actor.role, department: actor.department || 'general' },
+        scoring_config: data.scoringConfig,
+        topics: data.topics, benchmarks: data.benchmarks, templates: data.templates, tasks: data.tasks,
+        knowledge: data.knowledge, comments: data.comments, channels: data.channels
+      };
+      return sendDownload(response, {
+        contentType: 'application/json; charset=utf-8',
+        filename: `marketing-all-${stamp}.json`,
+        text: JSON.stringify(bundle, null, 2)
+      });
+    }
+    if (!EXPORT_COLUMNS[resource]) throw badRequest('不支持的导出资源', 'resource');
+    const rows = exportRowsFor(resource, data[resource]);
+    if (format === 'csv') {
+      return sendDownload(response, {
+        contentType: 'text/csv; charset=utf-8',
+        filename: `marketing-${resource}-${stamp}.csv`,
+        text: toCsv(resource, rows)
+      });
+    }
+    return sendDownload(response, {
+      contentType: 'application/json; charset=utf-8',
+      filename: `marketing-${resource}-${stamp}.json`,
+      text: JSON.stringify({
+        resource, exported_at: new Date(nowFn()).toISOString(),
+        exported_by: { id: actor.id, name: actor.name, role: actor.role, department: actor.department || 'general' },
+        count: rows.length, items: rows
+      }, null, 2)
+    });
+  }
+
   /* --------------------------- 静态资源 --------------------------- */
   /** 业绩看板四端受保护静态资源：先会话鉴权，再按角色白名单放行，最后设置严格 CSP 与同源嵌入响应头 */
   async function servePerformanceStatic(request, response, pathname) {
@@ -1548,9 +2003,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const route = pathname.replace(/\/$/, '');
     const directorOnlyShell = route === '/manager-reports' || route.startsWith('/manager-reports/');
-    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control';
+    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control' || route === '/marketing';
     if (directorOnlyShell) {
       await resolveDirectorActor(request, response);
+    } else if (route === '/social-media') {
+      await resolveSocialMediaActor(request, response);
+    } else if (route === '/marketing') {
+      await resolveMarketingActor(request, response);
     } else if (protectedShell) {
       await resolvePerformanceActor(request, response, { fresh: true });
     } else if (/^\/(overview|assessment|students|coaches)(\/|$)/.test(route)) {
@@ -1600,7 +2059,7 @@ export function createHandler({ store, initError = null, config = {} }) {
   /* ---------------------------- 路由 ---------------------------- */
   return async function handler(request, response) {
     const url = new URL(request.url || '/', 'http://localhost');
-    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
+    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|marketing|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
       ? (url.pathname.slice('/assessment'.length) || '/') : url.pathname;
     const method = request.method || 'GET';
     try {
@@ -1818,6 +2277,139 @@ export function createHandler({ store, initError = null, config = {} }) {
         const revoked = await requireTvUpstream().manageDevices('revoke', { id, revoked_by: actor.id });
         tvDeviceCache.clear(id);
         return ok(response, revoked);
+      }
+
+      // 营销增长中心（admin / manager / marketing；教练 403；行级切片全部在服务端完成）
+      if (path.startsWith('/api/marketing/')) {
+        if (path === '/api/marketing/bootstrap' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, buildMarketingBootstrap(actor));
+        }
+        if (path === '/api/marketing/overview' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const bootstrap = buildMarketingBootstrap(actor);
+          return ok(response, { actor: bootstrap.actor, config: bootstrap.config, overview: bootstrap.overview, taskCounts: bootstrap.taskCounts });
+        }
+        if (path === '/api/marketing/export' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return marketingExport(actor, url, response);
+        }
+        if (path === '/api/marketing/scoring-config' && method === 'GET') {
+          await resolveMarketingActor(request, response);
+          return ok(response, { config: marketingStore.getScoringConfig(), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/scoring-config' && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          requireMarketingAdmin(actor);
+          const config = validateScoringConfig(await body(request), marketingStore.getScoringConfig(), actor, nowFn());
+          marketingStore.setScoringConfig(config);
+          return ok(response, { config, meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/topics' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const items = sliceMarketingItems(actor, marketingStore.listTopics(), 'business_line');
+          return ok(response, { items, total: items.length, config: marketingStore.getScoringConfig(), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/topics' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTopicCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTopicMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)$/);
+        if (marketingTopicMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTopicUpdate(actor, decodeURIComponent(marketingTopicMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/benchmarks' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, { items: sliceMarketingItems(actor, marketingStore.listBenchmarks(), 'business_line') });
+        }
+        if (path === '/api/marketing/benchmarks' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingBenchmarkCreate(actor, await body(request), nowFn()));
+        }
+        const marketingBenchmarkMatch = path.match(/^\/api\/marketing\/benchmarks\/([^/]+)$/);
+        if (marketingBenchmarkMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingBenchmarkUpdate(actor, decodeURIComponent(marketingBenchmarkMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/templates' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, { items: sliceMarketingItems(actor, marketingStore.listTemplates(), 'business_line'), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/templates' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTemplateCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTemplateMatch = path.match(/^\/api\/marketing\/templates\/([^/]+)$/);
+        if (marketingTemplateMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTemplateUpdate(actor, decodeURIComponent(marketingTemplateMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/knowledge' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, { items: sliceMarketingItems(actor, marketingStore.listKnowledge(), 'business_line'), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/knowledge' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingKnowledgeCreate(actor, await body(request), nowFn()));
+        }
+        const marketingKnowledgeMatch = path.match(/^\/api\/marketing\/knowledge\/([^/]+)$/);
+        if (marketingKnowledgeMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingKnowledgeUpdate(actor, decodeURIComponent(marketingKnowledgeMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/channels' && method === 'GET') {
+          await resolveMarketingActor(request, response);
+          return ok(response, { items: marketingStore.listChannels() });
+        }
+        if (path === '/api/marketing/channels' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingChannelCreate(actor, await body(request)));
+        }
+        const marketingChannelMatch = path.match(/^\/api\/marketing\/channels\/([^/]+)$/);
+        if (marketingChannelMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingChannelUpdate(actor, marketingChannelMatch[1], await body(request)));
+        }
+        if (path === '/api/marketing/comments' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const targetType = String(url.searchParams.get('target_type') || '').trim();
+          const targetId = String(url.searchParams.get('target_id') || '').trim();
+          if (targetId) {
+            if (!COMMENT_TARGET_TYPES.includes(targetType)) throw badRequest('点评对象类型无效', 'target_type');
+            findMarketingCommentTarget(actor, targetType, targetId);
+          }
+          return ok(response, { items: visibleMarketingComments(actor, marketingStore.listComments({ targetType, targetId })) });
+        }
+        if (path === '/api/marketing/comments' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingCommentCreate(actor, await body(request)));
+        }
+        if (path === '/api/marketing/tasks' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const items = visibleMarketingTasks(actor);
+          return ok(response, { items, counts: taskCounts(items), actor: marketingActorDto(actor) });
+        }
+        if (path === '/api/marketing/tasks' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTaskCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTaskPatchMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)$/);
+        if (marketingTaskPatchMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTaskUpdate(actor, decodeURIComponent(marketingTaskPatchMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTaskSubmitMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)\/submit$/);
+        if (marketingTaskSubmitMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTaskSubmit(actor, decodeURIComponent(marketingTaskSubmitMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTaskReviewMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)\/review$/);
+        if (marketingTaskReviewMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, marketingTaskReview(actor, decodeURIComponent(marketingTaskReviewMatch[1]), await body(request), nowFn()));
+        }
+        throw new StoreError('NOT_FOUND', '接口不存在', 404);
       }
 
       // 任务盯办：全部强制会话鉴权，教练一律 403，经理严格以服务端 actor.id 为准

@@ -33,6 +33,9 @@ const handler = createHandler({
     pepper: '',
     adminPhones: String(process.env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
     managerPhones: String(process.env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+    // 合成演示：市场部同事账号 13800000006；两位演示经理默认按部门映射（可用环境变量覆盖）
+    marketingPhones: String(process.env.WEB_MARKETING_PHONES || '13800000006').split(',').map((item) => item.trim()).filter(Boolean),
+    managerDepartments: String(process.env.WEB_MANAGER_DEPARTMENTS || '13800000004=huiji,13800000005=yongxun'),
     staticDir: join(root, 'dist-web'),
     performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
     reportDir: join(root, 'report'),

@@ -161,6 +161,9 @@ const config = {
   // 仅保存在服务器环境变量的管理员/经理手机号白名单，绝不入库、绝不写进代码
   adminPhones: String(env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
   managerPhones: String(env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+  // 市场部同事白名单与经理部门映射（如 "<经理手机号>=huiji,<经理手机号>=yongxun"，支持 会籍/泳训/通用 别名）
+  marketingPhones: String(env.WEB_MARKETING_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+  managerDepartments: String(env.WEB_MANAGER_DEPARTMENTS || '').trim(),
   staticDir: join(root, 'dist-web'),
   performanceDir: join(root, 'performance'),
   tvDir: join(root, 'tv'),
@@ -199,6 +202,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

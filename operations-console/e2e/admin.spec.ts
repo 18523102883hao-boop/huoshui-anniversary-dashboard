@@ -23,7 +23,7 @@ test.describe('总监（admin）全链路', () => {
     // 2. 固定侧栏一级菜单顺序严格一致（经营首页首位 + 保留旧业绩看板与全部原功能）
     await expect(page.locator('.sidebar')).toHaveClass(/pinned/);
     const labels = await page.locator('.sidebar-nav .nav-item').allTextContents();
-    expect(labels.map((item) => item.trim())).toEqual(['经营首页', '业绩看板', '任务盯办', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
+    expect(labels.map((item) => item.trim())).toEqual(['经营首页', '业绩看板', '任务盯办', '营销增长', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
 
     // 3. 旧版业绩看板保留独立入口与原样全宽可视化（主画布随固定侧栏缩进，无外层滚动条）
     await gotoDesktopTab(page, '业绩看板');

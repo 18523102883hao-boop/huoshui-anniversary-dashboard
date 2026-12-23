@@ -34,7 +34,7 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await page.getByRole('button', { name: '更多菜单' }).click();
     await expect(page.locator('.s4-drawer.open')).toBeVisible();
     const drawerLabels = (await page.locator('.s4-drawer-nav .s4-drawer-item').allTextContents()).map((item) => item.trim());
-    expect(drawerLabels).toEqual(['经营首页', '业绩看板', '任务盯办', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
+    expect(drawerLabels).toEqual(['经营首页', '业绩看板', '任务盯办', '营销增长', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
     await shot(page, '18-mobile-nav');
 
     // 进入体测总览（CoachMate 承接）

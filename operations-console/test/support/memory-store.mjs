@@ -2,7 +2,7 @@ import { maskPhone, normalizePhone, isValidPhone, verifyPassword } from '../../s
 import { isStudentOwnedByCoach, isStudentOwnedByAnyCoach, isAdminActor, isVenueManagerActor } from '../../src/rbac-core.mjs';
 import { StoreError, entryId } from '../../src/store-utils.mjs';
 
-const MEMBER_ROLES = ['coach', 'manager', 'admin'];
+const MEMBER_ROLES = ['coach', 'manager', 'admin', 'marketing'];
 const BUSINESS_ROLES = ['coach', 'admin'];
 
 /**
@@ -29,7 +29,7 @@ export function createMemoryStore(seed = {}) {
   }
   function toMember(user) {
     const isAdmin = user.isAdmin === true || user.role === 'admin';
-    const role = isAdmin ? 'admin' : (user.role === 'manager' || user.isManager === true ? 'manager' : 'coach');
+    const role = isAdmin ? 'admin' : (user.role === 'manager' || user.isManager === true ? 'manager' : (user.role === 'marketing' ? 'marketing' : 'coach'));
     return { id: String(user._id), name: String(user.name || ''), role, isAdmin: role === 'admin', isManager: role === 'manager', phone: normalizePhone(user.phone) };
   }
   function liveStudents() {

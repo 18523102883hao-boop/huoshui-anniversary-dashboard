@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  BarChart3, CheckSquare, ClipboardList, FileText, Home, KeyRound, LayoutDashboard, LogOut, Menu, MoreHorizontal,
+  BarChart3, CheckSquare, ClipboardList, FileText, Home, KeyRound, LayoutDashboard, LogOut, Megaphone, Menu, MoreHorizontal,
   Share2, Tv, UserCog, Users, Waves, X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -32,7 +32,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   const [passwordOpen, setPasswordOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
+  const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|marketing|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
   const activeRoute = physicalMatch && !window.location.hash ? '/' + physicalMatch[1] : (window.location.pathname.replace(/^\/assessment\/?$/, '/') || '/');
 
   useEffect(() => {
@@ -63,8 +63,9 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     { to: '/', label: '经营首页', shortLabel: '首页', icon: <Home size={17} />, roles: ['admin', 'manager'] },
     { to: '/performance', label: '业绩看板', shortLabel: '业绩', icon: <BarChart3 size={17} />, roles: ['admin', 'manager'] },
     { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager'] },
+    { to: '/marketing', label: '营销增长', shortLabel: '营销', icon: <Megaphone size={17} />, roles: ['admin', 'manager', 'marketing'] },
     { to: '/manager-reports', label: '经理日报', shortLabel: '日报', icon: <FileText size={17} />, roles: ['admin'] },
-    { to: '/social-media', label: '社媒管理', shortLabel: '社媒', icon: <Share2 size={17} />, roles: ['admin', 'manager'] },
+    { to: '/social-media', label: '社媒管理', shortLabel: '社媒', icon: <Share2 size={17} />, roles: ['admin', 'manager', 'marketing'] },
     { to: '/tv-control', label: '电视大屏', shortLabel: '大屏', icon: <Tv size={17} />, roles: ['admin', 'manager'] },
     { to: '/overview', label: '体测总览', shortLabel: '总览', icon: <LayoutDashboard size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/assessment', label: '体测中心', shortLabel: '体测', icon: <ClipboardList size={17} />, roles: ['admin', 'manager', 'coach'] },
@@ -72,18 +73,25 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     { to: '/coaches', label: '教练团队', shortLabel: '团队', icon: <UserCog size={17} />, roles: ['admin', 'manager'] }
   ];
   const isDirector = Boolean(user && user.role === 'admin' && user.isAdmin === true);
+  const isMarketingRole = Boolean(user && user.role === 'marketing');
   const visibleItems = items.filter((item) => {
     if (!user) return false;
     if (item.to === '/manager-reports') return isDirector;
     return item.roles.includes(user.role);
   });
-  const roleLabel = user?.role === 'admin' ? '总监' : user?.role === 'manager' ? '经理' : '教练';
-  const scopeText = isDirector ? '总监口径（全馆可见）' : '经理口径（本部门隔离）';
+  const roleLabel = user?.role === 'admin' ? '总监' : user?.role === 'manager' ? '经理' : user?.role === 'marketing' ? '市场部' : '教练';
+  const scopeText = isDirector
+    ? '总监口径（全馆可见）'
+    : isMarketingRole
+      ? '市场部口径（营销库可编辑）'
+      : `经理口径（${user?.departmentLabel || '通用'} · 本部门隔离）`;
   const currentItem = visibleItems.find((item) => item.to === activeRoute) || (home ? visibleItems[0] : undefined);
 
-  const mobilePrimary: NavItem[] = isDirector
-    ? (['/', '/tasks', '/manager-reports'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
-    : (['/', '/tasks', '/performance'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item));
+  const mobilePrimary: NavItem[] = isMarketingRole
+    ? (['/marketing', '/social-media'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+    : isDirector
+      ? (['/', '/tasks', '/manager-reports'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+      : (['/', '/tasks', '/performance'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item));
 
   function hrefFor(item: NavItem): string {
     return item.to === '/' ? '/assessment/' : `/assessment${item.to}`;

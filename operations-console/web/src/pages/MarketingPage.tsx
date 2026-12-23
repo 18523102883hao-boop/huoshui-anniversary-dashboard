@@ -1,0 +1,1390 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import {
+  AlertTriangle, BadgeCheck, BookOpen, CheckCircle2, Clock, Download, ExternalLink, FileText, Lightbulb,
+  Megaphone, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Send, Share2, SlidersHorizontal, Target, XCircle
+} from 'lucide-react';
+import { PageHeader } from '../components/AppLayout';
+import { ModalDialog } from '../components/ModalDialog';
+import { EmptyState, SkeletonRows } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
+import { ApiError, marketingApi } from '../lib/api';
+import { formatDateTime } from '../lib/format';
+import type {
+  MarketingBenchmark, MarketingBootstrap, MarketingChannel, MarketingComment,
+  MarketingKnowledge, MarketingTask, MarketingTaskStatus, MarketingTemplate, MarketingTopic
+} from '../lib/types';
+
+type TabKey = 'workbench' | 'topics' | 'benchmarks' | 'templates' | 'tasks' | 'knowledge';
+type ToastFn = (message: string, kind?: 'info' | 'success' | 'error') => void;
+
+const TAB_DEFS: { key: TabKey; label: string; icon: ReactNode }[] = [
+  { key: 'workbench', label: '工作台', icon: <Target size={15} /> },
+  { key: 'topics', label: '选题库', icon: <Lightbulb size={15} /> },
+  { key: 'benchmarks', label: '对标账号', icon: <Megaphone size={15} /> },
+  { key: 'templates', label: '内容模板', icon: <FileText size={15} /> },
+  { key: 'tasks', label: '宣传任务', icon: <CheckCircle2 size={15} /> },
+  { key: 'knowledge', label: '业务知识', icon: <BookOpen size={15} /> }
+];
+
+const LINE_LABELS: Record<string, string> = { huiji: '会籍部', yongxun: '泳训部', general: '通用' };
+const PLATFORM_LABELS: Record<string, string> = { douyin: '抖音', xhs: '小红书', pyq: '朋友圈', shipinhao: '视频号', other: '其他' };
+const SOURCE_LABELS: Record<string, string> = { manual: '手动选题', hotspot: '热点', collection: '收藏/采集', benchmark: '对标作品', customer_question: '客户问题' };
+const TOPIC_STATUS_LABELS: Record<string, string> = { idea: '灵感', selected: '已选题', scripting: '写脚本中', reviewing: '审核中', publishing: '准备发布', published: '已发布', archived: '已归档' };
+const TASK_STATUS_LABELS: Record<MarketingTaskStatus, string> = { draft: '待审草稿', open: '进行中', pending_review: '待验收', done: '已完成', canceled: '已取消', discarded: '已丢弃' };
+const REASON_LABELS: Record<string, string> = {
+  missing_fans: '粉丝数缺失，待人工核实（永不判低粉）',
+  approximate_fans: '粉丝数为约数/区间，跨门槛待核',
+  missing_likes: '点赞数缺失，待核',
+  approximate_likes: '点赞数为约数，待核',
+  missing_publish_date: '缺少发布日期，待核',
+  invalid_publish_date: '发布日期无效，待核',
+  fans_above_max: '粉丝数达到/超过上限',
+  likes_below_min: '点赞数低于门槛',
+  outside_window: '发布时间超出近30天窗口'
+};
+const ROLE_LABELS: Record<string, string> = { admin: '总监', manager: '经理', marketing: '市场部同事', coach: '教练' };
+
+function lineLabel(value: string) { return LINE_LABELS[value] || '通用'; }
+function platformLabel(value: string) { return PLATFORM_LABELS[value] || value || '—'; }
+function displayMetric(value: number | string | null | undefined) {
+  if (value === null || value === undefined || value === '') return '—';
+  return typeof value === 'number' ? value.toLocaleString('zh-CN') : String(value);
+}
+function localToday() {
+  return new Date().toLocaleDateString('en-CA');
+}
+function errorText(error: unknown, fallback: string) {
+  return error instanceof ApiError ? error.message : fallback;
+}
+function numberOrNull(value: string): number | string | null {
+  const text = value.trim();
+  if (!text) return null;
+  if (/^\d+$/.test(text.replace(/[,，\s]/g, ''))) return Number(text.replace(/[,，\s]/g, ''));
+  return text;
+}
+
+function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'ok' | 'warn' | 'danger' | 'info'; children: ReactNode }) {
+  const cls = tone === 'ok' ? 'badge badge-success' : tone === 'warn' ? 'badge badge-warning' : tone === 'danger' ? 'badge badge-danger' : tone === 'info' ? 'badge badge-info' : 'badge badge-neutral';
+  return <span className={cls}>{children}</span>;
+}
+
+function LowFanBadge({ topic }: { topic: MarketingTopic }) {
+  if (topic.low_fan_status === 'low_fan_verified') {
+    return (
+      <span className="mkt-badges">
+        <Badge tone="ok"><BadgeCheck size={12} />{topic.low_fan_label || '已核实低粉高赞'}</Badge>
+        {topic.is_preferred ? <Badge tone="info">优先关注 · 粉丝&lt;3000</Badge> : null}
+        {topic.is_zero_fans ? <Badge tone="info">零粉 · 按点赞门槛入选</Badge> : null}
+      </span>
+    );
+  }
+  if (topic.low_fan_status === 'pending_verify') {
+    return (
+      <span className="mkt-badges">
+        <Badge tone="warn"><AlertTriangle size={12} />{topic.low_fan_label || '优秀内容候选·粉丝待核'}</Badge>
+      </span>
+    );
+  }
+  return <Badge tone="neutral">未达低粉门槛</Badge>;
+}
+
+function TaskStatusBadge({ status }: { status: MarketingTaskStatus }) {
+  const tone = status === 'done' ? 'ok' : status === 'pending_review' ? 'warn' : status === 'open' ? 'info' : status === 'canceled' || status === 'discarded' ? 'neutral' : 'neutral';
+  return <Badge tone={tone}>{TASK_STATUS_LABELS[status] || status}</Badge>;
+}
+
+function ExportLinks({ resources }: { resources: { resource: string; label: string }[] }) {
+  return (
+    <span className="mkt-export-links">
+      {resources.map((item) => (
+        <a key={item.resource} className="btn btn-secondary mkt-btn-sm" href={marketingApi.exportUrl(item.resource, 'csv')} download>
+          <Download size={13} />{item.label} CSV
+        </a>
+      ))}
+      <a className="btn btn-secondary mkt-btn-sm" href={marketingApi.exportUrl(resources[0].resource, 'json')} download>
+        <Download size={13} />JSON
+      </a>
+    </span>
+  );
+}
+
+/* ------------------------------ 点评串 ------------------------------ */
+
+function CommentThread({ data, targetType, targetId, onChanged, toast, defaultOpen = false }: {
+  data: MarketingBootstrap; targetType: 'topic' | 'task' | 'template' | 'benchmark'; targetId: string;
+  onChanged: () => Promise<void> | void; toast: ToastFn; defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const comments = useMemo(
+    () => data.comments.filter((item) => item.target_type === targetType && item.target_id === targetId)
+      .slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))),
+    [data.comments, targetType, targetId]
+  );
+  async function submit() {
+    if (!text.trim() || sending) return;
+    setSending(true);
+    try {
+      await marketingApi.addComment({ target_type: targetType, target_id: targetId, body: text.trim() });
+      setText('');
+      await onChanged();
+      toast('点评已发布', 'success');
+    } catch (error) {
+      toast(errorText(error, '点评发布失败'), 'error');
+    } finally { setSending(false); }
+  }
+  return (
+    <div className="mkt-comments">
+      <button type="button" className="mkt-link-btn" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <MessageSquare size={14} />点评 {comments.length ? `(${comments.length})` : ''}
+      </button>
+      {open ? (
+        <div className="mkt-comment-body">
+          {comments.length === 0 ? <div className="mkt-caption">暂无点评。{data.actor.role === 'manager' ? '经理点评仅本部门可见。' : '总监、经理与市场部同事均可点评。'}</div> : null}
+          {comments.map((comment: MarketingComment) => (
+            <div className="mkt-comment-item" key={comment.id}>
+              <div className="mkt-comment-head">
+                <strong>{comment.author_name || '成员'}</strong>
+                <span className="mkt-caption">{ROLE_LABELS[comment.author_role] || comment.author_role} · {lineLabel(comment.department)} · {formatDateTime(comment.created_at)}</span>
+              </div>
+              <div className="mkt-comment-text">{comment.body}</div>
+            </div>
+          ))}
+          <div className="mkt-comment-input-row">
+            <input
+              className="input"
+              placeholder={data.actor.role === 'manager' ? `以${data.actor.departmentLabel}身份点评（本部门仅自己可见）` : '填写点评或补充备注'}
+              value={text}
+              maxLength={500}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void submit(); }}
+            />
+            <button type="button" className="btn btn-primary mkt-btn-sm" disabled={!text.trim() || sending} onClick={() => void submit()}>
+              <Send size={13} />{sending ? '发送中' : '发送'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ------------------------------ 选题表单 ------------------------------ */
+
+interface TopicFormState {
+  title: string; source_type: string; source_url: string; platform: string; platform_item_id: string;
+  author_name: string; author_fans: string; likes: string; collects: string; comments_count: string;
+  publish_date: string; captured_at: string; evidence_note: string; notes: string; business_line: string; status: string;
+  scores: Record<string, string>;
+}
+
+function initialTopicForm(topic: MarketingTopic | null, meta: MarketingBootstrap['meta']): TopicFormState {
+  const metric = (value: number | string | null | undefined) => (value === null || value === undefined ? '' : String(value));
+  const scores: Record<string, string> = {};
+  for (const dim of meta.scoreDimensions) scores[dim.key] = topic?.scores?.[dim.key] !== undefined ? String(topic.scores[dim.key]) : '';
+  return {
+    title: topic?.title || '', source_type: topic?.source_type || 'collection', source_url: topic?.source_url || '',
+    platform: topic?.platform || 'douyin', platform_item_id: topic?.platform_item_id || '', author_name: topic?.author_name || '',
+    author_fans: metric(topic?.author_fans), likes: metric(topic?.likes), collects: metric(topic?.collects),
+    comments_count: metric(topic?.comments_count), publish_date: topic?.publish_date || (topic ? '' : localToday()),
+    captured_at: '', evidence_note: topic?.evidence_note || '', notes: topic?.notes || '',
+    business_line: topic?.business_line || 'general', status: topic?.status || 'idea', scores
+  };
+}
+
+function TopicFormModal({ data, topic, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; topic: MarketingTopic | null; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [form, setForm] = useState<TopicFormState>(() => initialTopicForm(topic, data.meta));
+  const [showScores, setShowScores] = useState(Boolean(topic?.scores));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key: keyof TopicFormState, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+  const setScore = (key: string, value: string) => setForm((prev) => ({ ...prev, scores: { ...prev.scores, [key]: value } }));
+  const thresholds = data.config.thresholds;
+
+  async function submit() {
+    if (saving) return;
+    setError('');
+    if (!form.title.trim()) { setError('请填写选题标题'); return; }
+    const payload: Record<string, unknown> = {
+      title: form.title, source_type: form.source_type, source_url: form.source_url, platform: form.platform,
+      platform_item_id: form.platform_item_id, author_name: form.author_name,
+      author_fans: numberOrNull(form.author_fans), likes: numberOrNull(form.likes), collects: numberOrNull(form.collects),
+      comments_count: numberOrNull(form.comments_count), publish_date: form.publish_date, evidence_note: form.evidence_note,
+      notes: form.notes, business_line: form.business_line, status: form.status
+    };
+    if (form.captured_at.trim()) payload.captured_at = form.captured_at.trim();
+    const scores: Record<string, number> = {};
+    let hasScore = false;
+    for (const dim of data.meta.scoreDimensions) {
+      const raw = form.scores[dim.key]?.trim();
+      if (raw !== undefined && raw !== '') { const num = Number(raw); if (!Number.isFinite(num)) { setError(`${dim.label}评分须为 0–100`); return; } scores[dim.key] = num; hasScore = true; }
+    }
+    payload.scores = hasScore ? scores : (topic ? null : undefined);
+    setSaving(true);
+    try {
+      if (topic) {
+        const result = await marketingApi.updateTopic(topic.id, payload);
+        toast(`已更新：${result.topic.low_fan_label}`, 'success');
+      } else {
+        const result = await marketingApi.createTopic(payload);
+        toast(result.deduped ? `同作品已去重并更新：${result.topic.low_fan_label}` : `已入库：${result.topic.low_fan_label}`, 'success');
+      }
+      await onChanged();
+      onClose();
+    } catch (err) {
+      setError(errorText(err, '保存选题失败'));
+    } finally { setSaving(false); }
+  }
+
+  return (
+    <ModalDialog
+      open
+      title={topic ? '编辑选题' : '新建选题'}
+      description="粘贴来源链接、填粉丝/点赞/发布日期即可；缺粉丝数或约数粉丝将自动进入「优秀内容候选·粉丝待核」，永不判低粉。"
+      onClose={onClose}
+      width={720}
+      footer={<>
+        <button type="button" className="btn btn-secondary" onClick={onClose}>取消</button>
+        <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : (topic ? '保存修改' : '保存入库')}</button>
+      </>}
+    >
+      <div className="mkt-form-grid">
+        <div className="mkt-form-full">
+          <label className="field-label" htmlFor="mkt-topic-title">选题标题 *</label>
+          <input id="mkt-topic-title" className="input" value={form.title} maxLength={160} onChange={(e) => set('title', e.target.value)} placeholder="例如：孩子第一次下水怕水，教练用这3步安抚" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-source">来源类型</label>
+          <select id="mkt-topic-source" className="input" value={form.source_type} onChange={(e) => set('source_type', e.target.value)}>
+            <option value="collection">收藏/采集作品</option>
+            <option value="benchmark">对标作品</option>
+            <option value="hotspot">热点</option>
+            <option value="customer_question">客户问题（脱敏）</option>
+            <option value="manual">手动选题</option>
+          </select>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-line">业务线</label>
+          <select id="mkt-topic-line" className="input" value={form.business_line} onChange={(e) => set('business_line', e.target.value)}>
+            {data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="mkt-form-full">
+          <label className="field-label" htmlFor="mkt-topic-url">来源链接 source_url {form.likes || form.author_fans ? '*' : ''}</label>
+          <input id="mkt-topic-url" className="input" value={form.source_url} maxLength={500} onChange={(e) => set('source_url', e.target.value)} placeholder="https://..." />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-platform">平台</label>
+          <select id="mkt-topic-platform" className="input" value={form.platform} onChange={(e) => set('platform', e.target.value)}>
+            {data.meta.platforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-item">平台作品 ID（同作品去重键）</label>
+          <input id="mkt-topic-item" className="input" value={form.platform_item_id} maxLength={120} onChange={(e) => set('platform_item_id', e.target.value)} placeholder="平台作品/笔记 ID" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-author">作者名称</label>
+          <input id="mkt-topic-author" className="input" value={form.author_name} maxLength={80} onChange={(e) => set('author_name', e.target.value)} placeholder="公开账号名" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-fans">作者粉丝数（留空=待核；约数如“1.2万”=待核）</label>
+          <input id="mkt-topic-fans" className="input" value={form.author_fans} maxLength={40} inputMode="numeric" onChange={(e) => set('author_fans', e.target.value)} placeholder="精确数字，如 1800；未知请留空" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-likes">点赞数</label>
+          <input id="mkt-topic-likes" className="input" value={form.likes} maxLength={40} inputMode="numeric" onChange={(e) => set('likes', e.target.value)} placeholder="如 860" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-publish">发布日期</label>
+          <input id="mkt-topic-publish" className="input" type="date" value={form.publish_date} onChange={(e) => set('publish_date', e.target.value)} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-status">选题状态</label>
+          <select id="mkt-topic-status" className="input" value={form.status} onChange={(e) => set('status', e.target.value)}>
+            {Object.entries(TOPIC_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-collects">收藏数（可选）</label>
+          <input id="mkt-topic-collects" className="input" value={form.collects} maxLength={40} onChange={(e) => set('collects', e.target.value)} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-comments">评论数（可选）</label>
+          <input id="mkt-topic-comments" className="input" value={form.comments_count} maxLength={40} onChange={(e) => set('comments_count', e.target.value)} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="mkt-topic-captured">采集时点（留空=当前时间）</label>
+          <input id="mkt-topic-captured" className="input" type="datetime-local" value={form.captured_at} onChange={(e) => set('captured_at', e.target.value)} />
+        </div>
+        <div className="mkt-form-full">
+          <label className="field-label" htmlFor="mkt-topic-evidence">证据备注（截图/链接/核实说明）</label>
+          <input id="mkt-topic-evidence" className="input" value={form.evidence_note} maxLength={500} onChange={(e) => set('evidence_note', e.target.value)} placeholder="如：已截图主页粉丝数，采集于 12-23" />
+        </div>
+        <div className="mkt-form-full">
+          <label className="field-label" htmlFor="mkt-topic-notes">拆解 / 改编要点（可选）</label>
+          <textarea id="mkt-topic-notes" className="input mkt-textarea" rows={3} value={form.notes} maxLength={2000} onChange={(e) => set('notes', e.target.value)} placeholder="前3秒开场、痛点、可复用的卖点与 CTA" />
+        </div>
+        <div className="mkt-form-full">
+          <button type="button" className="mkt-link-btn" onClick={() => setShowScores((v) => !v)}>
+            <SlidersHorizontal size={14} />六维评分（可选，{data.config.weightLabel}）
+          </button>
+          {showScores ? (
+            <div className="mkt-score-grid">
+              {data.config.dimensions.map((dim) => (
+                <div key={dim.key}>
+                  <label className="field-label" htmlFor={`mkt-score-${dim.key}`}>{dim.label}（权重 {dim.weight}%）</label>
+                  <input id={`mkt-score-${dim.key}`} className="input" inputMode="numeric" value={form.scores[dim.key] || ''} onChange={(e) => setScore(dim.key, e.target.value)} placeholder="0–100" />
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div className="mkt-gate-tip">
+        <strong>低粉高赞硬门禁：</strong>粉丝 &lt; {thresholds.fansMax}（优先 &lt; {thresholds.fansPreferredMax}）· 点赞 ≥ {thresholds.likesMin} · 近 {thresholds.withinDays} 天；
+        缺粉丝数或约数粉丝 → 待核，永不判低粉；零粉按点赞门槛入选但不计算赞粉比；{data.config.weightLabel}。
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+/* ------------------------------ 对标表单 ------------------------------ */
+
+function BenchmarkFormModal({ data, benchmark, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; benchmark: MarketingBenchmark | null; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [form, setForm] = useState(() => ({
+    platform: benchmark?.platform || 'douyin', account_name: benchmark?.account_name || '', account_id: benchmark?.account_id || '',
+    url: benchmark?.url || '', followers: benchmark?.followers === null || benchmark?.followers === undefined ? '' : String(benchmark.followers),
+    likes_total: benchmark?.likes_total === null || benchmark?.likes_total === undefined ? '' : String(benchmark.likes_total),
+    category: benchmark?.category || '', business_line: benchmark?.business_line || 'general', notes: benchmark?.notes || '',
+    source: benchmark?.source || 'manual', evidence_url: benchmark?.evidence_url || ''
+  }));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key: keyof typeof form, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+  async function submit() {
+    if (saving) return;
+    setError('');
+    if (!form.account_name.trim()) { setError('请填写账号名称'); return; }
+    if (!form.url.trim()) { setError('请填写公开主页链接'); return; }
+    setSaving(true);
+    try {
+      const payload = { ...form, followers: numberOrNull(form.followers), likes_total: numberOrNull(form.likes_total) };
+      if (benchmark) await marketingApi.updateBenchmark(benchmark.id, payload);
+      else await marketingApi.createBenchmark(payload);
+      toast(benchmark ? '对标账号已更新' : '对标账号已登记', 'success');
+      await onChanged();
+      onClose();
+    } catch (err) { setError(errorText(err, '保存对标账号失败')); }
+    finally { setSaving(false); }
+  }
+  return (
+    <ModalDialog open title={benchmark ? '编辑对标账号' : '登记对标账号'} description="人工登记公开主页链接与核对时点；缺粉丝数自动标注「粉丝待核」。" onClose={onClose} width={640}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>取消</button><button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : '保存'}</button></>}>
+      <div className="mkt-form-grid">
+        <div><label className="field-label" htmlFor="mkt-bm-name">账号名称 *</label><input id="mkt-bm-name" className="input" value={form.account_name} maxLength={80} onChange={(e) => set('account_name', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-bm-platform">平台</label><select id="mkt-bm-platform" className="input" value={form.platform} onChange={(e) => set('platform', e.target.value)}>{data.meta.platforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-bm-url">公开主页链接 *</label><input id="mkt-bm-url" className="input" value={form.url} maxLength={500} onChange={(e) => set('url', e.target.value)} placeholder="https://..." /></div>
+        <div><label className="field-label" htmlFor="mkt-bm-id">平台账号 ID（可选）</label><input id="mkt-bm-id" className="input" value={form.account_id} maxLength={120} onChange={(e) => set('account_id', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-bm-fans">粉丝数（留空=待核）</label><input id="mkt-bm-fans" className="input" value={form.followers} maxLength={40} inputMode="numeric" onChange={(e) => set('followers', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-bm-likes">获赞总数（可选）</label><input id="mkt-bm-likes" className="input" value={form.likes_total} maxLength={40} onChange={(e) => set('likes_total', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-bm-cat">类目</label><input id="mkt-bm-cat" className="input" value={form.category} maxLength={60} onChange={(e) => set('category', e.target.value)} placeholder="如 亲子泳训 / 会籍获客" /></div>
+        <div><label className="field-label" htmlFor="mkt-bm-line">业务线</label><select id="mkt-bm-line" className="input" value={form.business_line} onChange={(e) => set('business_line', e.target.value)}>{data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-bm-source">来源</label><select id="mkt-bm-source" className="input" value={form.source} onChange={(e) => set('source', e.target.value)}><option value="manual">人工登记</option><option value="official_cli">官方 CLI（预留）</option><option value="meabot">Meabot（预留）</option><option value="redfox">RedFox（预留）</option></select></div>
+        <div><label className="field-label" htmlFor="mkt-bm-evidence">证据链接（截图/主页存档）</label><input id="mkt-bm-evidence" className="input" value={form.evidence_url} maxLength={500} onChange={(e) => set('evidence_url', e.target.value)} /></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-bm-notes">拆解与参考要点</label><textarea id="mkt-bm-notes" className="input mkt-textarea" rows={3} maxLength={1000} value={form.notes} onChange={(e) => set('notes', e.target.value)} /></div>
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+/* ------------------------------ 内容模板表单 ------------------------------ */
+
+function TemplateFormModal({ data, template, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; template: MarketingTemplate | null; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const initialStructure = template?.structure ? JSON.stringify(template.structure, null, 2) : '';
+  const [form, setForm] = useState({
+    name: template?.name || '', platform: template?.platform || 'douyin', format: template?.format || '口播',
+    business_line: template?.business_line || 'general', body_md: template?.body_md || '',
+    source_asset: template?.source_asset || '', structureText: initialStructure, status: template?.status || 'active'
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key: keyof typeof form, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+  async function submit() {
+    if (saving) return;
+    setError('');
+    if (!form.name.trim()) { setError('请填写模板名称'); return; }
+    let structure: unknown = {};
+    if (form.structureText.trim()) {
+      try { structure = JSON.parse(form.structureText); } catch { setError('结构须为有效 JSON（如 {"gold3s":"...","painPoint":"..."}）'); return; }
+    }
+    setSaving(true);
+    try {
+      const payload = { name: form.name, platform: form.platform, format: form.format, business_line: form.business_line, body_md: form.body_md, source_asset: form.source_asset, structure, status: form.status };
+      if (template) await marketingApi.updateTemplate(template.id, payload);
+      else await marketingApi.createTemplate(payload);
+      toast(template ? '内容模板已更新' : '内容模板已创建', 'success');
+      await onChanged();
+      onClose();
+    } catch (err) { setError(errorText(err, '保存内容模板失败')); }
+    finally { setSaving(false); }
+  }
+  return (
+    <ModalDialog open title={template ? '编辑内容模板' : '新建内容模板'} description="结构 JSON 可包含黄金3秒/痛点/卖点/CTA/分镜等段落；禁止使用绝对化承诺用语。" onClose={onClose} width={720}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>取消</button><button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : '保存'}</button></>}>
+      <div className="mkt-form-grid">
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-tpl-name">模板名称 *</label><input id="mkt-tpl-name" className="input" value={form.name} maxLength={120} onChange={(e) => set('name', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-tpl-platform">平台</label><select id="mkt-tpl-platform" className="input" value={form.platform} onChange={(e) => set('platform', e.target.value)}>{data.meta.templatePlatforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-tpl-format">形式</label><select id="mkt-tpl-format" className="input" value={form.format} onChange={(e) => set('format', e.target.value)}>{data.meta.templateFormats.map((item) => <option key={item} value={item}>{item}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-tpl-line">业务线</label><select id="mkt-tpl-line" className="input" value={form.business_line} onChange={(e) => set('business_line', e.target.value)}>{data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-tpl-status">状态</label><select id="mkt-tpl-status" className="input" value={form.status} onChange={(e) => set('status', e.target.value)}><option value="active">启用</option><option value="draft">草稿</option><option value="archived">归档</option></select></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-tpl-structure">结构 JSON（黄金3秒/痛点/卖点/CTA/分镜）</label><textarea id="mkt-tpl-structure" className="input mkt-textarea mono" rows={5} value={form.structureText} onChange={(e) => set('structureText', e.target.value)} placeholder={'{\n  "gold3s": "开场钩子",\n  "painPoint": "痛点",\n  "sellingPoint": "卖点",\n  "cta": "行动引导",\n  "storyboard": []\n}'} /></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-tpl-body">模板正文 Markdown</label><textarea id="mkt-tpl-body" className="input mkt-textarea" rows={6} maxLength={8000} value={form.body_md} onChange={(e) => set('body_md', e.target.value)} /></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-tpl-source">来源资产</label><input id="mkt-tpl-source" className="input" value={form.source_asset} maxLength={200} onChange={(e) => set('source_asset', e.target.value)} /></div>
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+/* ------------------------------ 业务知识表单 ------------------------------ */
+
+function KnowledgeFormModal({ data, item, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; item: MarketingKnowledge | null; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [form, setForm] = useState({
+    category: item?.category || '常见问题', title: item?.title || '', content: item?.content || '',
+    source: item?.source || '', business_line: item?.business_line || 'general', status: item?.status || 'active'
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key: keyof typeof form, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+  async function submit() {
+    if (saving) return;
+    setError('');
+    if (!form.title.trim() || !form.content.trim()) { setError('请填写标题与内容'); return; }
+    setSaving(true);
+    try {
+      if (item) await marketingApi.updateKnowledge(item.id, form);
+      else await marketingApi.createKnowledge(form);
+      toast(item ? '业务知识已更新' : '业务知识已新增', 'success');
+      await onChanged();
+      onClose();
+    } catch (err) { setError(errorText(err, '保存业务知识失败')); }
+    finally { setSaving(false); }
+  }
+  return (
+    <ModalDialog open title={item ? '编辑业务知识' : '新增业务知识'} description="客户问题请手工脱敏录入（只记问题与出现次数，不含姓名/联系方式）。" onClose={onClose} width={640}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>取消</button><button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : '保存'}</button></>}>
+      <div className="mkt-form-grid">
+        <div><label className="field-label" htmlFor="mkt-kn-cat">分类</label><select id="mkt-kn-cat" className="input" value={form.category} onChange={(e) => set('category', e.target.value)}>{data.meta.knowledgeCategories.map((cat) => <option key={cat} value={cat}>{cat}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-kn-line">业务线</label><select id="mkt-kn-line" className="input" value={form.business_line} onChange={(e) => set('business_line', e.target.value)}>{data.meta.businessLines.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-kn-title">标题 *</label><input id="mkt-kn-title" className="input" value={form.title} maxLength={120} onChange={(e) => set('title', e.target.value)} /></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-kn-content">内容 *</label><textarea id="mkt-kn-content" className="input mkt-textarea" rows={7} maxLength={5000} value={form.content} onChange={(e) => set('content', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-kn-source">资料来源</label><input id="mkt-kn-source" className="input" value={form.source} maxLength={200} onChange={(e) => set('source', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-kn-status">状态</label><select id="mkt-kn-status" className="input" value={form.status} onChange={(e) => set('status', e.target.value)}><option value="active">启用</option><option value="draft">草稿</option><option value="archived">归档</option></select></div>
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+/* ------------------------------ 宣传任务表单/提交/验收 ------------------------------ */
+
+function TaskFormModal({ data, task, presetTemplateId, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; task: MarketingTask | null; presetTemplateId?: string; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [form, setForm] = useState({
+    title: task?.title || '', detail: task?.detail || '', status: (task?.status === 'open' ? 'open' : 'draft'),
+    department: task?.department || 'general', due_date: task?.due_date || '', topic_id: task?.topic_id || '',
+    template_id: task?.template_id || presetTemplateId || '', channel_code: task?.channel_code || '',
+    visibility: task?.visibility || 'team', assignee_user_id: task?.assignee_user_id || ''
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key: keyof typeof form, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+  const channelHint = form.channel_code ? data.channels.find((item) => item.code === form.channel_code) : null;
+  async function submit() {
+    if (saving) return;
+    setError('');
+    if (!form.title.trim()) { setError('请填写任务标题'); return; }
+    if (!task && form.status === 'open' && !form.department) { setError('下发宣传任务须指定部门'); return; }
+    setSaving(true);
+    try {
+      const payload: Record<string, unknown> = {
+        title: form.title, detail: form.detail, department: form.department, due_date: form.due_date || null,
+        topic_id: form.topic_id, template_id: form.template_id, channel_code: form.channel_code,
+        visibility: form.visibility, assignee_user_id: form.assignee_user_id
+      };
+      if (task) {
+        await marketingApi.updateTask(task.id, { action: 'update', ...payload });
+        toast('宣传任务已更新', 'success');
+      } else {
+        await marketingApi.createTask({ ...payload, status: form.status });
+        toast(form.status === 'open' ? '宣传任务已下发' : '宣传任务草稿已保存', 'success');
+      }
+      await onChanged();
+      onClose();
+    } catch (err) { setError(errorText(err, '保存宣传任务失败')); }
+    finally { setSaving(false); }
+  }
+  return (
+    <ModalDialog open title={task ? '编辑宣传任务' : '新建宣传任务'} description="复用任务盯办状态机：草稿→下发→经理提交验收→总监验收。" onClose={onClose} width={680}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>取消</button><button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : (task ? '保存修改' : (form.status === 'open' ? '直接下发' : '保存草稿'))}</button></>}>
+      <div className="mkt-form-grid">
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-task-title">任务标题 *</label><input id="mkt-task-title" className="input" value={form.title} maxLength={160} onChange={(e) => set('title', e.target.value)} placeholder="例如：泳训部口播：孩子怕水先做这3步" /></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-task-detail">任务说明</label><textarea id="mkt-task-detail" className="input mkt-textarea" rows={3} maxLength={1000} value={form.detail} onChange={(e) => set('detail', e.target.value)} placeholder="拍摄要求、发布平台、审核提示" /></div>
+        <div><label className="field-label" htmlFor="mkt-task-dept">负责部门 *</label><select id="mkt-task-dept" className="input" value={form.department} onChange={(e) => set('department', e.target.value)}>{data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-task-due">截止日</label><input id="mkt-task-due" className="input" type="date" value={form.due_date} onChange={(e) => set('due_date', e.target.value)} /></div>
+        <div><label className="field-label" htmlFor="mkt-task-topic">关联选题</label><select id="mkt-task-topic" className="input" value={form.topic_id} onChange={(e) => set('topic_id', e.target.value)}><option value="">不关联</option>{data.topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.title}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-task-template">关联内容模板</label><select id="mkt-task-template" className="input" value={form.template_id} onChange={(e) => set('template_id', e.target.value)}><option value="">不关联</option>{data.templates.map((tpl) => <option key={tpl.id} value={tpl.id}>{tpl.name}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-task-channel">渠道码</label><select id="mkt-task-channel" className="input" value={form.channel_code} onChange={(e) => set('channel_code', e.target.value)}><option value="">不指定</option>{data.channels.filter((ch) => ch.active || ch.code === form.channel_code).map((ch) => <option key={ch.code} value={ch.code}>{ch.code} · {ch.campaign}</option>)}</select>{channelHint ? <div className="mkt-caption">渠道归属：{lineLabel(channelHint.department)}（CRM 来源字段对齐预留）</div> : null}</div>
+        <div><label className="field-label" htmlFor="mkt-task-visibility">可见范围</label><select id="mkt-task-visibility" className="input" value={form.visibility} onChange={(e) => set('visibility', e.target.value)}><option value="team">团队公开</option>{data.actor.isAdmin ? <option value="director_only">仅总监可见</option> : null}</select></div>
+        {!task ? (
+          <div><label className="field-label" htmlFor="mkt-task-status">创建后</label><select id="mkt-task-status" className="input" value={form.status} onChange={(e) => set('status', e.target.value)}><option value="draft">保存为草稿</option><option value="open">直接下发</option></select></div>
+        ) : null}
+        <div><label className="field-label" htmlFor="mkt-task-assignee">责任人 ID（可选）</label><input id="mkt-task-assignee" className="input" value={form.assignee_user_id} maxLength={80} onChange={(e) => set('assignee_user_id', e.target.value)} placeholder="留空=部门负责人跟进" /></div>
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+function SubmitModal({ data, task, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; task: MarketingTask; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [submitNote, setSubmitNote] = useState(task.submit_note || '');
+  const [evidence, setEvidence] = useState(task.evidence || '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function submit() {
+    if (saving) return;
+    setError('');
+    setSaving(true);
+    try {
+      await marketingApi.submitTask(task.id, { submitNote, evidence });
+      toast('已提交验收，等待总监审核', 'success');
+      await onChanged();
+      onClose();
+    } catch (err) { setError(errorText(err, '提交验收失败')); }
+    finally { setSaving(false); }
+  }
+  return (
+    <ModalDialog open title="提交宣传任务验收" description={`${task.title} · ${task.department_label}`} onClose={onClose} width={560}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>取消</button><button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '提交中…' : '提交验收'}</button></>}>
+      <div className="mkt-form-grid">
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-submit-note">完成成果说明（2–500 字）*</label><textarea id="mkt-submit-note" className="input mkt-textarea" rows={3} maxLength={500} value={submitNote} onChange={(e) => setSubmitNote(e.target.value)} placeholder="已完成的拍摄/发布内容与链接" /></div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-submit-evidence">可核查凭据（2–500 字）*</label><textarea id="mkt-submit-evidence" className="input mkt-textarea" rows={3} maxLength={500} value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder="素材链接 / 发布链接 / 飞书文档" /></div>
+      </div>
+      <div className="mkt-caption">当前：{data.actor.name} · {data.actor.departmentLabel}；总监验收通过后任务关闭。</div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+function ReviewModal({ task, onClose, onChanged, toast }: {
+  task: MarketingTask; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [decision, setDecision] = useState<'approve' | 'reject'>('approve');
+  const [reviewNote, setReviewNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function submit() {
+    if (saving) return;
+    setError('');
+    setSaving(true);
+    try {
+      await marketingApi.reviewTask(task.id, { decision, reviewNote });
+      toast(decision === 'approve' ? '已验收通过' : '已退回重做', 'success');
+      await onChanged();
+      onClose();
+    } catch (err) { setError(errorText(err, '验收失败')); }
+    finally { setSaving(false); }
+  }
+  return (
+    <ModalDialog open title="总监验收宣传任务" description={`${task.title} · 提交人 ${task.submitted_by_name || task.submitted_by || '—'}`} onClose={onClose} width={580}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>取消</button><button type="button" className={`btn ${decision === 'approve' ? 'btn-primary' : 'btn-danger'}`} disabled={saving} onClick={() => void submit()}>{saving ? '提交中…' : (decision === 'approve' ? '确认通过' : '确认退回')}</button></>}>
+      <div className="mkt-submit-box">
+        <div><strong>成果说明：</strong>{task.submit_note || '—'}</div>
+        <div><strong>核查凭据：</strong>{task.evidence || '—'}</div>
+      </div>
+      <div className="mkt-form-grid" style={{ marginTop: 12 }}>
+        <div className="mkt-form-full">
+          <label className="field-label">验收决定</label>
+          <div className="mkt-radio-row">
+            <label><input type="radio" name="mkt-review-decision" checked={decision === 'approve'} onChange={() => setDecision('approve')} />确认通过并关闭</label>
+            <label><input type="radio" name="mkt-review-decision" checked={decision === 'reject'} onChange={() => setDecision('reject')} />退回重做（必填原因 2–500 字）</label>
+          </div>
+        </div>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-review-note">验收意见</label><textarea id="mkt-review-note" className="input mkt-textarea" rows={3} maxLength={500} value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} placeholder={decision === 'reject' ? '退回重做必须填写原因' : '可选备注'} /></div>
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+    </ModalDialog>
+  );
+}
+
+/* ------------------------------ 配置弹窗（仅总监） ------------------------------ */
+
+function ConfigModal({ data, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  const [thresholds, setThresholds] = useState({ ...data.config.thresholds });
+  const [weights, setWeights] = useState({ ...data.config.weights });
+  const [weightLabel, setWeightLabel] = useState(data.config.weightLabel);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [channel, setChannel] = useState({ code: '', campaign: '', platform: 'douyin', department: 'general', notes: '' });
+  const [channelError, setChannelError] = useState('');
+  const sumWeights = Object.values(weights).reduce((sum, value) => sum + Number(value || 0), 0);
+
+  async function saveConfig() {
+    if (saving) return;
+    setError('');
+    if (Math.abs(sumWeights - 100) > 0.01) { setError(`六维权重合计必须为 100（当前 ${sumWeights}）`); return; }
+    setSaving(true);
+    try {
+      await marketingApi.updateScoringConfig({ thresholds, weights, weightLabel });
+      toast('评分与阈值配置已保存', 'success');
+      await onChanged();
+    } catch (err) { setError(errorText(err, '保存配置失败')); }
+    finally { setSaving(false); }
+  }
+  async function createChannel() {
+    setChannelError('');
+    if (!channel.code.trim() || !channel.campaign.trim()) { setChannelError('请填写渠道码与活动名称'); return; }
+    try {
+      await marketingApi.createChannel(channel);
+      setChannel({ code: '', campaign: '', platform: 'douyin', department: 'general', notes: '' });
+      toast('渠道码已新增', 'success');
+      await onChanged();
+    } catch (err) { setChannelError(errorText(err, '新增渠道码失败')); }
+  }
+  async function toggleChannel(item: MarketingChannel) {
+    try {
+      await marketingApi.updateChannel(item.code, { active: !item.active });
+      toast(item.active ? `渠道码 ${item.code} 已停用` : `渠道码 ${item.code} 已启用`, 'success');
+      await onChanged();
+    } catch (err) { toast(errorText(err, '更新渠道码失败'), 'error'); }
+  }
+  return (
+    <ModalDialog open title="评分权重与渠道码配置" description="仅总监可配置；修改后低粉高赞门禁即时生效。" onClose={onClose} width={760}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose}>关闭</button><button type="button" className="btn btn-primary" disabled={saving} onClick={() => void saveConfig()}>{saving ? '保存中…' : '保存评分配置'}</button></>}>
+      <h3 className="mkt-section-title">低粉高赞硬门禁阈值</h3>
+      <div className="mkt-form-grid mkt-form-grid-4">
+        <div><label className="field-label" htmlFor="mkt-cfg-fansmax">粉丝上限（&lt;）</label><input id="mkt-cfg-fansmax" className="input" inputMode="numeric" value={thresholds.fansMax} onChange={(e) => setThresholds({ ...thresholds, fansMax: Number(e.target.value) || 0 })} /></div>
+        <div><label className="field-label" htmlFor="mkt-cfg-pref">优先粉丝（&lt;）</label><input id="mkt-cfg-pref" className="input" inputMode="numeric" value={thresholds.fansPreferredMax} onChange={(e) => setThresholds({ ...thresholds, fansPreferredMax: Number(e.target.value) || 0 })} /></div>
+        <div><label className="field-label" htmlFor="mkt-cfg-likes">点赞下限（≥）</label><input id="mkt-cfg-likes" className="input" inputMode="numeric" value={thresholds.likesMin} onChange={(e) => setThresholds({ ...thresholds, likesMin: Number(e.target.value) || 0 })} /></div>
+        <div><label className="field-label" htmlFor="mkt-cfg-days">时间窗口（天）</label><input id="mkt-cfg-days" className="input" inputMode="numeric" value={thresholds.withinDays} onChange={(e) => setThresholds({ ...thresholds, withinDays: Number(e.target.value) || 0 })} /></div>
+      </div>
+      <h3 className="mkt-section-title">六维评分权重（合计 {sumWeights} / 100）</h3>
+      <div className="mkt-form-grid mkt-form-grid-3">
+        {data.meta.scoreDimensions.map((dim) => (
+          <div key={dim.key}>
+            <label className="field-label" htmlFor={`mkt-cfg-w-${dim.key}`}>{dim.label}</label>
+            <input id={`mkt-cfg-w-${dim.key}`} className="input" inputMode="numeric" value={weights[dim.key as keyof typeof weights]} onChange={(e) => setWeights({ ...weights, [dim.key]: Number(e.target.value) || 0 })} />
+          </div>
+        ))}
+      </div>
+      <div className="mkt-form-grid" style={{ marginTop: 10 }}>
+        <div className="mkt-form-full"><label className="field-label" htmlFor="mkt-cfg-label">权重口径标注</label><input id="mkt-cfg-label" className="input" value={weightLabel} maxLength={80} onChange={(e) => setWeightLabel(e.target.value)} /></div>
+      </div>
+      {error ? <div className="field-error" role="alert">{error}</div> : null}
+      <h3 className="mkt-section-title" style={{ marginTop: 20 }}>渠道码字典（{data.channels.length}）</h3>
+      <div className="mkt-channel-list">
+        {data.channels.map((item) => (
+          <div className="mkt-channel-row" key={item.code}>
+            <div><strong className="mono">{item.code}</strong> <span className="mkt-caption">{item.campaign} · {platformLabel(item.platform)} · {lineLabel(item.department)}</span></div>
+            <button type="button" className={`btn mkt-btn-sm ${item.active ? 'btn-secondary' : 'btn-soft'}`} onClick={() => void toggleChannel(item)}>{item.active ? '停用' : '启用'}</button>
+          </div>
+        ))}
+      </div>
+      <div className="mkt-form-grid mkt-form-grid-4" style={{ marginTop: 10 }}>
+        <div><label className="field-label" htmlFor="mkt-ch-code">新渠道码</label><input id="mkt-ch-code" className="input" value={channel.code} maxLength={24} onChange={(e) => setChannel({ ...channel, code: e.target.value.toUpperCase() })} placeholder="如 DY-HJ02" /></div>
+        <div><label className="field-label" htmlFor="mkt-ch-campaign">活动名称</label><input id="mkt-ch-campaign" className="input" value={channel.campaign} maxLength={80} onChange={(e) => setChannel({ ...channel, campaign: e.target.value })} /></div>
+        <div><label className="field-label" htmlFor="mkt-ch-platform">平台</label><select id="mkt-ch-platform" className="input" value={channel.platform} onChange={(e) => setChannel({ ...channel, platform: e.target.value })}>{data.meta.platforms.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}</select></div>
+        <div><label className="field-label" htmlFor="mkt-ch-dept">部门</label><select id="mkt-ch-dept" className="input" value={channel.department} onChange={(e) => setChannel({ ...channel, department: e.target.value })}>{data.meta.businessLines.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}</select></div>
+      </div>
+      <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <button type="button" className="btn btn-soft mkt-btn-sm" onClick={() => void createChannel()}><Plus size={13} />新增渠道码</button>
+        {channelError ? <span className="field-error">{channelError}</span> : null}
+      </div>
+    </ModalDialog>
+  );
+}
+
+/* ------------------------------ 工作台 ------------------------------ */
+
+function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig }: {
+  data: MarketingBootstrap; onOpenTab: (tab: TabKey) => void; onNewTopic: () => void; onNewTask: () => void; onOpenConfig: () => void;
+}) {
+  const { actor, overview, config, meta } = data;
+  const counts = overview.counts;
+  const isMobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+  return (
+    <div className="mkt-tab-body">
+      {actor.role === 'manager' ? (
+        <div className="mkt-banner mkt-banner-info">
+          <Monitor size={15} />
+          <span>当前为{actor.departmentLabel}经理视角：仅显示本部门（{lineLabel(actor.department)}）与通用内容；可对可见的选题/模板/对标/宣传任务点评，不可修改公共库。</span>
+        </div>
+      ) : null}
+      <div className="mkt-kpi-grid">
+        <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('topics')}>
+          <span>已核实低粉高赞</span>
+          <strong>{counts.lowFanVerified}</strong>
+          <em>其中优先关注 {counts.preferred} 条</em>
+        </button>
+        <button type="button" className="mkt-kpi-card is-warn" onClick={() => onOpenTab('topics')}>
+          <span>优秀内容候选 · 粉丝待核</span>
+          <strong>{counts.pendingVerify}</strong>
+          <em>缺粉丝数/约数永不判低粉</em>
+        </button>
+        <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('topics')}>
+          <span>选题库总数</span>
+          <strong>{counts.topics}</strong>
+          <em>未达门槛 {counts.notQualified} 条</em>
+        </button>
+        <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('tasks')}>
+          <span>进行中宣传任务</span>
+          <strong>{counts.open}</strong>
+          <em>草稿 {counts.draft} · 逾期 {counts.overdue}</em>
+        </button>
+        <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('tasks')}>
+          <span>待验收宣传任务</span>
+          <strong>{counts.pendingReview}</strong>
+          <em>经理提交 · 总监验收</em>
+        </button>
+      </div>
+
+      <div className="mkt-card-grid-2">
+        <section className="card mkt-panel">
+          <div className="mkt-panel-head">
+            <h2 className="h2">低粉高赞硬门禁</h2>
+            <Badge tone="info">{config.weightLabel}</Badge>
+          </div>
+          <div className="mkt-threshold-row">
+            <div><span>作者粉丝</span><strong>&lt; {config.thresholds.fansMax.toLocaleString('zh-CN')}</strong><em>优先 &lt; {config.thresholds.fansPreferredMax.toLocaleString('zh-CN')}</em></div>
+            <div><span>点赞数</span><strong>≥ {config.thresholds.likesMin.toLocaleString('zh-CN')}</strong><em>精确数字才过关</em></div>
+            <div><span>发布时间</span><strong>近 {config.thresholds.withinDays} 天</strong><em>超窗不判低粉</em></div>
+          </div>
+          <p className="mkt-caption" style={{ marginTop: 10 }}>
+            缺粉丝数 → 待核（优秀内容候选·粉丝待核）；约数/区间粉丝跨门槛保留待核；零粉按点赞门槛入选但不除比值；同作品按平台 item id 去重并保留计数历史。每条计数记录来源链接、采集人与采集时点。
+          </p>
+          <div className="mkt-action-row">
+            {actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={onNewTopic}><Plus size={14} />新建选题</button> : null}
+            {actor.canEdit ? <button type="button" className="btn btn-soft mkt-btn-sm" onClick={onNewTask}><Plus size={14} />新建宣传任务</button> : null}
+            {actor.canManageConfig ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={onOpenConfig}><SlidersHorizontal size={14} />配置权重 / 阈值 / 渠道码</button> : null}
+            <a className="btn btn-secondary mkt-btn-sm" href={marketingApi.exportUrl('all', 'json')} download><Download size={14} />导出全部 JSON</a>
+          </div>
+        </section>
+
+        <section className="card mkt-panel">
+          <div className="mkt-panel-head">
+            <h2 className="h2">发布闭环 · 麦田发布台</h2>
+            <Badge tone="info">/social-media</Badge>
+          </div>
+          <p className="mkt-caption">
+            人工审核后的内容统一在电脑端 Chrome 打开「麦田发布」：桌面端保留内嵌本机 127.0.0.1:8787 视图（密钥只存浏览器）；手机端只显示引导卡，不加载本机服务。
+          </p>
+          <div className="mkt-action-row">
+            <a className="btn btn-primary mkt-btn-sm" href="/assessment/social-media"><Share2 size={14} />打开麦田发布台</a>
+            <span className="mkt-caption">{isMobile ? '手机端：打开后将显示「请在电脑端 Chrome 查看」引导卡' : '桌面端：全宽内嵌麦田（如已保存本机链接）'}</span>
+          </div>
+          <div className="mkt-quick-links">
+            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('benchmarks')}><Megaphone size={14} />对标账号（{counts.benchmarks}）</button>
+            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('templates')}><FileText size={14} />内容模板（{counts.templates}）</button>
+            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('knowledge')}><BookOpen size={14} />业务知识（{counts.knowledge}）</button>
+          </div>
+          <div className="mkt-caption">评分口径：{meta.scoreDimensions.map((d) => `${d.label} ${config.weights[d.key as keyof typeof config.weights]}%`).join(' · ')}（{config.weightLabel}）</div>
+        </section>
+      </div>
+
+      <div className="mkt-card-grid-2">
+        <section className="card mkt-panel">
+          <div className="mkt-panel-head"><h2 className="h2">今日推荐选题</h2><button type="button" className="mkt-link-btn" onClick={() => onOpenTab('topics')}>进入选题库</button></div>
+          {overview.recommended.length === 0 ? <div className="mkt-empty-inline">暂无推荐选题，先到选题库录入样本。</div> : (
+            <div className="mkt-list">
+              {overview.recommended.map((topic) => (
+                <div className="mkt-list-row" key={topic.id}>
+                  <div className="mkt-list-main">
+                    <strong>{topic.title}</strong>
+                    <div className="mkt-badges">
+                      <LowFanBadge topic={topic} />
+                      <Badge tone="neutral">{lineLabel(topic.business_line)}</Badge>
+                      <Badge tone="info">评分 {topic.score_total || 0}</Badge>
+                    </div>
+                    <div className="mkt-caption">粉丝 {displayMetric(topic.author_fans)} · 点赞 {displayMetric(topic.likes)} · {platformLabel(topic.platform)} · {topic.captured_by_name || topic.captured_by}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+        <section className="card mkt-panel">
+          <div className="mkt-panel-head"><h2 className="h2">待核提醒 · 待验收</h2></div>
+          {overview.pendingVerifyTopics.length === 0 ? <div className="mkt-empty-inline">暂无待核选题。</div> : (
+            <div className="mkt-list">
+              {overview.pendingVerifyTopics.slice(0, 5).map((topic) => (
+                <div className="mkt-list-row" key={topic.id}>
+                  <div className="mkt-list-main">
+                    <strong>{topic.title}</strong>
+                    <div className="mkt-caption">{topic.low_fan_label} · 粉丝 {displayMetric(topic.author_fans)} · 点赞 {displayMetric(topic.likes)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mkt-task-brief">
+            <strong>待验收宣传任务 {overview.pendingReviewTasks.length} 条</strong>
+            {overview.pendingReviewTasks.length === 0 ? <div className="mkt-caption">暂无待验收任务。</div> : overview.pendingReviewTasks.map((task) => (
+              <button type="button" key={task.id} className="mkt-link-btn" onClick={() => onOpenTab('tasks')}>
+                <Clock size={13} />{task.title} · {task.department_label} · 提交人 {task.submitted_by_name || '—'}
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------ 选题库 Tab ------------------------------ */
+
+function TopicsTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn }) {
+  const [search, setSearch] = useState('');
+  const [gate, setGate] = useState('all');
+  const [line, setLine] = useState('all');
+  const [status, setStatus] = useState('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<MarketingTopic | null>(null);
+  const topics = data.topics.filter((topic) => {
+    if (gate !== 'all' && topic.low_fan_status !== gate) return false;
+    if (line !== 'all' && topic.business_line !== line) return false;
+    if (status !== 'all' && topic.status !== status) return false;
+    if (search.trim() && !`${topic.title} ${topic.author_name} ${topic.evidence_note} ${topic.notes}`.toLowerCase().includes(search.trim().toLowerCase())) return false;
+    return true;
+  }).slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+
+  return (
+    <div className="mkt-tab-body">
+      <div className="mkt-toolbar">
+        <div className="mkt-toolbar-left">
+          <input className="input mkt-search" placeholder="搜索标题 / 作者 / 备注" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <select className="input mkt-filter" value={gate} onChange={(e) => setGate(e.target.value)} aria-label="低粉判定筛选">
+            <option value="all">全部判定</option>
+            <option value="low_fan_verified">已核实低粉高赞</option>
+            <option value="pending_verify">优秀内容候选·粉丝待核</option>
+            <option value="not_qualified">未达低粉门槛</option>
+          </select>
+          <select className="input mkt-filter" value={line} onChange={(e) => setLine(e.target.value)} aria-label="业务线筛选">
+            <option value="all">全部业务线</option>
+            {data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+          <select className="input mkt-filter" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="状态筛选">
+            <option value="all">全部状态</option>
+            {data.meta.topicStatuses.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="mkt-toolbar-right">
+          <ExportLinks resources={[{ resource: 'topics', label: '选题库' }]} />
+          {data.actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => { setEditing(null); setFormOpen(true); }}><Plus size={14} />新建选题</button> : null}
+        </div>
+      </div>
+      {topics.length === 0 ? <EmptyState icon={<Lightbulb size={22} />} title="暂无符合条件的选题" description="新建选题时粘贴来源链接并填写粉丝/点赞/发布日期，系统自动判定是否已核实低粉高赞。" /> : (
+        <div className="mkt-list">
+          {topics.map((topic) => {
+            const breakdown = topic.score_breakdown;
+            return (
+              <article className="card mkt-item-card" key={topic.id}>
+                <div className="mkt-item-head">
+                  <div className="mkt-item-title">
+                    <h3>{topic.title}</h3>
+                    <div className="mkt-badges">
+                      <LowFanBadge topic={topic} />
+                      <Badge tone="info">{lineLabel(topic.business_line)}</Badge>
+                      <Badge tone="neutral">{TOPIC_STATUS_LABELS[topic.status] || topic.status}</Badge>
+                      <Badge tone="neutral">{SOURCE_LABELS[topic.source_type] || topic.source_type}</Badge>
+                      {topic.score_total ? <Badge tone="info">评分 {topic.score_total}</Badge> : null}
+                    </div>
+                  </div>
+                  <div className="mkt-item-actions">
+                    {data.actor.canEdit ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(topic); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
+                  </div>
+                </div>
+                <div className="mkt-meta-grid">
+                  <div><span>平台</span><strong>{platformLabel(topic.platform)}</strong></div>
+                  <div><span>作者</span><strong>{topic.author_name || '—'}</strong></div>
+                  <div><span>粉丝数</span><strong>{displayMetric(topic.author_fans)}</strong></div>
+                  <div><span>点赞</span><strong>{displayMetric(topic.likes)}</strong></div>
+                  <div><span>赞粉比</span><strong>{topic.low_fan_ratio === null || topic.low_fan_ratio === undefined ? '—' : topic.low_fan_ratio}</strong></div>
+                  <div><span>发布日期</span><strong>{topic.publish_date || '—'}</strong></div>
+                  <div><span>采集人 / 时点</span><strong>{topic.captured_by_name || topic.captured_by || '—'} · {formatDateTime(topic.captured_at)}</strong></div>
+                  <div><span>证据备注</span><strong>{topic.evidence_note || '—'}</strong></div>
+                </div>
+                {topic.low_fan_reasons?.length ? (
+                  <div className="mkt-reason-line">
+                    <AlertTriangle size={13} />
+                    <span>{topic.low_fan_reasons.map((reason) => REASON_LABELS[reason] || reason).join('；')}</span>
+                  </div>
+                ) : null}
+                {topic.source_url ? (
+                  <div className="mkt-source-line">
+                    <a href={topic.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} />查看原始来源</a>
+                    {topic.platform_item_id ? <span className="mkt-caption mono">作品 ID：{topic.platform_item_id}</span> : null}
+                    {topic.count_history?.length ? <span className="mkt-caption">复采记录 {topic.count_history.length} 次（保留历史计数）</span> : null}
+                  </div>
+                ) : null}
+                {topic.notes ? <div className="mkt-notes"><strong>拆解要点：</strong>{topic.notes}</div> : null}
+                {breakdown ? (
+                  <div className="mkt-score-line">
+                    {breakdown.dimensions.map((dim) => <span key={dim.key}>{dim.label} {dim.score}×{dim.weight}%</span>)}
+                    <em>{breakdown.weightLabel}</em>
+                  </div>
+                ) : null}
+                <CommentThread data={data} targetType="topic" targetId={topic.id} onChanged={onChanged} toast={toast} />
+              </article>
+            );
+          })}
+        </div>
+      )}
+      {formOpen ? <TopicFormModal data={data} topic={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+    </div>
+  );
+}
+
+/* ------------------------------ 对标账号 Tab ------------------------------ */
+
+function BenchmarksTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn }) {
+  const [line, setLine] = useState('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<MarketingBenchmark | null>(null);
+  const items = data.benchmarks.filter((item) => line === 'all' || item.business_line === line);
+  return (
+    <div className="mkt-tab-body">
+      <div className="mkt-toolbar">
+        <div className="mkt-toolbar-left">
+          <select className="input mkt-filter" value={line} onChange={(e) => setLine(e.target.value)} aria-label="业务线筛选">
+            <option value="all">全部业务线</option>
+            {data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="mkt-toolbar-right">
+          <ExportLinks resources={[{ resource: 'benchmarks', label: '对标账号' }]} />
+          {data.actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => { setEditing(null); setFormOpen(true); }}><Plus size={14} />登记对标账号</button> : null}
+        </div>
+      </div>
+      {items.length === 0 ? <EmptyState icon={<Megaphone size={22} />} title="暂无比对账号" description="人工登记公开主页链接、粉丝数与核对时点；缺粉丝数自动标注「粉丝待核」。" /> : (
+        <div className="mkt-card-grid-2">
+          {items.map((item) => (
+            <article className="card mkt-item-card" key={item.id}>
+              <div className="mkt-item-head">
+                <div className="mkt-item-title">
+                  <h3>{item.account_name}</h3>
+                  <div className="mkt-badges">
+                    <Badge tone={item.followers_status === 'verified' ? 'ok' : 'warn'}>{item.followers_label || (item.followers_status === 'verified' ? '粉丝已核实' : '粉丝待核')}</Badge>
+                    <Badge tone="info">{platformLabel(item.platform)}</Badge>
+                    <Badge tone="neutral">{lineLabel(item.business_line)}</Badge>
+                    {item.category ? <Badge tone="neutral">{item.category}</Badge> : null}
+                  </div>
+                </div>
+                {data.actor.canEdit ? <div className="mkt-item-actions"><button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(item); setFormOpen(true); }}><Pencil size={13} />编辑</button></div> : null}
+              </div>
+              <div className="mkt-meta-grid">
+                <div><span>粉丝数</span><strong>{displayMetric(item.followers)}</strong></div>
+                <div><span>获赞总数</span><strong>{displayMetric(item.likes_total)}</strong></div>
+                <div><span>账号 ID</span><strong>{item.account_id || '—'}</strong></div>
+                <div><span>来源</span><strong>{item.source === 'manual' ? '人工登记' : item.source}</strong></div>
+                <div><span>核对人 / 时点</span><strong>{item.captured_by_name || item.captured_by || '—'} · {formatDateTime(item.last_checked_at || item.captured_at)}</strong></div>
+              </div>
+              {item.notes ? <div className="mkt-notes"><strong>拆解要点：</strong>{item.notes}</div> : null}
+              <div className="mkt-source-line">
+                <a href={item.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} />公开主页</a>
+                {item.evidence_url ? <a href={item.evidence_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} />证据链接</a> : null}
+              </div>
+              <CommentThread data={data} targetType="benchmark" targetId={item.id} onChanged={onChanged} toast={toast} />
+            </article>
+          ))}
+        </div>
+      )}
+      {formOpen ? <BenchmarkFormModal data={data} benchmark={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+    </div>
+  );
+}
+
+/* ------------------------------ 内容模板 Tab ------------------------------ */
+
+function renderStructure(structure: Record<string, unknown>) {
+  const entries = Object.entries(structure || {}).filter(([, value]) => value !== undefined && value !== null && value !== '');
+  if (!entries.length) return null;
+  return (
+    <div className="mkt-structure">
+      {entries.map(([key, value]) => (
+        <div key={key} className="mkt-structure-row">
+          <span className="mkt-structure-key">{key}</span>
+          {Array.isArray(value) ? (
+            <div className="mkt-structure-list">
+              {value.map((row, index) => (
+                <div key={index} className="mkt-caption">{typeof row === 'object' && row ? Object.entries(row as Record<string, unknown>).map(([k, v]) => `${k}: ${String(v)}`).join(' · ') : String(row)}</div>
+              ))}
+            </div>
+          ) : <span>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TemplatesTab({ data, onChanged, toast, onUseTemplate }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn; onUseTemplate: (templateId: string) => void }) {
+  const [platform, setPlatform] = useState('all');
+  const [format, setFormat] = useState('all');
+  const [line, setLine] = useState('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<MarketingTemplate | null>(null);
+  const items = data.templates.filter((item) => (
+    (platform === 'all' || item.platform === platform) && (format === 'all' || item.format === format) && (line === 'all' || item.business_line === line)
+  ));
+  return (
+    <div className="mkt-tab-body">
+      <div className="mkt-toolbar">
+        <div className="mkt-toolbar-left">
+          <select className="input mkt-filter" value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="平台筛选">
+            <option value="all">全部平台</option>
+            {data.meta.templatePlatforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+          <select className="input mkt-filter" value={format} onChange={(e) => setFormat(e.target.value)} aria-label="形式筛选">
+            <option value="all">全部形式</option>
+            {data.meta.templateFormats.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select className="input mkt-filter" value={line} onChange={(e) => setLine(e.target.value)} aria-label="业务线筛选">
+            <option value="all">全部业务线</option>
+            {data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="mkt-toolbar-right">
+          <ExportLinks resources={[{ resource: 'templates', label: '内容模板' }]} />
+          {data.actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => { setEditing(null); setFormOpen(true); }}><Plus size={14} />新建模板</button> : null}
+        </div>
+      </div>
+      {items.length === 0 ? <EmptyState icon={<FileText size={22} />} title="暂无内容模板" description="可新建抖音口播、分镜、小红书图文、朋友圈等模板。" /> : (
+        <div className="mkt-list">
+          {items.map((item) => (
+            <article className="card mkt-item-card" key={item.id}>
+              <div className="mkt-item-head">
+                <div className="mkt-item-title">
+                  <h3>{item.name}</h3>
+                  <div className="mkt-badges">
+                    <Badge tone="info">{platformLabel(item.platform)}</Badge>
+                    <Badge tone="neutral">{item.format}</Badge>
+                    <Badge tone="neutral">{lineLabel(item.business_line)}</Badge>
+                    {item.status !== 'active' ? <Badge tone="warn">{item.status === 'draft' ? '草稿' : '已归档'}</Badge> : null}
+                  </div>
+                </div>
+                <div className="mkt-item-actions">
+                  {data.actor.canEdit ? <button type="button" className="btn btn-soft mkt-btn-sm" onClick={() => onUseTemplate(item.id)}><Plus size={13} />用此模板建任务</button> : null}
+                  {data.actor.canEdit ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(item); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
+                </div>
+              </div>
+              {renderStructure(item.structure)}
+              {item.body_md ? <pre className="mkt-template-body">{item.body_md}</pre> : null}
+              <div className="mkt-caption">来源资产：{item.source_asset || '—'} · 更新：{item.updated_by || '—'} · {formatDateTime(item.updated_at)}</div>
+              <CommentThread data={data} targetType="template" targetId={item.id} onChanged={onChanged} toast={toast} />
+            </article>
+          ))}
+        </div>
+      )}
+      {formOpen ? <TemplateFormModal data={data} template={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+    </div>
+  );
+}
+
+/* ------------------------------ 宣传任务 Tab ------------------------------ */
+
+function TasksTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn }) {
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<MarketingTask | null>(null);
+  const [submitTask, setSubmitTask] = useState<MarketingTask | null>(null);
+  const [reviewTask, setReviewTask] = useState<MarketingTask | null>(null);
+  const [busyId, setBusyId] = useState('');
+  const tasks = data.tasks.filter((task) => statusFilter === 'all' || task.status === statusFilter)
+    .slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+
+  async function patchTask(task: MarketingTask, body: Record<string, unknown>, successText: string) {
+    if (busyId) return;
+    setBusyId(task.id);
+    try {
+      await marketingApi.updateTask(task.id, body);
+      toast(successText, 'success');
+      await onChanged();
+    } catch (error) { toast(errorText(error, '任务操作失败'), 'error'); }
+    finally { setBusyId(''); }
+  }
+
+  const isManager = data.actor.role === 'manager';
+
+  return (
+    <div className="mkt-tab-body">
+      <div className="mkt-toolbar">
+        <div className="mkt-toolbar-left">
+          <select className="input mkt-filter" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="状态筛选">
+            <option value="all">全部状态</option>
+            {(Object.keys(TASK_STATUS_LABELS) as MarketingTaskStatus[]).map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}
+          </select>
+          <span className="mkt-caption">草稿 {data.taskCounts.draft} · 进行中 {data.taskCounts.open} · 待验收 {data.taskCounts.pendingReview} · 已完成 {data.taskCounts.done}{data.taskCounts.overdue ? ` · 逾期 ${data.taskCounts.overdue}` : ''}</span>
+        </div>
+        <div className="mkt-toolbar-right">
+          <ExportLinks resources={[{ resource: 'tasks', label: '宣传任务' }]} />
+          {data.actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => { setEditing(null); setFormOpen(true); }}><Plus size={14} />新建宣传任务</button> : null}
+        </div>
+      </div>
+      {isManager ? <div className="mkt-banner mkt-banner-info"><AlertTriangle size={15} /><span>经理视角：仅显示本部门及通用宣传任务；可对进行中的任务提交验收（完成成果说明+可核查凭据），由总监验收。</span></div> : null}
+      {tasks.length === 0 ? <EmptyState icon={<CheckCircle2 size={22} />} title="暂无宣传任务" description={data.actor.canEdit ? '点击「新建宣传任务」关联选题、模板、部门、渠道码与截止日。' : '等待市场部同事派发本部门宣传任务。'} /> : (
+        <div className="mkt-list">
+          {tasks.map((task) => {
+            const canReview = data.actor.isAdmin && task.status === 'pending_review';
+            const canClose = data.actor.isAdmin && (task.status === 'open' || task.status === 'pending_review');
+            const canReopen = data.actor.isAdmin && (task.status === 'canceled' || task.status === 'done');
+            const canEdit = data.actor.canEdit && (task.status === 'draft' || task.status === 'open');
+            const canSubmit = isManager && task.status === 'open';
+            const canCancel = data.actor.canEdit && ['draft', 'open', 'pending_review'].includes(task.status);
+            return (
+              <article className="card mkt-item-card" key={task.id}>
+                <div className="mkt-item-head">
+                  <div className="mkt-item-title">
+                    <h3>{task.title}</h3>
+                    <div className="mkt-badges">
+                      <TaskStatusBadge status={task.status} />
+                      <Badge tone="info">{task.department_label || lineLabel(task.department)}</Badge>
+                      {task.due_date ? <Badge tone={task.is_overdue ? 'danger' : 'neutral'}><Clock size={12} />{task.is_overdue ? `已逾期 ${task.due_date}` : `截止 ${task.due_date}`}</Badge> : null}
+                      {task.visibility === 'director_only' ? <Badge tone="warn">仅总监可见</Badge> : null}
+                      {task.channel_code ? <Badge tone="ok" >{task.channel_code}</Badge> : null}
+                    </div>
+                  </div>
+                  <div className="mkt-item-actions">
+                    {canSubmit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => setSubmitTask(task)}><Send size={13} />提交验收</button> : null}
+                    {canReview ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => setReviewTask(task)}><CheckCircle2 size={13} />验收</button> : null}
+                    {canEdit ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(task); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
+                    {data.actor.canEdit && task.status === 'draft' ? <button type="button" className="btn btn-soft mkt-btn-sm" disabled={busyId === task.id} onClick={() => void patchTask(task, { action: 'publish' }, '宣传任务已下发')}><Send size={13} />下发</button> : null}
+                    {data.actor.canEdit && task.status === 'draft' ? <button type="button" className="btn btn-secondary mkt-btn-sm" disabled={busyId === task.id} onClick={() => void patchTask(task, { action: 'discard_draft' }, '草稿已丢弃')}>丢弃</button> : null}
+                    {canCancel ? <button type="button" className="btn btn-danger-ghost mkt-btn-sm" disabled={busyId === task.id} onClick={() => void patchTask(task, { action: 'cancel' }, '宣传任务已取消')}>取消</button> : null}
+                    {canClose ? <button type="button" className="btn btn-secondary mkt-btn-sm" disabled={busyId === task.id} onClick={() => void patchTask(task, { action: 'close' }, '宣传任务已直接关闭')}>直接关闭</button> : null}
+                    {canReopen ? <button type="button" className="btn btn-secondary mkt-btn-sm" disabled={busyId === task.id} onClick={() => void patchTask(task, { action: 'reopen' }, '宣传任务已重开')}>重开</button> : null}
+                  </div>
+                </div>
+                {task.detail ? <div className="mkt-notes">{task.detail}</div> : null}
+                <div className="mkt-meta-grid">
+                  <div><span>关联选题</span><strong>{task.topic_title || '—'}</strong></div>
+                  <div><span>关联模板</span><strong>{task.template_name || '—'}</strong></div>
+                  <div><span>渠道码</span><strong>{task.channel_code ? `${task.channel_code}${task.channel_campaign ? ` · ${task.channel_campaign}` : ''}` : '—'}</strong></div>
+                  <div><span>创建人 / 时间</span><strong>{task.created_by_name || task.created_by || '—'} · {formatDateTime(task.created_at)}</strong></div>
+                </div>
+                {task.submit_note || task.evidence ? (
+                  <div className="mkt-submit-box">
+                    <div><strong>成果说明：</strong>{task.submit_note || '—'}</div>
+                    <div><strong>核查凭据：</strong>{task.evidence || '—'}</div>
+                    <div className="mkt-caption">提交人：{task.submitted_by_name || task.submitted_by || '—'} · {task.submitted_at ? formatDateTime(task.submitted_at) : '—'}</div>
+                  </div>
+                ) : null}
+                {task.review_note ? (
+                  <div className={`mkt-review-box${task.status === 'done' ? ' is-ok' : ' is-returned'}`}>
+                    {task.status === 'done' ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                    <div><strong>验收意见：</strong>{task.review_note}{task.reviewed_by_name ? `（${task.reviewed_by_name} · ${task.reviewed_at ? formatDateTime(task.reviewed_at) : ''}）` : ''}</div>
+                  </div>
+                ) : null}
+                {task.review_note && task.status === 'done' ? null : null}
+                <CommentThread data={data} targetType="task" targetId={task.id} onChanged={onChanged} toast={toast} />
+              </article>
+            );
+          })}
+        </div>
+      )}
+      {formOpen ? <TaskFormModal data={data} task={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+      {submitTask ? <SubmitModal data={data} task={submitTask} onClose={() => setSubmitTask(null)} onChanged={onChanged} toast={toast} /> : null}
+      {reviewTask ? <ReviewModal task={reviewTask} onClose={() => setReviewTask(null)} onChanged={onChanged} toast={toast} /> : null}
+    </div>
+  );
+}
+
+/* ------------------------------ 业务知识 Tab ------------------------------ */
+
+function KnowledgeTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn }) {
+  const [category, setCategory] = useState('all');
+  const [line, setLine] = useState('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<MarketingKnowledge | null>(null);
+  const items = data.knowledge.filter((item) => (category === 'all' || item.category === category) && (line === 'all' || item.business_line === line));
+  return (
+    <div className="mkt-tab-body">
+      <div className="mkt-toolbar">
+        <div className="mkt-toolbar-left">
+          <select className="input mkt-filter" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="知识分类筛选">
+            <option value="all">全部分类</option>
+            {data.meta.knowledgeCategories.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select className="input mkt-filter" value={line} onChange={(e) => setLine(e.target.value)} aria-label="业务线筛选">
+            <option value="all">全部业务线</option>
+            {data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="mkt-toolbar-right">
+          <ExportLinks resources={[{ resource: 'knowledge', label: '业务知识' }]} />
+          {data.actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => { setEditing(null); setFormOpen(true); }}><Plus size={14} />新增业务知识</button> : null}
+        </div>
+      </div>
+      {items.length === 0 ? <EmptyState icon={<BookOpen size={22} />} title="暂无业务知识" description="业务知识种子含四赛道关键词/痛点/卖点与 28 度产品/课程/水质/师资/常见问题/合规词。" /> : (
+        <div className="mkt-card-grid-2">
+          {items.map((item) => (
+            <article className="card mkt-item-card" key={item.id}>
+              <div className="mkt-item-head">
+                <div className="mkt-item-title">
+                  <h3>{item.title}</h3>
+                  <div className="mkt-badges">
+                    <Badge tone={item.category === '四赛道' ? 'info' : 'neutral'}>{item.category}</Badge>
+                    <Badge tone="neutral">{lineLabel(item.business_line)}</Badge>
+                    {item.status !== 'active' ? <Badge tone="warn">{item.status === 'draft' ? '草稿' : '已归档'}</Badge> : null}
+                  </div>
+                </div>
+                {data.actor.canEdit ? <div className="mkt-item-actions"><button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(item); setFormOpen(true); }}><Pencil size={13} />编辑</button></div> : null}
+              </div>
+              <div className="mkt-knowledge-content">{item.content}</div>
+              <div className="mkt-caption">来源：{item.source || '—'} · 更新：{item.updated_by || '—'} · {formatDateTime(item.updated_at)}</div>
+            </article>
+          ))}
+        </div>
+      )}
+      {formOpen ? <KnowledgeFormModal data={data} item={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+    </div>
+  );
+}
+
+/* ------------------------------ 主页面 ------------------------------ */
+
+export default function MarketingPage() {
+  const toast = useToast();
+  const [data, setData] = useState<MarketingBootstrap | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState<TabKey>(() => {
+    const query = new URLSearchParams(window.location.search).get('tab');
+    return TAB_DEFS.some((item) => item.key === query) ? query as TabKey : 'workbench';
+  });
+  const [topicForm, setTopicForm] = useState(false);
+  const [taskForm, setTaskForm] = useState<{ presetTemplateId?: string } | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configVersion, setConfigVersion] = useState(0);
+
+  const load = useCallback(async (silent = false) => {
+    if (silent) setRefreshing(true); else setLoading(true);
+    try {
+      const result = await marketingApi.bootstrap();
+      setData(result);
+      setError('');
+    } catch (requestError) {
+      setError(errorText(requestError, '营销增长中心数据加载失败'));
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(false); }, [load]);
+
+  const onChanged = useCallback(async () => {
+    try {
+      const result = await marketingApi.bootstrap();
+      setData(result);
+    } catch { /* 静默刷新失败保留旧数据 */ }
+  }, []);
+
+  if (loading && !data) {
+    return (
+      <div className="mkt-page">
+        <PageHeader title="营销增长" subtitle="正在加载选题库、对标账号、内容模板、宣传任务与业务知识…" />
+        <div className="card"><SkeletonRows rows={6} /></div>
+      </div>
+    );
+  }
+  if (error && !data) {
+    return (
+      <div className="mkt-page">
+        <PageHeader title="营销增长" actions={<button type="button" className="btn btn-secondary" onClick={() => void load(false)}><RefreshCw size={15} />重试</button>} />
+        <div className="card"><div className="field-error">{error}</div></div>
+      </div>
+    );
+  }
+  if (!data) return null;
+
+  const tabCount = (key: TabKey): number | undefined => {
+    if (key === 'topics') return data.topics.length;
+    if (key === 'benchmarks') return data.benchmarks.length;
+    if (key === 'templates') return data.templates.length;
+    if (key === 'tasks') return data.tasks.filter((task) => ['draft', 'open', 'pending_review'].includes(task.status)).length;
+    if (key === 'knowledge') return data.knowledge.length;
+    return undefined;
+  };
+
+  return (
+    <div className="mkt-page">
+      <PageHeader
+        title="营销增长"
+        subtitle={<>
+          {data.actor.name} · {data.actor.roleLabel}
+          {data.actor.role === 'manager' ? ` · ${data.actor.departmentLabel}` : ''}
+          {data.actor.isMarketing ? '（可编辑营销公共库）' : ''} · {data.config.weightLabel}
+        </>}
+        actions={<>
+          <button type="button" className="btn btn-secondary" disabled={refreshing} onClick={() => void load(true)}>
+            <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />刷新
+          </button>
+          <a className="btn btn-secondary" href={marketingApi.exportUrl('all', 'json')} download><Download size={15} />导出全部 JSON</a>
+        </>}
+      />
+      <div className="mkt-tabs" role="tablist" aria-label="营销增长中心导航">
+        {TAB_DEFS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            className={`mkt-tab${tab === item.key ? ' active' : ''}`}
+            onClick={() => setTab(item.key)}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+            {typeof tabCount(item.key) === 'number' ? <em>{tabCount(item.key)}</em> : null}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'workbench' ? (
+        <WorkbenchTab
+          data={data}
+          onOpenTab={setTab}
+          onNewTopic={() => setTopicForm(true)}
+          onNewTask={() => setTaskForm({})}
+          onOpenConfig={() => setConfigOpen(true)}
+        />
+      ) : null}
+      {tab === 'topics' ? <TopicsTab data={data} onChanged={onChanged} toast={toast} /> : null}
+      {tab === 'benchmarks' ? <BenchmarksTab data={data} onChanged={onChanged} toast={toast} /> : null}
+      {tab === 'templates' ? <TemplatesTab data={data} onChanged={onChanged} toast={toast} onUseTemplate={(templateId) => setTaskForm({ presetTemplateId: templateId })} /> : null}
+      {tab === 'tasks' ? <TasksTab data={data} onChanged={onChanged} toast={toast} /> : null}
+      {tab === 'knowledge' ? <KnowledgeTab data={data} onChanged={onChanged} toast={toast} /> : null}
+
+      {topicForm ? <TopicFormModal data={data} topic={null} onClose={() => setTopicForm(false)} onChanged={onChanged} toast={toast} /> : null}
+      {taskForm ? <TaskFormModal key={configVersion} data={data} task={null} presetTemplateId={taskForm.presetTemplateId} onClose={() => { setTaskForm(null); setConfigVersion((v) => v + 1); }} onChanged={onChanged} toast={toast} /> : null}
+      {configOpen ? <ConfigModal data={data} onClose={() => setConfigOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+    </div>
+  );
+}

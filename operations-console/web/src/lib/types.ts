@@ -1,4 +1,4 @@
-export type Role = 'admin' | 'coach' | 'manager';
+export type Role = 'admin' | 'coach' | 'manager' | 'marketing';
 
 export interface AuthUser {
   id: string;
@@ -6,6 +6,9 @@ export interface AuthUser {
   role: Role;
   isAdmin: boolean;
   isManager?: boolean;
+  isMarketing?: boolean;
+  department?: string;
+  departmentLabel?: string;
   phoneMask: string;
   isDefaultPassword: boolean;
 }
@@ -611,4 +614,294 @@ export interface AdvisorJobView {
   completedAt?: string | null;
   error?: string;
   retryable?: boolean;
+}
+
+/* ------------------------------ 营销增长中心（S7 · P1 MVP） ------------------------------ */
+export type MarketingBusinessLine = 'huiji' | 'yongxun' | 'general';
+export type MarketingLowFanStatus = 'low_fan_verified' | 'pending_verify' | 'not_qualified';
+export type MarketingTaskStatus = 'draft' | 'open' | 'pending_review' | 'done' | 'canceled' | 'discarded';
+
+export interface MarketingThresholds {
+  fansMax: number;
+  fansPreferredMax: number;
+  likesMin: number;
+  withinDays: number;
+}
+
+export interface MarketingWeights {
+  replicability: number;
+  businessRelevance: number;
+  leadValue: number;
+  contentPerformance: number;
+  productionEase: number;
+  timeliness: number;
+}
+
+export interface MarketingScoreDimension {
+  key: string;
+  label: string;
+  weight: number;
+  score?: number;
+  weighted?: number;
+}
+
+export interface MarketingScoreBreakdown {
+  scores: Record<string, number>;
+  weights: Partial<MarketingWeights>;
+  weighted: Record<string, number>;
+  total: number;
+  weightLabel: string;
+  dimensions: MarketingScoreDimension[];
+}
+
+export interface MarketingScoringConfig {
+  thresholds: MarketingThresholds;
+  weights: MarketingWeights;
+  weightLabel: string;
+  dimensions: MarketingScoreDimension[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface MarketingOption {
+  value: string;
+  label: string;
+}
+
+export interface MarketingMeta {
+  weightLabel: string;
+  defaultThresholds: MarketingThresholds;
+  defaultWeights: MarketingWeights;
+  businessLines: MarketingOption[];
+  platforms: MarketingOption[];
+  templatePlatforms: MarketingOption[];
+  templateFormats: string[];
+  knowledgeCategories: string[];
+  topicSourceTypes: string[];
+  topicStatuses: MarketingOption[];
+  benchmarkSources: string[];
+  scoreDimensions: MarketingScoreDimension[];
+}
+
+export interface MarketingActor {
+  id: string;
+  name: string;
+  role: Role;
+  roleLabel: string;
+  isAdmin: boolean;
+  isManager: boolean;
+  isMarketing: boolean;
+  department: MarketingBusinessLine;
+  departmentLabel: string;
+  canEdit: boolean;
+  canManageConfig: boolean;
+  canReview: boolean;
+}
+
+export interface MarketingCountHistory {
+  captured_at: string;
+  captured_by: string;
+  captured_by_name?: string;
+  author_fans: number | string | null;
+  likes: number | string | null;
+  collects: number | string | null;
+  comments_count: number | string | null;
+  evidence_note: string;
+}
+
+export interface MarketingTopic {
+  id: string;
+  title: string;
+  source_type: string;
+  platform: string;
+  platform_item_id: string;
+  source_url: string;
+  author_name: string;
+  author_fans: number | string | null;
+  likes: number | string | null;
+  collects: number | string | null;
+  comments_count: number | string | null;
+  publish_date: string;
+  captured_at: string;
+  captured_by: string;
+  captured_by_name: string;
+  evidence_note: string;
+  notes: string;
+  business_line: MarketingBusinessLine;
+  status: string;
+  scores?: Record<string, number> | null;
+  score_total: number;
+  score_breakdown: MarketingScoreBreakdown | null;
+  weight_label: string;
+  fans_status: 'verified' | 'pending_verify' | 'missing';
+  low_fan_status: MarketingLowFanStatus;
+  low_fan_verified: boolean;
+  low_fan_label: string;
+  low_fan_reasons: string[];
+  low_fan_ratio: number | null;
+  is_preferred: boolean;
+  is_zero_fans: boolean;
+  days_since_publish: number | null;
+  count_history: MarketingCountHistory[];
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketingBenchmark {
+  id: string;
+  platform: string;
+  account_name: string;
+  account_id: string;
+  url: string;
+  followers: number | string | null;
+  likes_total: number | string | null;
+  followers_status: 'verified' | 'pending_verify' | 'missing';
+  followers_label: string;
+  category: string;
+  business_line: MarketingBusinessLine;
+  notes: string;
+  source: string;
+  last_checked_at: string;
+  evidence_url: string;
+  captured_by: string;
+  captured_by_name: string;
+  captured_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketingTemplate {
+  id: string;
+  name: string;
+  platform: string;
+  format: string;
+  business_line: MarketingBusinessLine;
+  status: string;
+  structure: Record<string, unknown>;
+  body_md: string;
+  source_asset: string;
+  updated_by: string;
+  updated_at: string;
+  created_at?: string;
+}
+
+export interface MarketingKnowledge {
+  id: string;
+  category: string;
+  title: string;
+  content: string;
+  source: string;
+  business_line: MarketingBusinessLine;
+  status: string;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface MarketingChannel {
+  code: string;
+  campaign: string;
+  platform: string;
+  department: MarketingBusinessLine;
+  active: boolean;
+  task_id: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketingTask {
+  id: string;
+  title: string;
+  detail: string;
+  status: MarketingTaskStatus;
+  visibility: 'team' | 'director_only';
+  due_date: string | null;
+  department: MarketingBusinessLine;
+  department_label: string;
+  topic_id: string;
+  topic_title: string;
+  template_id: string;
+  template_name: string;
+  channel_code: string;
+  channel_campaign: string;
+  assignee_user_id: string;
+  source_type: 'marketing';
+  source_title: string;
+  submit_note: string;
+  evidence: string;
+  submitted_by: string | null;
+  submitted_by_name: string;
+  submitted_at: string | null;
+  review_note: string;
+  reviewed_by: string | null;
+  reviewed_by_name: string;
+  reviewed_at: string | null;
+  closed_at: string | null;
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+  is_overdue: boolean;
+  isOverdue: boolean;
+}
+
+export interface MarketingComment {
+  id: string;
+  target_type: 'topic' | 'task' | 'template' | 'benchmark';
+  target_id: string;
+  author_id: string;
+  author_name: string;
+  author_role: Role;
+  department: MarketingBusinessLine;
+  body: string;
+  created_at: string;
+}
+
+export interface MarketingTaskCounts {
+  draft: number;
+  open: number;
+  pendingReview: number;
+  done: number;
+  canceled: number;
+  overdue: number;
+  total: number;
+}
+
+export interface MarketingOverview {
+  counts: {
+    topics: number;
+    lowFanVerified: number;
+    pendingVerify: number;
+    preferred: number;
+    notQualified: number;
+    benchmarks: number;
+    templates: number;
+    knowledge: number;
+    comments: number;
+  } & MarketingTaskCounts;
+  recommended: MarketingTopic[];
+  pendingVerifyTopics: MarketingTopic[];
+  pendingReviewTasks: MarketingTask[];
+  openTasks: MarketingTask[];
+}
+
+export interface MarketingBootstrap {
+  actor: MarketingActor;
+  config: MarketingScoringConfig;
+  meta: MarketingMeta;
+  topics: MarketingTopic[];
+  benchmarks: MarketingBenchmark[];
+  templates: MarketingTemplate[];
+  tasks: MarketingTask[];
+  knowledge: MarketingKnowledge[];
+  comments: MarketingComment[];
+  channels: MarketingChannel[];
+  overview: MarketingOverview;
+  taskCounts: MarketingTaskCounts;
+}
+
+export interface MarketingCommentListResponse {
+  items: MarketingComment[];
 }

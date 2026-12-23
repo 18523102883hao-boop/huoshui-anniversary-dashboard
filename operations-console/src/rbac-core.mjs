@@ -36,36 +36,121 @@ export function isVenueManagerActor(actor) {
   return isAdminActor(actor) || isManagerActor(actor);
 }
 
+export function isMarketingActor(actor) {
+  return Boolean(actor) && !isAdminActor(actor) && !isManagerActor(actor) && actor.role === 'marketing';
+}
+
+/** 业务部门：会籍 huiji / 泳训 yongxun / 通用 general */
+export const DEPARTMENTS = Object.freeze(['huiji', 'yongxun', 'general']);
+export const DEPARTMENT_LABELS = Object.freeze({ huiji: '会籍部', yongxun: '泳训部', general: '通用' });
+
+/** 归一化部门值（兼容中文与大小写别名）；无法识别时返回 'general' */
+export function normalizeDepartment(value) {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (['huiji', '会籍', '会籍部', 'hj'].includes(text)) return 'huiji';
+  if (['yongxun', '泳训', '泳训部', 'yx'].includes(text)) return 'yongxun';
+  return 'general';
+}
+
+export function departmentLabel(value) {
+  return DEPARTMENT_LABELS[normalizeDepartment(value)] || DEPARTMENT_LABELS.general;
+}
+
+/**
+ * 解析经理部门映射配置（WEB_MANAGER_DEPARTMENTS）：
+ * 支持 "phone=huiji,phone2=yongxun" 数组/字符串，或 { phone: 'huiji' } 对象。
+ * 映射只来自部署环境配置，绝不在代码里硬编码具体人员或手机号。
+ */
+export function parseManagerDepartments(raw) {
+  const entries = new Map();
+  const put = (key, value) => {
+    const phone = normalizePhone(key);
+    if (!phone || !/^\d{6,15}$/.test(phone)) return;
+    entries.set(phone, normalizeDepartment(value));
+  };
+  if (raw instanceof Map) {
+    for (const [key, value] of raw) put(key, value);
+    return entries;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const text = String(item ?? '').trim();
+      const index = text.search(/[=:]/);
+      if (index > 0) put(text.slice(0, index), text.slice(index + 1));
+    }
+    return entries;
+  }
+  if (raw && typeof raw === 'object') {
+    for (const [key, value] of Object.entries(raw)) put(key, value);
+    return entries;
+  }
+  for (const part of String(raw ?? '').split(',')) {
+    const text = part.trim();
+    const index = text.search(/[=:]/);
+    if (index > 0) put(text.slice(0, index), text.slice(index + 1));
+  }
+  return entries;
+}
+
+/** 解析经理所属部门：未配置时默认 general（仅可见通用内容） */
+export function resolveManagerDepartment(phone, managerDepartments = null) {
+  const normalized = normalizePhone(phone);
+  if (!normalized) return 'general';
+  let entries = managerDepartments;
+  if (!(entries instanceof Map)) entries = parseManagerDepartments(entries);
+  return entries.get(normalized) || 'general';
+}
+
 /**
  * 网页端角色判定（与微信小程序 users 文档彻底解耦）：
  * 1. 命中 WEB_ADMIN_PHONES → 'admin'
  * 2. 否则若命中 WEB_MANAGER_PHONES 或 auth.webRole === 'manager' 或 user.role === 'manager' → 'manager'
  *    （即使 CloudBase users 文档里 isAdmin === true 也不提升为 admin，避免改动小程序身份）
- * 3. 否则按原逻辑：user.isAdmin === true || user.role === 'admin' → 'admin'，其余 → 'coach'
+ * 3. 否则若命中 WEB_MARKETING_PHONES 或 webRole/role === 'marketing' → 'marketing'
+ * 4. 否则按原逻辑：user.isAdmin === true || user.role === 'admin' → 'admin'，其余 → 'coach'
  */
-export function resolveWebRole({ user = null, auth = null, adminPhones = null, managerPhones = null } = {}) {
+export function resolveWebRole({ user = null, auth = null, adminPhones = null, managerPhones = null, marketingPhones = null } = {}) {
   const phone = normalizePhone(user?.phone || auth?.phone || '');
-  const adminSet = adminPhones instanceof Set
-    ? adminPhones
-    : new Set((Array.isArray(adminPhones) ? adminPhones : []).map(normalizePhone).filter(Boolean));
-  const managerSet = managerPhones instanceof Set
-    ? managerPhones
-    : new Set((Array.isArray(managerPhones) ? managerPhones : []).map(normalizePhone).filter(Boolean));
+  const toSet = (value, transform) => value instanceof Set
+    ? value
+    : new Set((Array.isArray(value) ? value : []).map(transform).filter(Boolean));
+  const adminSet = toSet(adminPhones, normalizePhone);
+  const managerSet = toSet(managerPhones, normalizePhone);
+  const marketingSet = toSet(marketingPhones, normalizePhone);
 
   if (phone && adminSet.has(phone)) return 'admin';
-  const authWebRole = String(auth?.webRole || user?.webRole || '').trim().toLowerCase();
-  if ((phone && managerSet.has(phone)) || authWebRole === 'manager' || user?.role === 'manager') {
+  const webRole = String(auth?.webRole || user?.webRole || '').trim().toLowerCase();
+  if ((phone && managerSet.has(phone)) || webRole === 'manager' || user?.role === 'manager') {
     return 'manager';
+  }
+  if ((phone && marketingSet.has(phone)) || webRole === 'marketing' || user?.role === 'marketing') {
+    return 'marketing';
   }
   if (user?.isAdmin === true || user?.role === 'admin') return 'admin';
   return 'coach';
 }
 
-/** 归一化业务角色：admin / manager / coach */
+/** 归一化业务角色：admin / manager / marketing / coach */
 export function normalizeActorRole(actor) {
   if (isAdminActor(actor)) return 'admin';
   if (isManagerActor(actor)) return 'manager';
+  if (isMarketingActor(actor)) return 'marketing';
   return 'coach';
+}
+
+/** 营销增长中心：总监、经理、市场部同事可用；教练一律 403 */
+export function canUseMarketingCenter(actor) {
+  return Boolean(actor) && (isAdminActor(actor) || isManagerActor(actor) || isMarketingActor(actor));
+}
+
+/** 麦田发布台（/social-media）：为营销闭环允许市场部同事访问；教练仍 403 */
+export function canAccessSocialMediaConsole(actor) {
+  return canUseMarketingCenter(actor);
+}
+
+/** 是否可编辑营销公共库（选题/对标/模板/知识/宣传任务/渠道码）：总监与市场部同事 */
+export function canEditMarketingLibrary(actor) {
+  return Boolean(actor) && (isAdminActor(actor) || isMarketingActor(actor));
 }
 
 /** 业务模块（体测总览 / 体测中心 / 学员名册）允许馆长、经理与教练使用（教练严格行级隔离） */
@@ -83,9 +168,9 @@ export function canUsePerformanceBoard(actor) {
   return isAdminActor(actor) || isManagerActor(actor);
 }
 
-/** 经理使用初始密码时必须先改密（强制首改），馆长/教练保持原有体验 */
+/** 经理与市场部同事使用初始密码时必须先改密（强制首改），馆长/教练保持原有体验 */
 export function mustChangePasswordBeforeUse(actor) {
-  return isManagerActor(actor) && actor?.isDefaultPassword === true;
+  return (isManagerActor(actor) || isMarketingActor(actor)) && actor?.isDefaultPassword === true;
 }
 
 /** 判定角色是否可见某体测批次（馆长与经理恒可见，普通教练按归属过滤） */

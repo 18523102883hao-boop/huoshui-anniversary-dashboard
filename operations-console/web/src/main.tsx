@@ -6,6 +6,7 @@ import { ToastProvider } from './components/Toast';
 import { App } from './App';
 import './styles/global.css';
 import './styles/s4.css';
+import './styles/marketing.css';
 
 /**
  * 使用 HashRouter 的原因：产物以相对路径 base './' 打包，

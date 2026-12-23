@@ -1,7 +1,7 @@
 import { StoreError } from './store-utils.mjs';
 
 export const TASK_VISIBILITIES = Object.freeze(['team', 'director_only']);
-export const TASK_SOURCE_TYPES = Object.freeze(['getnote', 'local_whisper', 'manual', 'chat']);
+export const TASK_SOURCE_TYPES = Object.freeze(['getnote', 'local_whisper', 'manual', 'chat', 'marketing']);
 export const TASK_STATUSES = Object.freeze(['draft', 'open', 'pending_review', 'done', 'canceled', 'discarded']);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
