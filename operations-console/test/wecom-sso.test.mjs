@@ -59,7 +59,7 @@ function buildSeed() {
   };
 }
 
-test('wecom-sso: state 签名、5 分钟过期、防 CSRF 恒定比对与一次性防重放', () => {
+test('wecom-sso: state 官方字母数字规范、5 分钟过期、防 CSRF 恒定比对与一次性防重放', () => {
   let now = 1_700_000_000_000;
   const sso = createWecomSso({
     corpId: CORP_ID,
@@ -75,24 +75,100 @@ test('wecom-sso: state 签名、5 分钟过期、防 CSRF 恒定比对与一次�
   assert.equal(isWecomUserAgent(CHROME_UA), false);
 
   const issued = sso.issueState();
-  // Cookie 与 query 不一致 -> CSRF 拒绝
+  // 企微网页授权 state 规范：仅 [0-9a-zA-Z]、不超过 128 字节、不含点号/编码字符
+  assert.match(issued.state, /^[0-9a-zA-Z]+$/);
+  assert.match(issued.state, /^[0-9a-f]+$/);
+  assert.ok(Buffer.byteLength(issued.state, 'utf8') <= 128);
+  assert.equal(issued.state.length, 108);
+  assert.equal(issued.state.includes('.'), false);
+  assert.equal(issued.state, encodeURIComponent(issued.state));
+  assert.equal(issued.iat, now);
+  assert.equal(issued.exp, now + 5 * 60 * 1000);
+  assert.equal(issued.state.startsWith(issued.nonce), true);
+  assert.match(issued.nonce, /^[0-9a-f]{32}$/);
+  // buildAuthorizeUrl 原样携带合法 state，无需转义
+  assert.equal(new URL(sso.buildAuthorizeUrl(issued.state)).searchParams.get('state'), issued.state);
+
+  // Cookie 与 query 不一致（含两个都是合法 state 但配对不同）-> CSRF 拒绝，且不消耗任何 state
+  const other = sso.issueState();
   assert.deepEqual(sso.verifyState({ queryState: issued.state, cookieState: issued.state + 'x' }), { valid: false, reason: 'mismatch' });
   assert.deepEqual(sso.verifyState({ queryState: issued.state, cookieState: '' }), { valid: false, reason: 'missing' });
-  // 篡改签名 -> 拒绝
-  const tampered = issued.state.slice(0, -2) + (issued.state.endsWith('aa') ? 'bb' : 'aa');
-  assert.deepEqual(sso.verifyState({ queryState: tampered, cookieState: tampered }), { valid: false, reason: 'signature' });
+  assert.deepEqual(sso.verifyState({ queryState: '', cookieState: issued.state }), { valid: false, reason: 'missing' });
+  assert.deepEqual(sso.verifyState({ queryState: issued.state, cookieState: other.state }), { valid: false, reason: 'mismatch' });
 
-  // 首次校验通过
+  // 篡改 nonce / 过期时间 / 签名 -> 签名校验拒绝；旧版含点号格式与非字母数字 -> malformed
+  const flipAt = (index) => issued.state.slice(0, index) + (issued.state[index] === '0' ? '1' : '0') + issued.state.slice(index + 1);
+  const tamperedSig = issued.state.slice(0, -2) + (issued.state.endsWith('aa') ? 'bb' : 'aa');
+  assert.deepEqual(sso.verifyState({ queryState: tamperedSig, cookieState: tamperedSig }), { valid: false, reason: 'signature' });
+  const tamperedNonce = flipAt(0);
+  assert.deepEqual(sso.verifyState({ queryState: tamperedNonce, cookieState: tamperedNonce }), { valid: false, reason: 'signature' });
+  const tamperedExp = flipAt(32);
+  assert.deepEqual(sso.verifyState({ queryState: tamperedExp, cookieState: tamperedExp }), { valid: false, reason: 'signature' });
+  // 未知 state（形状合法但从未签发）-> 拒绝
+  const unknown = '0123456789abcdef'.repeat(6) + '0123456789ab';
+  assert.equal(unknown.length, 108);
+  assert.equal(unknown === issued.state || unknown === other.state, false);
+  assert.deepEqual(sso.verifyState({ queryState: unknown, cookieState: unknown }), { valid: false, reason: 'signature' });
+  // 旧版含点号 base64url.signature（>128 字节、非字母数字）-> malformed
+  const legacy = `${Buffer.from(JSON.stringify({ v: 1, n: issued.nonce, iat: issued.iat, exp: issued.exp })).toString('base64url')}.${'A'.repeat(43)}`;
+  assert.ok(Buffer.byteLength(legacy, 'utf8') > 128);
+  assert.deepEqual(sso.verifyState({ queryState: legacy, cookieState: legacy }), { valid: false, reason: 'malformed' });
+  assert.deepEqual(sso.verifyState({ queryState: `${'a'.repeat(107)}!`, cookieState: `${'a'.repeat(107)}!` }), { valid: false, reason: 'malformed' });
+  assert.deepEqual(sso.verifyState({ queryState: 'a'.repeat(129), cookieState: 'a'.repeat(129) }), { valid: false, reason: 'malformed' });
+
+  // 失败校验不消耗 state：使用正确 Cookie 首次校验仍通过
   const first = sso.verifyState({ queryState: issued.state, cookieState: issued.state });
   assert.equal(first.valid, true);
   assert.equal(first.nonce, issued.nonce);
   // 同 state 重放 -> 拒绝
   assert.deepEqual(sso.verifyState({ queryState: issued.state, cookieState: issued.state }), { valid: false, reason: 'replayed' });
+  // 另一个 state 未受重放记录影响，仍可首次通过
+  assert.equal(sso.verifyState({ queryState: other.state, cookieState: other.state }).valid, true);
 
-  // 超过 5 分钟过期 -> 拒绝
-  const expiring = sso.issueState();
-  now += 5 * 60 * 1000 + 1;
-  assert.deepEqual(sso.verifyState({ queryState: expiring.state, cookieState: expiring.state }), { valid: false, reason: 'expired' });
+  // 5 分钟内有效，到达过期时刻起拒绝
+  const almostExpired = sso.issueState();
+  now += 5 * 60 * 1000 - 1;
+  assert.equal(sso.verifyState({ queryState: almostExpired.state, cookieState: almostExpired.state }).valid, true);
+  const atBoundary = sso.issueState();
+  now = atBoundary.exp;
+  assert.deepEqual(sso.verifyState({ queryState: atBoundary.state, cookieState: atBoundary.state }), { valid: false, reason: 'expired' });
+  const pastDue = sso.issueState();
+  now = pastDue.exp + 1;
+  assert.deepEqual(sso.verifyState({ queryState: pastDue.state, cookieState: pastDue.state }), { valid: false, reason: 'expired' });
+});
+
+test('wecom-sso: 连续/并发签发 state 互不冲突，各自只能使用一次', () => {
+  const now = 1_700_000_000_000;
+  const sso = createWecomSso({
+    corpId: CORP_ID,
+    agentId: AGENT_ID,
+    appSecret: FAKE_WECOM_SECRET,
+    secret: CONSOLE_SECRET,
+    publicOrigin: 'https://www.cqbuddy.com',
+    now: () => now
+  });
+  // 同一毫秒内连续签发（如并发请求同一时间片）state 与 nonce 均不重复
+  const issued = Array.from({ length: 256 }, () => sso.issueState());
+  assert.equal(new Set(issued.map((item) => item.state)).size, issued.length);
+  assert.equal(new Set(issued.map((item) => item.nonce)).size, issued.length);
+  for (const item of issued) {
+    assert.match(item.state, /^[0-9a-zA-Z]{1,128}$/);
+    assert.match(item.state, /^[0-9a-f]{108}$/);
+    assert.equal(Buffer.byteLength(item.state, 'utf8') <= 128, true);
+    assert.equal(item.iat, now);
+    assert.equal(item.exp, now + 5 * 60 * 1000);
+  }
+  // 乱序首验全部通过，互不干扰
+  const shuffled = issued.slice().reverse();
+  for (const item of shuffled) {
+    const checked = sso.verifyState({ queryState: item.state, cookieState: item.state });
+    assert.equal(checked.valid, true);
+    assert.equal(checked.nonce, item.nonce);
+  }
+  // 之后全部重放均被拒绝
+  for (const item of issued) {
+    assert.deepEqual(sso.verifyState({ queryState: item.state, cookieState: item.state }), { valid: false, reason: 'replayed' });
+  }
 });
 
 test('wecom-sso: 受信任 Origin 严格校验防开放重定向，未配齐 env 返回 null', () => {
@@ -462,6 +538,11 @@ test('BFF 全链路：企微静默免登、防开放重定向、总监 report_on
     assert.equal(loc.searchParams.get('scope'), 'snsapi_base');
     const state = loc.searchParams.get('state');
     assert.ok(state);
+    // 企微官方 state 规范：仅 [0-9a-zA-Z]、≤128 字节、无点号，Cookie 与 query 原样一致
+    assert.match(state, /^[0-9a-zA-Z]+$/);
+    assert.match(state, /^[0-9a-f]{108}$/);
+    assert.equal(Buffer.byteLength(state, 'utf8') <= 128, true);
+    assert.equal(state.includes('.'), false);
 
     const startCookies = ssoStartRes.headers.getSetCookie();
     const stateCookieHeader = startCookies.find((c) => c.startsWith(`${WECOM_STATE_COOKIE}=`)) || '';
@@ -469,6 +550,7 @@ test('BFF 全链路：企微静默免登、防开放重定向、总监 report_on
     assert.match(stateCookieHeader, /SameSite=Lax/i);
     assert.match(stateCookieHeader, /Secure/i);
     assert.match(stateCookieHeader, /Path=\/assessment(?:;|$)/i);
+    assert.equal(stateCookieHeader.startsWith(`${WECOM_STATE_COOKIE}=${state};`), true);
     const stateCookieVal = extractCookieValue(startCookies, WECOM_STATE_COOKIE);
     assert.equal(stateCookieVal, state);
 
@@ -502,7 +584,26 @@ test('BFF 全链路：企微静默免登、防开放重定向、总监 report_on
     assert.equal((await runCallbackWithFreshState('code_inactive')).headers.get('location'), '/assessment/report?sso_error=member_inactive');
     assert.equal((await runCallbackWithFreshState('code_unmatched')).headers.get('location'), '/assessment/report?sso_error=staff_unmatched');
 
-    // 5. 总监本人（u_admin）通过企微免登 -> 拿到 report_only 会话
+    // 5. 回调 query 与浏览器 Cookie 中的 state 不一致（另一个新签发 state）-> 拒绝且不消耗原 state
+    const mismatchStart = await fetch(`${base}/assessment/api/auth/wecom/start`, {
+      redirect: 'manual',
+      headers: { 'User-Agent': WECOM_UA, 'X-Forwarded-Proto': 'https' }
+    });
+    assert.equal(mismatchStart.status, 302);
+    const otherState = new URL(mismatchStart.headers.get('location') || '').searchParams.get('state');
+    assert.notEqual(otherState, state);
+    const mismatchCb = await fetch(`${base}/assessment/api/auth/wecom/callback?code=code_admin&state=${encodeURIComponent(state)}`, {
+      redirect: 'manual',
+      headers: {
+        'X-Forwarded-Proto': 'https',
+        cookie: `${WECOM_STATE_COOKIE}=${encodeURIComponent(otherState)}`
+      }
+    });
+    assert.equal(mismatchCb.status, 302);
+    assert.equal(mismatchCb.headers.get('location'), '/assessment/report?sso_error=state_invalid');
+    assert.match(mismatchCb.headers.getSetCookie().join('\n'), /ac_wecom_state=;.*Max-Age=0/i);
+
+    // 6. 总监本人（u_admin）通过企微免登 -> 拿到 report_only 会话
     const adminSsoCb = await fetch(`${base}/assessment/api/auth/wecom/callback?code=code_admin&state=${encodeURIComponent(state)}`, {
       redirect: 'manual',
       headers: {
@@ -609,7 +710,7 @@ test('BFF 全链路：企微静默免登、防开放重定向、总监 report_on
     assert.equal(logoutRes.status, 200);
     assert.match(logoutRes.headers.getSetCookie().join('\n'), /Path=\/assessment/i);
 
-    // 6. 完整账号密码登录（full 会话）完全不受影响，所有管理中枢接口正常 200
+    // 7. 完整账号密码登录（full 会话）完全不受影响，所有管理中枢接口正常 200
     const fullLogin = await fetch(`${base}/assessment/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -622,7 +723,7 @@ test('BFF 全链路：企微静默免登、防开放重定向、总监 report_on
     assert.equal((await fetch(`${base}/assessment/api/tv/devices`, { headers: { cookie: fullCookie } })).status, 200);
     assert.equal((await fetch(`${base}/assessment/api/report`, { headers: { cookie: fullCookie } })).status, 200);
 
-    // 7. 初始密码（未改密）账号在企微 UA 下用账号密码登录报表页 -> 同样发 400 天报单会话（不是 12 小时普通会话）
+    // 8. 初始密码（未改密）账号在企微 UA 下用账号密码登录报表页 -> 同样发 400 天报单会话（不是 12 小时普通会话）
     const reportLoginRes = await fetch(`${base}/assessment/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'User-Agent': WECOM_UA },

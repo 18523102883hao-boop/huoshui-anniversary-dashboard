@@ -5,7 +5,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
  * 零外部依赖，仅使用 Node 20+ 内置 node:crypto 与全局 fetch。
  * 安全红线：
  * 1. 严禁盲信请求头 Host / X-Forwarded-Host，redirect_uri 必须基于受信任的 publicOrigin 构造；
- * 2. state 使用独立 HMAC 域签名 + 随机 nonce + 5 分钟有效期 + 一次性 Cookie 恒定时间比对防 CSRF 与重放；
+ * 2. state 严格遵循企微网页授权规范：只含 [0-9a-zA-Z]、总长不超过 128 字节（108 位小写十六进制：32 位随机 nonce + 12 位过期时间 + 64 位 HMAC-SHA256 签名），
+ *    使用独立 HMAC 域签名 + 5 分钟有效期 + 一次性 Cookie 恒定时间比对防 CSRF、篡改与重放；
  * 3. access_token 仅驻留内存、提前 300s 刷新、单飞并发锁、40014/42001 自动清缓存重试一次，绝不写入日志。
  */
 
@@ -18,6 +19,13 @@ export const DEFAULT_WECOM_API_BASE = 'https://qyapi.weixin.qq.com';
 export const DEFAULT_WECOM_AUTHORIZE_URL = 'https://open.weixin.qq.com/connect/oauth2/authorize';
 const TOKEN_REFRESH_LEAD_MS = 300 * 1000;
 const TOKEN_EXPIRED_CODES = new Set([40014, 42001]);
+/** 企微网页授权 state 官方上限：仅 [0-9a-zA-Z]，不超过 128 字节 */
+const STATE_MAX_BYTES = 128;
+const STATE_NONCE_HEX_LENGTH = 32;
+const STATE_EXP_HEX_LENGTH = 12;
+const STATE_SIG_HEX_LENGTH = 64;
+const STATE_HEX_LENGTH = STATE_NONCE_HEX_LENGTH + STATE_EXP_HEX_LENGTH + STATE_SIG_HEX_LENGTH;
+const STATE_HMAC_DOMAIN = 'wecom_state:v2:';
 
 export function isWecomUserAgent(userAgent = '') {
   return /wxwork/i.test(String(userAgent || ''));
@@ -62,8 +70,15 @@ function safeEqual(left, right) {
   return timingSafeEqual(a, b);
 }
 
-function signState(encoded, secret) {
-  return createHmac('sha256', secret).update(`wecom_state:${encoded}`).digest('base64url');
+function signState(nonce, expHex, secret) {
+  return createHmac('sha256', secret).update(`${STATE_HMAC_DOMAIN}${nonce}:${expHex}`).digest('hex');
+}
+
+function encodeStateExpiry(exp) {
+  if (!Number.isInteger(exp) || exp < 0 || exp > 0xffffffffffff) {
+    throw new RangeError('wecom state expiry out of range');
+  }
+  return exp.toString(16).padStart(STATE_EXP_HEX_LENGTH, '0');
 }
 
 export function wecomStateCookie(state, { secure = true, path = '/assessment', maxAgeSeconds = WECOM_STATE_TTL_MS / 1000 } = {}) {
@@ -141,9 +156,9 @@ export function createWecomSso({
   function issueState() {
     const iat = now();
     const exp = iat + WECOM_STATE_TTL_MS;
-    const nonce = randomBytes(16).toString('hex');
-    const encoded = Buffer.from(JSON.stringify({ v: 1, n: nonce, iat, exp })).toString('base64url');
-    const state = `${encoded}.${signState(encoded, cleanSecret)}`;
+    const nonce = randomBytes(STATE_NONCE_HEX_LENGTH / 2).toString('hex');
+    const expHex = encodeStateExpiry(exp);
+    const state = `${nonce}${expHex}${signState(nonce, expHex, cleanSecret)}`;
     return { state, nonce, iat, exp };
   }
 
@@ -154,39 +169,32 @@ export function createWecomSso({
     if (!safeEqual(queryState, cookieState)) {
       return { valid: false, reason: 'mismatch' };
     }
-    const parts = queryState.split('.');
-    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    if (
+      Buffer.byteLength(queryState, 'utf8') > STATE_MAX_BYTES ||
+      queryState.length !== STATE_HEX_LENGTH ||
+      !/^[0-9a-f]+$/.test(queryState)
+    ) {
       return { valid: false, reason: 'malformed' };
     }
-    const [encoded, signature] = parts;
-    const expectedSig = signState(encoded, cleanSecret);
+    const expEnd = STATE_NONCE_HEX_LENGTH + STATE_EXP_HEX_LENGTH;
+    const nonce = queryState.slice(0, STATE_NONCE_HEX_LENGTH);
+    const expHex = queryState.slice(STATE_NONCE_HEX_LENGTH, expEnd);
+    const signature = queryState.slice(expEnd);
+    const expectedSig = signState(nonce, expHex, cleanSecret);
     if (!safeEqual(signature, expectedSig)) {
       return { valid: false, reason: 'signature' };
     }
-    let decoded;
-    try {
-      decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    } catch {
-      return { valid: false, reason: 'payload' };
-    }
+    const exp = Number.parseInt(expHex, 16);
     const current = now();
-    if (
-      !decoded ||
-      decoded.v !== 1 ||
-      typeof decoded.n !== 'string' ||
-      !/^[0-9a-f]{32}$/.test(decoded.n) ||
-      typeof decoded.exp !== 'number' ||
-      !Number.isFinite(decoded.exp) ||
-      decoded.exp <= current
-    ) {
+    if (!Number.isFinite(exp) || exp <= current) {
       return { valid: false, reason: 'expired' };
     }
     sweepNonces(current);
-    if (usedNonces.has(decoded.n)) {
+    if (usedNonces.has(nonce)) {
       return { valid: false, reason: 'replayed' };
     }
-    usedNonces.set(decoded.n, decoded.exp);
-    return { valid: true, nonce: decoded.n };
+    usedNonces.set(nonce, exp);
+    return { valid: true, nonce };
   }
 
   function buildAuthorizeUrl(state) {
