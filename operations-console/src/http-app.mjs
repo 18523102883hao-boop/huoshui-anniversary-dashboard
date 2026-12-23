@@ -22,8 +22,11 @@ import {
   validateScoringConfig, validateManagerSubmit, validateDirectorReview, canActorViewMarketingItem, sliceMarketingItems,
   exportRowsFor, toCsv, EXPORT_COLUMNS, BUSINESS_LINES, BUSINESS_LINE_LABELS, PLATFORMS, PLATFORM_LABELS,
   TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
-  SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES
+  SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES, isValidHttpUrl
 } from './marketing-core.mjs';
+import {
+  parseDouyinAccountMap, resolveActorDouyinSlot, createDouyinBridgeClient, DOUYIN_EVIDENCE_NOTE, DOUYIN_BRIDGE_TIMEOUT_MS
+} from './douyin-core.mjs';
 import { randomUUID } from 'node:crypto';
 import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
 import { parseScore, ScoreError, validateStatus } from './score-core.mjs';
@@ -148,6 +151,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     ? config.marketingStore
     : createMarketingStore({ now: nowFn });
   const tvPairLimiter = createLoginLimiter({ limits: config.tvPairLimits || TV_PAIR_LIMITS, now: nowFn });
+  // 抖音收藏同步：手机号→slot 映射仅来自环境变量；桥客户端默认 60s 超时（≥45s）
+  const douyinAccountMap = parseDouyinAccountMap(config.douyinAccountMap || []);
+  const douyinBridge = config.douyinBridge && typeof config.douyinBridge.status === 'function'
+    ? config.douyinBridge
+    : (String(config.douyinBridgeUrl || '').trim()
+      ? createDouyinBridgeClient({ baseUrl: config.douyinBridgeUrl, timeoutMs: config.douyinBridgeTimeoutMs || DOUYIN_BRIDGE_TIMEOUT_MS })
+      : null);
   const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
   const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
 
@@ -1957,6 +1967,128 @@ export function createHandler({ store, initError = null, config = {} }) {
     });
   }
 
+  /* --------------------------- 抖音收藏同步（S7 · 手动） --------------------------- */
+  function resolveDouyinSlotForActor(actor, payload = {}) {
+    const slot = resolveActorDouyinSlot(actor?.phone, douyinAccountMap);
+    if (!slot) throw new StoreError('DOUYIN_SLOT_NOT_MAPPED', '当前账号尚未配置抖音绑定名额，请联系管理员', 403);
+    if (payload && typeof payload === 'object' && payload.slot !== undefined && payload.slot !== null && String(payload.slot).trim() !== '') {
+      const requested = String(payload.slot).trim().toLowerCase();
+      if (requested !== slot) throw new StoreError('FORBIDDEN', '只能操作本人的抖音账号', 403);
+    }
+    return slot;
+  }
+  function requireDouyinBridge() {
+    if (!douyinBridge) throw new StoreError('DOUYIN_BRIDGE_UNAVAILABLE', '抖音桥暂不可用，请稍后再试', 503);
+    return douyinBridge;
+  }
+  async function marketingDouyinStatus(actor) {
+    const slot = resolveActorDouyinSlot(actor?.phone, douyinAccountMap);
+    if (!slot) {
+      return { mapped: false, slot: null, bridgeAvailable: Boolean(douyinBridge), bound: false, status: 'unmapped', expiresAt: null, reauthorizationRequired: false };
+    }
+    if (!douyinBridge) {
+      return { mapped: true, slot, bridgeAvailable: false, bound: false, status: 'unavailable', expiresAt: null, reauthorizationRequired: false };
+    }
+    try {
+      const result = await douyinBridge.status(slot);
+      const status = ['bound', 'unbound', 'expired'].includes(result?.status) ? result.status : (result?.bound === true ? 'bound' : 'unbound');
+      return {
+        mapped: true, slot, bridgeAvailable: true, bound: status === 'bound' && result?.bound !== false,
+        status: status === 'bound' && result?.bound === false ? 'unbound' : status,
+        credentialStatus: String(result?.credentialStatus || ''), expiresAt: result?.expiresAt || null,
+        reauthorizationRequired: result?.reauthorizationRequired === true
+      };
+    } catch (error) {
+      if (['DOUYIN_BRIDGE_UNAVAILABLE', 'DOUYIN_BRIDGE_TIMEOUT', 'DOUYIN_BRIDGE_ERROR', 'DOUYIN_CLI_ERROR'].includes(error?.code)) {
+        return { mapped: true, slot, bridgeAvailable: false, bound: false, status: 'unavailable', expiresAt: null, reauthorizationRequired: false };
+      }
+      throw error;
+    }
+  }
+  function truncateDouyinText(value, max) {
+    const text = String(value ?? '').trim();
+    return text.length > max ? text.slice(0, max) : text;
+  }
+  function sanitizeDouyinDate(value) {
+    const text = String(value ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '';
+    const [y, m, d] = text.split('-').map(Number);
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1 && probe.getUTCDate() === d ? text : '';
+  }
+  function sanitizeDouyinCount(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 0) return null;
+    return Math.floor(num);
+  }
+  async function marketingDouyinSync(actor, payload, nowMs) {
+    const slot = resolveDouyinSlotForActor(actor, payload);
+    const bridge = requireDouyinBridge();
+    const result = await bridge.syncFavorites(slot);
+    const rawItems = Array.isArray(result?.items) ? result.items : [];
+    const scoring = await marketingStore.getScoringConfig();
+    const nowIso = new Date(nowMs).toISOString();
+    const summaries = [];
+    let imported = 0;
+    let existingCount = 0;
+    let pendingVerify = 0;
+    const seen = new Set();
+    for (const raw of rawItems) {
+      const itemId = truncateDouyinText(raw?.itemId ?? raw?.platform_item_id, 120);
+      if (!itemId || seen.has(itemId)) continue;
+      seen.add(itemId);
+      const title = truncateDouyinText(raw?.title || raw?.desc || `抖音收藏 ${itemId}`, 160) || `抖音收藏 ${itemId}`;
+      const notes = truncateDouyinText(raw?.desc, 1000);
+      const authorName = truncateDouyinText(raw?.authorName, 80);
+      const sourceUrl = isValidHttpUrl(raw?.sourceUrl) ? String(raw.sourceUrl).trim().slice(0, 500) : `https://www.douyin.com/video/${itemId}`;
+      const publishDate = sanitizeDouyinDate(raw?.publishDate);
+      const likes = sanitizeDouyinCount(raw?.likes);
+      const collects = sanitizeDouyinCount(raw?.collects);
+      const commentsCount = sanitizeDouyinCount(raw?.comments);
+      const existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+      if (existing) {
+        const history = [...(existing.count_history || [])];
+        history.push({
+          captured_at: existing.captured_at, captured_by: existing.captured_by, captured_by_name: existing.captured_by_name,
+          author_fans: existing.author_fans, likes: existing.likes, collects: existing.collects,
+          comments_count: existing.comments_count, evidence_note: existing.evidence_note
+        });
+        const nextLikes = likes ?? existing.likes ?? null;
+        const nextCollects = collects ?? existing.collects ?? null;
+        const nextComments = commentsCount ?? existing.comments_count ?? null;
+        const nextPublishDate = existing.publish_date || publishDate;
+        const gate = stripGateThresholds(evaluateLowFan({ authorFans: existing.author_fans ?? null, likes: nextLikes, publishDate: nextPublishDate }, scoring, nowMs));
+        const updated = await marketingStore.updateTopic(existing.id, {
+          likes: nextLikes, collects: nextCollects, comments_count: nextComments,
+          ...(existing.publish_date ? {} : { publish_date: publishDate }),
+          ...(existing.source_url ? {} : { source_url: sourceUrl }),
+          ...gate, count_history: history.slice(-20), updated_at: nowIso
+        });
+        existingCount += 1;
+        summaries.push({
+          itemId, title: existing.title || title, action: 'existing', topicId: existing.id,
+          lowFanStatus: updated?.low_fan_status || gate.low_fan_status, lowFanLabel: updated?.low_fan_label || gate.low_fan_label
+        });
+        continue;
+      }
+      const input = {
+        title, notes, source_type: 'collection', platform: 'douyin', platform_item_id: itemId,
+        source_url: sourceUrl, author_name: authorName, author_fans: null,
+        likes, collects, comments_count: commentsCount, publish_date: publishDate,
+        captured_at: nowIso, evidence_note: DOUYIN_EVIDENCE_NOTE, business_line: 'general', status: 'idea'
+      };
+      const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
+      const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+      const doc = { ...validated, ...gate, count_history: [], created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
+      const created = await marketingStore.createTopic(doc);
+      imported += 1;
+      if (gate.low_fan_status === 'pending_verify') pendingVerify += 1;
+      summaries.push({ itemId, title: created?.title || title, action: 'imported', topicId: created?.id || '', lowFanStatus: gate.low_fan_status, lowFanLabel: gate.low_fan_label });
+    }
+    return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, items: summaries };
+  }
+
   /* --------------------------- 静态资源 --------------------------- */
   /** 业绩看板四端受保护静态资源：先会话鉴权，再按角色白名单放行，最后设置严格 CSP 与同源嵌入响应头 */
   async function servePerformanceStatic(request, response, pathname) {
@@ -2314,6 +2446,37 @@ export function createHandler({ store, initError = null, config = {} }) {
 
       // 营销增长中心（admin / manager / marketing；教练 403；行级切片全部在服务端完成）
       if (path.startsWith('/api/marketing/')) {
+        if (path === '/api/marketing/douyin/status' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingDouyinStatus(actor));
+        }
+        if (path === '/api/marketing/douyin/bind/begin' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          const payload = await body(request);
+          const slot = resolveDouyinSlotForActor(actor, payload);
+          const bridge = requireDouyinBridge();
+          const result = await bridge.loginBegin(slot);
+          return ok(response, {
+            slot, status: 'pending',
+            qrImageDataUrl: String(result?.qrImageDataUrl || ''),
+            verificationUrl: String(result?.verificationUrl || ''),
+            expiresAt: result?.expiresAt || null,
+            retryAfterSeconds: Number(result?.retryAfterSeconds) || 2
+          });
+        }
+        if (path === '/api/marketing/douyin/bind/complete' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          const payload = await body(request);
+          const slot = resolveDouyinSlotForActor(actor, payload);
+          const bridge = requireDouyinBridge();
+          const result = await bridge.loginComplete(slot);
+          const status = ['pending', 'success', 'expired'].includes(result?.status) ? result.status : 'pending';
+          return ok(response, { slot, status, expiresAt: result?.expiresAt || null, message: String(result?.message || '') });
+        }
+        if (path === '/api/marketing/douyin/favorites/sync' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingDouyinSync(actor, await body(request), nowFn()));
+        }
         if (path === '/api/marketing/bootstrap' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
           return ok(response, await buildMarketingBootstrap(actor));

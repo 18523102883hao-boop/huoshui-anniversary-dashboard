@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   AlertTriangle, BadgeCheck, BookOpen, CheckCircle2, Clock, Download, ExternalLink, FileText, Lightbulb,
-  Megaphone, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Send, Share2, SlidersHorizontal, Target, XCircle
+  Megaphone, MessageSquare, Monitor, Pencil, Plus, QrCode, RefreshCw, Send, Share2, SlidersHorizontal, Target, XCircle
 } from 'lucide-react';
 import { PageHeader } from '../components/AppLayout';
 import { ModalDialog } from '../components/ModalDialog';
 import { EmptyState, SkeletonRows } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
-import { ApiError, marketingApi } from '../lib/api';
+import { ApiError, douyinApi, marketingApi } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import type {
-  MarketingBenchmark, MarketingBootstrap, MarketingChannel, MarketingComment,
-  MarketingKnowledge, MarketingTask, MarketingTaskStatus, MarketingTemplate, MarketingTopic
+  MarketingBenchmark, MarketingBootstrap, MarketingChannel, MarketingComment, MarketingDouyinStatus,
+  MarketingDouyinSyncResult, MarketingKnowledge, MarketingTask, MarketingTaskStatus, MarketingTemplate, MarketingTopic
 } from '../lib/types';
 
 type TabKey = 'workbench' | 'topics' | 'benchmarks' | 'templates' | 'tasks' | 'knowledge';
@@ -722,10 +722,276 @@ function ConfigModal({ data, onClose, onChanged, toast }: {
   );
 }
 
+/* ------------------------------ 我的抖音收藏（手动绑定 / 手动同步） ------------------------------ */
+
+function douyinErrorText(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'DOUYIN_NOT_BOUND') return '尚未绑定抖音账号，请先点击「绑定我的抖音」扫码绑定';
+    if (error.code === 'DOUYIN_AUTH_EXPIRED') return '抖音授权已过期，请重新扫码绑定';
+    if (error.code === 'DOUYIN_LOGIN_EXPIRED') return '二维码已过期，请重新生成';
+    if (error.code === 'DOUYIN_SLOT_NOT_MAPPED') return '当前账号尚未配置抖音绑定名额，请联系管理员';
+    if (error.code === 'DOUYIN_CLI_ERROR') return '抖音授权服务暂时异常，请稍后再试';
+    if (error.code === 'DOUYIN_BRIDGE_UNAVAILABLE' || error.code === 'DOUYIN_BRIDGE_TIMEOUT' || error.code === 'DOUYIN_BRIDGE_ERROR') return '抖音桥暂不可用，请稍后再试';
+  }
+  return errorText(error, fallback);
+}
+
+function DouyinFavoritesCard({ data, onChanged, toast }: {
+  data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn;
+}) {
+  void data;
+  const [status, setStatus] = useState<MarketingDouyinStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [statusError, setStatusError] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [lastResult, setLastResult] = useState<MarketingDouyinSyncResult | null>(null);
+  const [bindOpen, setBindOpen] = useState(false);
+  const [bindQr, setBindQr] = useState('');
+  const [bindExpiresAt, setBindExpiresAt] = useState<string | null>(null);
+  const [bindState, setBindState] = useState<'idle' | 'loading' | 'pending' | 'success' | 'expired' | 'error'>('idle');
+  const [bindError, setBindError] = useState('');
+  const [bindSuccessMessage, setBindSuccessMessage] = useState('');
+  const pollTimer = useRef<number | null>(null);
+
+  const loadStatus = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await douyinApi.status();
+      setStatus(result);
+      setStatusError('');
+    } catch (error) {
+      setStatusError(douyinErrorText(error, '抖音绑定状态加载失败'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadStatus(); }, [loadStatus]);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimer.current !== null) {
+      window.clearTimeout(pollTimer.current);
+      pollTimer.current = null;
+    }
+  }, []);
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
+  const startBind = useCallback(async () => {
+    stopPolling();
+    setBindState('loading');
+    setBindError('');
+    setBindSuccessMessage('');
+    setBindQr('');
+    setBindExpiresAt(null);
+    try {
+      const result = await douyinApi.bindBegin();
+      setBindQr(result.qrImageDataUrl);
+      setBindExpiresAt(result.expiresAt);
+      setBindState('pending');
+    } catch (error) {
+      setBindState('error');
+      setBindError(douyinErrorText(error, '生成绑定二维码失败，请重试'));
+    }
+  }, [stopPolling]);
+
+  useEffect(() => {
+    if (!bindOpen || bindState !== 'pending' || !bindQr) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled) return;
+      if (bindExpiresAt && Date.parse(bindExpiresAt) <= Date.now()) {
+        setBindState('expired');
+        return;
+      }
+      try {
+        const result = await douyinApi.bindComplete();
+        if (cancelled) return;
+        if (result.status === 'success') {
+          setBindState('success');
+          setBindSuccessMessage(result.message || '抖音绑定成功');
+          setStatus((prev) => ({
+            ...(prev || { mapped: true, slot: null, bridgeAvailable: true, reauthorizationRequired: false }),
+            mapped: true, bridgeAvailable: true, bound: true, status: 'bound', expiresAt: result.expiresAt || prev?.expiresAt || null
+          }));
+          toast('抖音绑定成功', 'success');
+          void loadStatus();
+          void onChanged();
+          return;
+        }
+        if (result.status === 'expired') {
+          setBindState('expired');
+          return;
+        }
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiError && ['DOUYIN_BRIDGE_UNAVAILABLE', 'DOUYIN_BRIDGE_TIMEOUT', 'DOUYIN_BRIDGE_ERROR', 'DOUYIN_SLOT_NOT_MAPPED', 'FORBIDDEN'].includes(error.code)) {
+          setBindState('error');
+          setBindError(douyinErrorText(error, '抖音桥暂不可用，请稍后再试'));
+          return;
+        }
+        if (error instanceof ApiError && error.code === 'DOUYIN_CLI_ERROR') {
+          setBindState('error');
+          setBindError(douyinErrorText(error, '抖音授权服务暂时异常，请稍后再试'));
+          return;
+        }
+      }
+      if (!cancelled) pollTimer.current = window.setTimeout(() => void poll(), 2000);
+    };
+    pollTimer.current = window.setTimeout(() => void poll(), 1500);
+    return () => {
+      cancelled = true;
+      stopPolling();
+    };
+  }, [bindOpen, bindState, bindQr, bindExpiresAt, loadStatus, onChanged, stopPolling, toast]);
+
+  const openBind = () => {
+    setBindOpen(true);
+    setLastResult(null);
+    void startBind();
+  };
+  const closeBind = () => {
+    stopPolling();
+    setBindOpen(false);
+  };
+
+  const syncFavorites = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setLastResult(null);
+    try {
+      const result = await douyinApi.syncFavorites();
+      setLastResult(result);
+      toast(`同步完成：新增 ${result.imported} 条 · 待核 ${result.pendingVerify} 条 · 已存在 ${result.existing} 条`, 'success');
+      await onChanged();
+      void loadStatus();
+    } catch (error) {
+      toast(douyinErrorText(error, '同步抖音收藏失败，请稍后再试'), 'error');
+      if (error instanceof ApiError && ['DOUYIN_NOT_BOUND', 'DOUYIN_AUTH_EXPIRED', 'DOUYIN_BRIDGE_UNAVAILABLE', 'DOUYIN_BRIDGE_TIMEOUT', 'DOUYIN_BRIDGE_ERROR', 'DOUYIN_CLI_ERROR'].includes(error.code)) {
+        void loadStatus();
+      }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const currentStatus = status?.status || 'unavailable';
+  const isBound = status?.bound === true && !statusError;
+  const boundExpiry = status?.expiresAt ? formatDateTime(status.expiresAt) : '';
+
+  return (
+    <>
+      <section className="card mkt-douyin-card" data-testid="douyin-favorites-card">
+        <div className="mkt-douyin-head">
+          <div className="mkt-douyin-title">
+            <span className="mkt-douyin-icon"><QrCode size={17} /></span>
+            <div>
+              <h2 className="h2">我的抖音收藏</h2>
+              <p className="mkt-caption">先在抖音 App 收藏好视频，再到这里手动点一下同步到选题库（最新 30 条；不会自动定时抓取；导入的粉丝数标为待核）。</p>
+            </div>
+          </div>
+          <div className="mkt-douyin-actions">
+            {loading ? <span className="mkt-caption">正在检查绑定状态…</span> : null}
+            {!loading && statusError ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => void loadStatus()}><RefreshCw size={14} />重试</button> : null}
+            {!loading && !statusError && status?.mapped && isBound ? (
+              <>
+                <button type="button" className="btn btn-primary mkt-btn-sm mkt-douyin-sync-btn" disabled={syncing} onClick={() => void syncFavorites()} data-testid="douyin-sync-btn">
+                  <RefreshCw size={14} className={syncing ? 'spin' : undefined} />{syncing ? '正在同步收藏…' : '同步我的抖音收藏'}
+                </button>
+                <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={openBind}>重新绑定</button>
+              </>
+            ) : null}
+            {!loading && !statusError && status?.mapped && !isBound ? (
+              <button type="button" className="btn btn-primary mkt-btn-sm" onClick={openBind} data-testid="douyin-bind-btn">
+                <QrCode size={14} />{currentStatus === 'expired' ? '重新绑定我的抖音' : '绑定我的抖音'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div className="mkt-douyin-meta">
+          {!loading && !statusError && status ? (
+            status.mapped === false ? <span className="mkt-caption">当前账号尚未配置抖音绑定名额，请联系管理员。</span>
+              : status.status === 'unavailable' || status.bridgeAvailable === false ? <span className="mkt-caption mkt-douyin-warn">抖音桥暂不可用，请稍后再试。</span>
+                : status.status === 'bound' ? (
+                  <span className="mkt-douyin-badge is-bound"><CheckCircle2 size={13} />已绑定{boundExpiry ? ` · 有效期至 ${boundExpiry}` : ''}</span>
+                ) : status.status === 'expired' ? (
+                  <span className="mkt-douyin-badge is-warn"><AlertTriangle size={13} />授权已过期，请重新扫码绑定</span>
+                ) : (
+                  <span className="mkt-douyin-badge is-idle">未绑定抖音账号</span>
+                )
+          ) : null}
+          {statusError ? <span className="mkt-caption mkt-douyin-warn">{statusError}</span> : null}
+        </div>
+        {lastResult ? (
+          <div className="mkt-douyin-result" data-testid="douyin-sync-result">
+            <strong>同步完成：新增 {lastResult.imported} 条 · 待核 {lastResult.pendingVerify} 条 · 已存在 {lastResult.existing} 条</strong>
+            {lastResult.items.length ? (
+              <div className="mkt-douyin-result-list">
+                {lastResult.items.slice(0, 6).map((item) => (
+                  <span key={item.itemId} className="mkt-douyin-result-item">
+                    {item.action === 'imported' ? '新增' : '已存在'} · {item.title} · {item.lowFanLabel}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <span className="mkt-caption">已导入选题的粉丝数标为待核（不会判为已核实低粉高赞），可到选题库补充核对。</span>
+          </div>
+        ) : null}
+      </section>
+      {bindOpen ? (
+        <ModalDialog
+          open
+          title="绑定我的抖音"
+          description="请使用本人抖音 App 扫描下方二维码并确认授权；二维码仅显示在本页，不写入聊天或日志。"
+          onClose={closeBind}
+          width={460}
+          footer={<button type="button" className="btn btn-secondary" onClick={closeBind}>关闭</button>}
+        >
+          <div className="mkt-douyin-bind-body">
+            {bindState === 'loading' ? <div className="mkt-empty-inline">正在生成二维码…</div> : null}
+            {bindState === 'error' ? (
+              <div className="mkt-douyin-bind-error">
+                <div className="field-error">{bindError || '生成绑定二维码失败，请重试'}</div>
+                <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => void startBind()}><RefreshCw size={14} />重新生成</button>
+              </div>
+            ) : null}
+            {bindState === 'success' ? (
+              <div className="mkt-douyin-bind-success">
+                <CheckCircle2 size={24} />
+                <strong>已绑定{boundExpiry ? ` · 有效期至 ${boundExpiry}` : ''}</strong>
+                <span className="mkt-caption">{bindSuccessMessage || '抖音绑定成功'}</span>
+              </div>
+            ) : null}
+            {(bindState === 'pending' || bindState === 'expired') && bindQr ? (
+              <>
+                <div className={`mkt-douyin-qr${bindState === 'expired' ? ' is-expired' : ''}`}>
+                  <img src={bindQr} alt="抖音扫码登录二维码" data-testid="douyin-qr-image" />
+                  {bindState === 'expired' ? <span className="mkt-douyin-qr-mask">二维码已过期</span> : null}
+                </div>
+                {bindState === 'pending' ? (
+                  <div className="mkt-douyin-bind-status">
+                    <span className="mkt-douyin-pulse" />等待扫码确认中…{bindExpiresAt ? `（有效期至 ${formatDateTime(bindExpiresAt)}）` : ''}
+                  </div>
+                ) : null}
+                {bindState === 'expired' ? (
+                  <div className="mkt-douyin-bind-error">
+                    <span className="mkt-caption">二维码已过期，请重新生成后再扫码。</span>
+                    <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => void startBind()}><RefreshCw size={14} />重新生成二维码</button>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </ModalDialog>
+      ) : null}
+    </>
+  );
+}
+
 /* ------------------------------ 工作台 ------------------------------ */
 
-function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig }: {
+function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig, onChanged, toast }: {
   data: MarketingBootstrap; onOpenTab: (tab: TabKey) => void; onNewTopic: () => void; onNewTask: () => void; onOpenConfig: () => void;
+  onChanged: () => Promise<void> | void; toast: ToastFn;
 }) {
   const { actor, overview, config, meta } = data;
   const counts = overview.counts;
@@ -738,6 +1004,7 @@ function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig }: 
           <span>当前为{actor.departmentLabel}经理视角：仅显示本部门（{lineLabel(actor.department)}）与通用内容；可对可见的选题/模板/对标/宣传任务点评，不可修改公共库。</span>
         </div>
       ) : null}
+      <DouyinFavoritesCard data={data} onChanged={onChanged} toast={toast} />
       <div className="mkt-kpi-grid">
         <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('topics')}>
           <span>已核实低粉高赞</span>
@@ -877,6 +1144,7 @@ function TopicsTab({ data, onChanged, toast }: { data: MarketingBootstrap; onCha
 
   return (
     <div className="mkt-tab-body">
+      <DouyinFavoritesCard data={data} onChanged={onChanged} toast={toast} />
       <div className="mkt-toolbar">
         <div className="mkt-toolbar-left">
           <input className="input mkt-search" placeholder="搜索标题 / 作者 / 备注" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -1374,6 +1642,8 @@ export default function MarketingPage() {
           onNewTopic={() => setTopicForm(true)}
           onNewTask={() => setTaskForm({})}
           onOpenConfig={() => setConfigOpen(true)}
+          onChanged={onChanged}
+          toast={toast}
         />
       ) : null}
       {tab === 'topics' ? <TopicsTab data={data} onChanged={onChanged} toast={toast} /> : null}

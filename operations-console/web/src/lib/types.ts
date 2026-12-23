@@ -905,3 +905,49 @@ export interface MarketingBootstrap {
 export interface MarketingCommentListResponse {
   items: MarketingComment[];
 }
+
+/** 我的抖音收藏（手动绑定/同步，S7） */
+export interface MarketingDouyinStatus {
+  mapped: boolean;
+  slot: string | null;
+  bridgeAvailable: boolean;
+  bound: boolean;
+  status: 'bound' | 'unbound' | 'expired' | 'unavailable' | 'unmapped';
+  credentialStatus?: string;
+  expiresAt: string | null;
+  reauthorizationRequired?: boolean;
+}
+
+export interface MarketingDouyinBindBegin {
+  slot: string;
+  status: 'pending';
+  qrImageDataUrl: string;
+  verificationUrl: string;
+  expiresAt: string | null;
+  retryAfterSeconds: number;
+}
+
+export interface MarketingDouyinBindComplete {
+  slot: string;
+  status: 'pending' | 'success' | 'expired';
+  expiresAt: string | null;
+  message: string;
+}
+
+export interface MarketingDouyinSyncItem {
+  itemId: string;
+  title: string;
+  action: 'imported' | 'existing';
+  topicId: string;
+  lowFanStatus: MarketingLowFanStatus;
+  lowFanLabel: string;
+}
+
+export interface MarketingDouyinSyncResult {
+  imported: number;
+  existing: number;
+  pendingVerify: number;
+  total: number;
+  fetchedAt: string;
+  items: MarketingDouyinSyncItem[];
+}

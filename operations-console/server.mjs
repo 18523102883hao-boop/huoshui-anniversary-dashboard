@@ -18,6 +18,7 @@ import { createMarketingStore, createUnavailableMarketingStore } from './src/mar
 import { createMarketingPostgrestStore } from './src/marketing-postgrest-store.mjs';
 import { buildMarketingSeed } from './src/marketing-seed.mjs';
 import { StoreError } from './src/store-utils.mjs';
+import { createDouyinBridgeClient, parseDouyinAccountMap, DOUYIN_BRIDGE_TIMEOUT_MS } from './src/douyin-core.mjs';
 
 /**
  * 28° 活水泳训 · 网页端管理中枢 v2.0 —— Node 20+ 原生 HTTP BFF。
@@ -201,6 +202,13 @@ try {
   console.error(JSON.stringify({ event: 'marketing.store_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
 }
 
+// 抖音收藏同步（手动触发）：桥仅监听腾讯云回环 127.0.0.1:18881（SSH 反向隧道到 Mac mini）；映射按手机号→slot 注入，不打印手机号
+const douyinBridgeUrl = String(env.DOUYIN_BRIDGE_URL || '').trim();
+const douyinAccountMap = String(env.DOUYIN_ACCOUNT_MAP || '').trim();
+const douyinBridge = douyinBridgeUrl
+  ? createDouyinBridgeClient({ baseUrl: douyinBridgeUrl, timeoutMs: Number(env.DOUYIN_BRIDGE_TIMEOUT_MS) || DOUYIN_BRIDGE_TIMEOUT_MS })
+  : null;
+const douyinAccountMapped = parseDouyinAccountMap(douyinAccountMap).size;
 const config = {
   secret: String(env.ASSESSMENT_CONSOLE_SECRET || ''),
   pepper: String(env.WEB_AUTH_PEPPER || ''),
@@ -223,6 +231,9 @@ const config = {
   tvUpstream,
   wecomSso,
   marketingStore,
+  douyinBridge,
+  douyinBridgeUrl,
+  douyinAccountMap,
   sessionTtlMs: 12 * 60 * 60 * 1000,
   sessionCacheTtlMs: 0,
   tvDeviceCacheTtlMs: 0,
@@ -249,6 +260,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso) }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

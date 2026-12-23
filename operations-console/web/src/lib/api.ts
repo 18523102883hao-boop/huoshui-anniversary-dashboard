@@ -138,3 +138,11 @@ export const marketingApi = {
   exportUrl: (resource: string, format: 'csv' | 'json') =>
     apiUrl(`/api/marketing/export?resource=${encodeURIComponent(resource)}&format=${encodeURIComponent(format)}`)
 };
+
+/** 我的抖音收藏：仅操作当前登录人自己的 slot（服务端按 actor 手机号映射，不接受客户端指定他人 slot） */
+export const douyinApi = {
+  status: () => api.get<import('./types').MarketingDouyinStatus>('/api/marketing/douyin/status'),
+  bindBegin: () => api.post<import('./types').MarketingDouyinBindBegin>('/api/marketing/douyin/bind/begin', {}),
+  bindComplete: () => api.post<import('./types').MarketingDouyinBindComplete>('/api/marketing/douyin/bind/complete', {}),
+  syncFavorites: () => api.post<import('./types').MarketingDouyinSyncResult>('/api/marketing/douyin/favorites/sync', {})
+};

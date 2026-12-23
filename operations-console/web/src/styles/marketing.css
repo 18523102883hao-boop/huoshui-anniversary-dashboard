@@ -178,3 +178,41 @@
   .mkt-export-links .btn { flex: 1 1 auto; justify-content: center; }
   .modal-body { min-height: 0; }
 }
+
+/* 我的抖音收藏（手动绑定/同步） */
+.mkt-douyin-card { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; border: 1px solid rgba(10, 88, 168, 0.14); background: linear-gradient(180deg, rgba(10, 88, 168, 0.04), rgba(255, 255, 255, 0) 70%), var(--s4-surface, #fff); }
+.mkt-douyin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mkt-douyin-title { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1 1 320px; }
+.mkt-douyin-title .h2 { margin: 0 0 4px; font-size: 16px; }
+.mkt-douyin-title .mkt-caption { margin: 0; line-height: 1.6; }
+.mkt-douyin-icon { flex: none; width: 32px; height: 32px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--s4-accent-soft, rgba(10, 88, 168, 0.1)); color: var(--s4-accent, #0A58A8); }
+.mkt-douyin-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mkt-douyin-actions .btn { white-space: nowrap; }
+.mkt-douyin-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 20px; }
+.mkt-douyin-warn { color: #9A4A00; }
+.mkt-douyin-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; border: 1px solid transparent; }
+.mkt-douyin-badge.is-bound { background: var(--s4-ok-bg, #E8F6EE); color: #145C34; border-color: rgba(27, 122, 67, 0.2); }
+.mkt-douyin-badge.is-warn { background: var(--s4-warn-bg, #FFF3E0); color: #7A3D00; border-color: rgba(168, 84, 0, 0.22); }
+.mkt-douyin-badge.is-idle { background: var(--s4-bg, #F3F5F8); color: var(--s4-text-sec, #4B5563); border-color: rgba(0, 0, 0, 0.08); }
+.mkt-douyin-result { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--s4-accent-soft, rgba(10, 88, 168, 0.06)); border: 1px solid rgba(10, 88, 168, 0.16); font-size: 13px; line-height: 1.55; color: var(--s4-text-sec, #374151); }
+.mkt-douyin-result strong { color: var(--s4-text, #111827); }
+.mkt-douyin-result-list { display: flex; flex-direction: column; gap: 3px; }
+.mkt-douyin-result-item { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkt-douyin-bind-body { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; padding: 4px 0; }
+.mkt-douyin-qr { position: relative; width: 220px; height: 220px; border-radius: 16px; overflow: hidden; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06); display: flex; align-items: center; justify-content: center; }
+.mkt-douyin-qr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.mkt-douyin-qr.is-expired img { filter: blur(2px) grayscale(0.8); opacity: 0.45; }
+.mkt-douyin-qr-mask { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #7A3D00; background: rgba(255, 255, 255, 0.55); }
+.mkt-douyin-bind-status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--s4-text-sec, #4B5563); }
+.mkt-douyin-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--s4-accent, #0A58A8); animation: mkt-douyin-pulse 1.2s ease-in-out infinite; }
+@keyframes mkt-douyin-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+.mkt-douyin-bind-error { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.mkt-douyin-bind-success { display: flex; flex-direction: column; align-items: center; gap: 6px; color: #145C34; padding: 16px 0; }
+.mkt-douyin-bind-success svg { color: #1B7A43; }
+
+@media (max-width: 767px) {
+  .mkt-douyin-card { padding: 14px 14px; }
+  .mkt-douyin-actions { width: 100%; }
+  .mkt-douyin-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .mkt-douyin-qr { width: 200px; height: 200px; }
+}
