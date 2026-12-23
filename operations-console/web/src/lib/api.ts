@@ -45,7 +45,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 import type {
   AdvisorAskContext, AdvisorAskResponse, AdvisorBriefKind, AdvisorJobView, AdvisorLatestResponse,
   ManagerReportsOverview, MarketingBenchmark, MarketingBootstrap, MarketingComment, MarketingCommentListResponse,
-  MarketingKnowledge, MarketingScoringConfig, MarketingTask, MarketingTemplate, MarketingTopic,
+  MarketingAiBreakdownResponse, MarketingKnowledge, MarketingScoringConfig, MarketingTask, MarketingTaskDraftResponse, MarketingTemplate, MarketingTopic,
   TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
   TvCreateDeviceResponse, TvDeviceItem, TvDevicesResponse, TvSnapshotLite, TvTestCelebrationResponse
 } from './types';
@@ -119,6 +119,10 @@ export const marketingApi = {
   bootstrap: () => api.get<MarketingBootstrap>('/api/marketing/bootstrap'),
   createTopic: (payload: Record<string, unknown>) => api.post<{ topic: MarketingTopic; deduped: boolean }>('/api/marketing/topics', payload),
   updateTopic: (id: string, payload: Record<string, unknown>) => api.patch<{ topic: MarketingTopic }>(`/api/marketing/topics/${encodeURIComponent(id)}`, payload),
+  aiBreakdown: (topicId: string, payload: { fallback?: boolean } = {}) =>
+    api.post<MarketingAiBreakdownResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/ai-breakdown`, payload),
+  generateTaskDraft: (topicId: string, payload: { department: string; due_date?: string; channel_code: string; template_id?: string }) =>
+    api.post<MarketingTaskDraftResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/generate-task-draft`, payload),
   createBenchmark: (payload: Record<string, unknown>) => api.post<{ benchmark: MarketingBenchmark }>('/api/marketing/benchmarks', payload),
   updateBenchmark: (id: string, payload: Record<string, unknown>) => api.patch<{ benchmark: MarketingBenchmark }>(`/api/marketing/benchmarks/${encodeURIComponent(id)}`, payload),
   createTemplate: (payload: Record<string, unknown>) => api.post<{ template: MarketingTemplate }>('/api/marketing/templates', payload),

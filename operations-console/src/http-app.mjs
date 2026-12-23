@@ -27,6 +27,12 @@ import {
 import {
   parseDouyinAccountMap, resolveActorDouyinSlot, createDouyinBridgeClient, DOUYIN_EVIDENCE_NOTE, DOUYIN_BRIDGE_TIMEOUT_MS
 } from './douyin-core.mjs';
+import {
+  createMarketingAiBridgeClient, buildBreakdownPrompt, normalizeBreakdownResult, generateTemplateFallback,
+  buildTemplateStructure, buildBreakdownBodyMd, buildTaskDraftDetail, findAiTemplateForTopic,
+  clipText, MARKETING_AI_BRIDGE_TIMEOUT_MS, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_BODY_MD_MAX,
+  MARKETING_AI_DETAIL_MAX, MARKETING_AI_TEMPLATE_PREFIX, MARKETING_AI_FALLBACK_LABEL
+} from './marketing-ai-core.mjs';
 import { randomUUID } from 'node:crypto';
 import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
 import { parseScore, ScoreError, validateStatus } from './score-core.mjs';
@@ -157,6 +163,12 @@ export function createHandler({ store, initError = null, config = {} }) {
     ? config.douyinBridge
     : (String(config.douyinBridgeUrl || '').trim()
       ? createDouyinBridgeClient({ baseUrl: config.douyinBridgeUrl, timeoutMs: config.douyinBridgeTimeoutMs || DOUYIN_BRIDGE_TIMEOUT_MS })
+      : null);
+  // 营销 AI 拆解：经本机 AI 桥（127.0.0.1:18883）调用既有模型通道；默认超时 120s（≥90s）
+  const marketingAiBridge = config.marketingAiBridge && typeof config.marketingAiBridge.generate === 'function'
+    ? config.marketingAiBridge
+    : (String(config.marketingAiBridgeUrl || '').trim()
+      ? createMarketingAiBridgeClient({ baseUrl: config.marketingAiBridgeUrl, timeoutMs: config.marketingAiBridgeTimeoutMs || MARKETING_AI_BRIDGE_TIMEOUT_MS })
       : null);
   const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
   const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
@@ -2089,6 +2101,160 @@ export function createHandler({ store, initError = null, config = {} }) {
     return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, items: summaries };
   }
 
+  /* --------------------------- AI 拆解 → 口播/分镜脚本 → 宣传任务草稿 --------------------------- */
+  function marketingAiUnavailableError() {
+    return new StoreError('MARKETING_AI_UNAVAILABLE', 'AI 通道暂不可用，请稍后重试，或使用模板降级生成', 503);
+  }
+  /**
+   * AI 拆解选题：仅总监/市场部同事（经理/教练 403）；持久化为 source_asset=`topic:<id>` 的模板记录（不改原模板）。
+   * AI 通道失败：默认返回可重试 503/504；body.fallback===true 时使用本地确定性模板降级（标注「模板降级（非AI）」）。
+   */
+  async function marketingTopicAiBreakdown(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const topic = await marketingStore.getTopic(id);
+    if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
+    const input = payload && typeof payload === 'object' ? payload : {};
+    const allowFallback = input.fallback === true;
+
+    const [knowledgeAll, templatesAll] = await Promise.all([
+      marketingStore.listKnowledge(), marketingStore.listTemplates()
+    ]);
+    const knowledge = (knowledgeAll || []).filter((item) => item && item.status !== 'archived'
+      && (item.business_line === topic.business_line || item.business_line === 'general'));
+    const referencePool = (templatesAll || []).filter((item) => item && !(String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX)));
+    const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
+    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, knowledge, templates: referencePool });
+
+    let result = null;
+    let provider = '';
+    let model = '';
+    let elapsedMs = null;
+    let degraded = false;
+    let warning = '';
+    let fallbackReason = '';
+    if (marketingAiBridge) {
+      try {
+        const data = await marketingAiBridge.generate({ system, prompt, requestId: `mkt-${topic.id}-${nowMs}` });
+        result = normalizeBreakdownResult(data?.result ?? data);
+        provider = clipText(String(data?.provider || 'opencode-go'), 40);
+        model = clipText(String(data?.model || ''), 60);
+        elapsedMs = Number.isFinite(Number(data?.elapsedMs)) ? Math.round(Number(data.elapsedMs)) : null;
+      } catch (error) {
+        if (!allowFallback) {
+          if (error instanceof StoreError && error.code === 'MARKETING_AI_TIMEOUT') throw error;
+          if (error instanceof StoreError && error.code === 'MARKETING_AI_UNAVAILABLE') throw error;
+          throw marketingAiUnavailableError();
+        }
+        degraded = true;
+        fallbackReason = String(error?.code || error?.message || 'AI_UNAVAILABLE').slice(0, 60);
+      }
+    } else if (!allowFallback) {
+      throw marketingAiUnavailableError();
+    } else {
+      degraded = true;
+      fallbackReason = 'AI_BRIDGE_NOT_CONFIGURED';
+    }
+    if (degraded || !result) {
+      result = generateTemplateFallback({ topic, template: referenceTemplate });
+      degraded = true;
+      provider = 'local-template';
+      model = 'deterministic-fallback';
+      elapsedMs = 0;
+      warning = `AI 通道暂不可用，本次为${MARKETING_AI_FALLBACK_LABEL}结果，可稍后重新生成`;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const meta = {
+      mode: degraded ? 'template_fallback' : 'ai',
+      degraded,
+      ...(degraded ? { degradedLabel: MARKETING_AI_FALLBACK_LABEL, fallbackReason } : {}),
+      provider, model, elapsedMs,
+      topicId: topic.id, topicTitle: topic.title,
+      referenceTemplateId: referenceTemplate?.id || '', referenceTemplateName: referenceTemplate?.name || '',
+      generatedAt: nowIso, generatedBy: actor.id, generatedByName: actor.name || actor.id || ''
+    };
+    const structure = buildTemplateStructure(result, meta, MARKETING_AI_STRUCTURE_BUDGET);
+    if (JSON.stringify(structure).length > 12000) throw new Error('STRUCTURE_TOO_LARGE');
+    const bodyMd = buildBreakdownBodyMd({ topic, result, meta, maxChars: MARKETING_AI_BODY_MD_MAX });
+    const validated = validateTemplatePayload({
+      name: `${MARKETING_AI_TEMPLATE_PREFIX}${clipText(topic.title, 48)}`,
+      platform: 'douyin',
+      format: '分镜',
+      business_line: topic.business_line,
+      structure,
+      body_md: bodyMd,
+      source_asset: `topic:${topic.id}`,
+      status: 'active'
+    }, { existing: existingTemplate || null, actor, nowMs });
+
+    let template;
+    let updated = false;
+    if (existingTemplate) {
+      template = await marketingStore.updateTemplate(existingTemplate.id, validated);
+      updated = true;
+    } else {
+      template = await marketingStore.createTemplate({ ...validated, created_at: nowIso });
+    }
+    return {
+      template, breakdown: structure.breakdown, script: structure.script, meta: structure.meta,
+      updated, degraded, ...(warning ? { warning } : {})
+    };
+  }
+
+  /**
+   * 一键生成宣传任务草稿：仅总监/市场部同事；不自动下发（status=draft）。
+   * 需该选题已生成 AI 拆解模板（source_asset=`topic:<id>`），否则 409 提示先生成。
+   */
+  async function marketingGenerateTaskDraft(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const topic = await marketingStore.getTopic(id);
+    if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权为该选题生成宣传任务', 403);
+    const input = payload && typeof payload === 'object' ? payload : {};
+    const department = String(input.department ?? '').trim();
+    if (!department) throw badRequest('请选择部门', 'department');
+    if (!BUSINESS_LINES.includes(department)) throw badRequest('部门仅支持 huiji / yongxun / general', 'department');
+
+    const templates = await marketingStore.listTemplates();
+    const generated = findAiTemplateForTopic(templates, topic.id);
+    if (!generated) throw new StoreError('TEMPLATE_REQUIRED', '该选题尚未生成 AI 拆解，请先生成 AI 拆解', 409, 'template_id');
+    const requestedTemplateId = String(input.template_id ?? input.templateId ?? '').trim();
+    if (requestedTemplateId && requestedTemplateId !== generated.id) {
+      throw badRequest('关联模板须为该选题的 AI 拆解模板', 'template_id');
+    }
+    const channelCode = String(input.channel_code ?? input.channelCode ?? '').trim().toUpperCase();
+    if (!channelCode) throw badRequest('请选择渠道码', 'channel_code');
+    const channel = await marketingStore.getChannel(channelCode);
+    if (!channel) throw badRequest('渠道码不存在', 'channel_code');
+
+    const structure = generated.structure && typeof generated.structure === 'object' ? generated.structure : {};
+    const breakdown = structure.breakdown && typeof structure.breakdown === 'object' ? structure.breakdown : {};
+    const script = structure.script && typeof structure.script === 'object' ? structure.script : {};
+    const meta = structure.meta && typeof structure.meta === 'object' ? structure.meta : {};
+    const detail = buildTaskDraftDetail({ topic, breakdown, script, meta, maxChars: MARKETING_AI_DETAIL_MAX });
+    const title = clipText(`拍摄宣传任务：${topic.title}`, 160);
+    const fields = validateMarketingTaskPayload({
+      title,
+      detail,
+      visibility: 'team',
+      due_date: input.due_date ?? input.dueDate ?? null,
+      department,
+      topic_id: topic.id,
+      template_id: generated.id,
+      channel_code: channel.code,
+      source_title: clipText(`AI 拆解选题：${topic.title}`, 200)
+    }, { actor });
+    const nowIso = new Date(nowMs).toISOString();
+    const doc = {
+      ...fields, id: randomUUID(), status: 'draft',
+      submit_note: '', evidence: '', submitted_by: null, submitted_by_name: '', submitted_at: null,
+      review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
+      created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+    };
+    return { task: await enrichMarketingTask(await marketingStore.createTask(doc)) };
+  }
+
   /* --------------------------- 静态资源 --------------------------- */
   /** 业绩看板四端受保护静态资源：先会话鉴权，再按角色白名单放行，最后设置严格 CSP 与同源嵌入响应头 */
   async function servePerformanceStatic(request, response, pathname) {
@@ -2511,6 +2677,16 @@ export function createHandler({ store, initError = null, config = {} }) {
         if (path === '/api/marketing/topics' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
           return ok(response, await marketingTopicCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTopicAiBreakdownMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)\/ai-breakdown$/);
+        if (marketingTopicAiBreakdownMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTopicAiBreakdown(actor, decodeURIComponent(marketingTopicAiBreakdownMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTopicTaskDraftMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)\/generate-task-draft$/);
+        if (marketingTopicTaskDraftMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingGenerateTaskDraft(actor, decodeURIComponent(marketingTopicTaskDraftMatch[1]), await body(request), nowFn()));
         }
         const marketingTopicMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)$/);
         if (marketingTopicMatch && method === 'PATCH') {

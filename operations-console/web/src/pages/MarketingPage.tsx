@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  AlertTriangle, BadgeCheck, BookOpen, CheckCircle2, Clock, Download, ExternalLink, FileText, Lightbulb,
-  Megaphone, MessageSquare, Monitor, Pencil, Plus, QrCode, RefreshCw, Send, Share2, SlidersHorizontal, Target, XCircle
+  AlertTriangle, BadgeCheck, BookOpen, Check, CheckCircle2, Clock, Copy, Download, ExternalLink, FileText, Lightbulb,
+  Megaphone, MessageSquare, Monitor, Pencil, Plus, QrCode, RefreshCw, Send, Share2, SlidersHorizontal, Sparkles, Target, XCircle
 } from 'lucide-react';
 import { PageHeader } from '../components/AppLayout';
 import { ModalDialog } from '../components/ModalDialog';
@@ -11,7 +11,8 @@ import { useToast } from '../components/Toast';
 import { ApiError, douyinApi, marketingApi } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import type {
-  MarketingBenchmark, MarketingBootstrap, MarketingChannel, MarketingComment, MarketingDouyinStatus,
+  MarketingAiBreakdown, MarketingAiBreakdownMeta, MarketingAiDouyinScript,
+  MarketingBenchmark, MarketingBootstrap, MarketingBusinessLine, MarketingChannel, MarketingComment, MarketingDouyinStatus,
   MarketingDouyinSyncResult, MarketingKnowledge, MarketingTask, MarketingTaskStatus, MarketingTemplate, MarketingTopic
 } from '../lib/types';
 
@@ -62,6 +63,34 @@ function numberOrNull(value: string): number | string | null {
   if (!text) return null;
   if (/^\d+$/.test(text.replace(/[,，\s]/g, ''))) return Number(text.replace(/[,，\s]/g, ''));
   return text;
+}
+function dateAfterDays(days: number) {
+  const base = new Date();
+  base.setDate(base.getDate() + days);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, '0');
+  const d = String(base.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* 降级到 execCommand */ }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch { return false; }
 }
 
 function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'ok' | 'warn' | 'danger' | 'info'; children: ReactNode }) {
@@ -1125,15 +1154,365 @@ function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig, on
   );
 }
 
+/* ------------------------------ AI 拆解（拆解 + 口播/分镜脚本 + 宣传任务草稿） ------------------------------ */
+
+interface AiTemplateView {
+  template: MarketingTemplate;
+  breakdown: MarketingAiBreakdown;
+  script: MarketingAiDouyinScript;
+  meta: MarketingAiBreakdownMeta;
+}
+
+function findAiTemplateForTopic(templates: MarketingTemplate[], topicId: string): MarketingTemplate | null {
+  return templates.find((item) => String(item.name || '').startsWith('AI拆解·') && item.source_asset === `topic:${topicId}`) || null;
+}
+
+function parseAiTemplate(template: MarketingTemplate | null): AiTemplateView | null {
+  if (!template) return null;
+  const structure = (template.structure || {}) as Record<string, unknown>;
+  const breakdown = structure.breakdown as MarketingAiBreakdown | undefined;
+  const script = structure.script as MarketingAiDouyinScript | undefined;
+  if (!breakdown || !script) return null;
+  const meta = (structure.meta || {}) as MarketingAiBreakdownMeta;
+  return {
+    template,
+    breakdown: {
+      hook3s: Array.isArray(breakdown.hook3s) ? breakdown.hook3s : [],
+      structure: Array.isArray(breakdown.structure) ? breakdown.structure : [],
+      whyItWorks: Array.isArray(breakdown.whyItWorks) ? breakdown.whyItWorks : [],
+      copyablePoints: Array.isArray(breakdown.copyablePoints) ? breakdown.copyablePoints : [],
+      fit28du: String(breakdown.fit28du || ''),
+      complianceNotes: Array.isArray(breakdown.complianceNotes) ? breakdown.complianceNotes : [],
+      xhsRewrite: String(breakdown.xhsRewrite || ''),
+      pyqCopy: String(breakdown.pyqCopy || '')
+    },
+    script: {
+      title: String(script.title || ''),
+      oralScript: String(script.oralScript || ''),
+      storyboard: Array.isArray(script.storyboard) ? script.storyboard : [],
+      cta: String(script.cta || '')
+    },
+    meta
+  };
+}
+
+function aiListText(items: string[]) {
+  return (items || []).map((item, index) => `${index + 1}. ${item}`).join('\n');
+}
+function aiStoryboardText(shots: MarketingAiDouyinScript['storyboard']) {
+  return (shots || []).map((shot) => `镜${shot.shot}｜画面：${shot.visual}｜口播：${shot.voiceover}｜字幕：${shot.subtitle}`).join('\n');
+}
+function aiOralText(script: MarketingAiDouyinScript) {
+  return [`标题：${script.title}`, '', '口播稿：', script.oralScript, '', `CTA：${script.cta}`].join('\n');
+}
+
+function CopyButton({ text, label = '复制', testId, toast }: { text: string; label?: string; testId: string; toast: ToastFn }) {
+  const [copied, setCopied] = useState(false);
+  async function handleCopy() {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopied(true);
+      toast('已复制到剪贴板', 'success');
+      window.setTimeout(() => setCopied(false), 1600);
+    } else {
+      toast('复制失败，请手动选择文本复制', 'error');
+    }
+  }
+  return (
+    <button type="button" className="btn btn-secondary mkt-btn-sm mkt-ai-copy" data-testid={testId} onClick={() => void handleCopy()} aria-label={label}>
+      {copied ? <Check size={13} /> : <Copy size={13} />}{copied ? '已复制' : label}
+    </button>
+  );
+}
+
+function AiSection({ title, copyText, testId, toast, children }: {
+  title: string; copyText: string; testId: string; toast: ToastFn; children: ReactNode;
+}) {
+  return (
+    <section className="mkt-ai-section" data-testid={`ai-section-${testId}`}>
+      <div className="mkt-ai-section-head">
+        <h4>{title}</h4>
+        <CopyButton text={copyText} testId={`ai-copy-${testId}`} toast={toast} />
+      </div>
+      <div className="mkt-ai-section-body">{children}</div>
+    </section>
+  );
+}
+
+function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTasks, toast }: {
+  data: MarketingBootstrap;
+  topic: MarketingTopic;
+  existing: MarketingTemplate | null;
+  onClose: () => void;
+  onChanged: () => Promise<void> | void;
+  onOpenTasks: () => void;
+  toast: ToastFn;
+}) {
+  const readOnly = !data.actor.canEdit;
+  const initialView = useMemo(() => parseAiTemplate(existing), [existing]);
+  const [view, setView] = useState<AiTemplateView | null>(initialView);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [draftForm, setDraftForm] = useState<{ department: MarketingBusinessLine; due_date: string; channel_code: string }>({
+    department: topic.business_line || 'general',
+    due_date: dateAfterDays(7),
+    channel_code: ''
+  });
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState('');
+  const startedRef = useRef(false);
+
+  async function generate(fallback = false) {
+    if (readOnly || loading) return;
+    setLoading(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await marketingApi.aiBreakdown(topic.id, fallback ? { fallback: true } : {});
+      const nextView: AiTemplateView = {
+        template: result.template,
+        breakdown: result.breakdown,
+        script: result.script,
+        meta: result.meta
+      };
+      setView(nextView);
+      if (result.degraded || result.meta?.degraded) {
+        setNotice(result.warning || `AI 通道暂不可用，本次为${result.meta?.degradedLabel || '模板降级（非AI）'}结果，可稍后重新生成`);
+      }
+      toast(result.updated ? 'AI 拆解已更新' : (result.degraded ? '已生成模板降级结果（非AI）' : 'AI 拆解已生成'), result.degraded ? 'info' : 'success');
+      await onChanged();
+    } catch (requestError) {
+      setError(errorText(requestError, 'AI 拆解失败，请稍后重试'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    if (!readOnly && !initialView) void generate(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function submitDraft() {
+    if (draftBusy) return;
+    if (!draftForm.channel_code) { setDraftError('请选择渠道码'); return; }
+    setDraftBusy(true);
+    setDraftError('');
+    try {
+      await marketingApi.generateTaskDraft(topic.id, {
+        department: draftForm.department,
+        ...(draftForm.due_date ? { due_date: draftForm.due_date } : {}),
+        channel_code: draftForm.channel_code,
+        ...(view ? { template_id: view.template.id } : {})
+      });
+      toast('宣传任务草稿已生成（待审草稿，未自动下发）', 'success');
+      await onChanged();
+      onOpenTasks();
+      onClose();
+    } catch (requestError) {
+      setDraftError(errorText(requestError, '生成宣传任务草稿失败'));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  const channels = data.channels.filter((channel) => channel.active !== false);
+  const meta = view?.meta || initialView?.meta || null;
+  const activeView = view || (readOnly ? initialView : null);
+
+  return (
+    <ModalDialog
+      open
+      title={`AI 拆解 · ${topic.title}`}
+      description="基于选题事实、业务知识（marketing_knowledge）与内容模板生成拆解、抖音口播/分镜脚本、小红书改写与朋友圈文案；发布前须人工审核合规。"
+      onClose={onClose}
+      width={900}
+      footer={<>
+        <button type="button" className="btn btn-secondary" onClick={onClose}>关闭</button>
+        {activeView && !readOnly && !loading ? (
+          <button type="button" className="btn btn-secondary" data-testid="ai-regenerate-btn" disabled={loading} onClick={() => void generate(false)}>
+            <RefreshCw size={14} />重新生成
+          </button>
+        ) : null}
+        {activeView && !readOnly ? (
+          <button type="button" className="btn btn-primary" data-testid="ai-draft-open-btn" onClick={() => { setDraftOpen(true); setDraftError(''); }}>
+            <Send size={14} />生成宣传任务草稿
+          </button>
+        ) : null}
+      </>}
+    >
+      <div className="mkt-ai-body">
+        <div className="mkt-ai-topic-facts">
+          <span><strong>平台</strong> {platformLabel(topic.platform)}</span>
+          <span><strong>业务线</strong> {lineLabel(topic.business_line)}</span>
+          <span><strong>作者</strong> {topic.author_name || '—'}</span>
+          <span><strong>点赞</strong> {displayMetric(topic.likes)}</span>
+          {topic.source_url ? <a href={topic.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={12} />原始来源</a> : null}
+        </div>
+
+        {loading ? (
+          <div className="mkt-ai-loading" data-testid="ai-loading">
+            <RefreshCw size={18} className="spin" />
+            <div>
+              <strong>AI 正在拆解选题并生成口播/分镜脚本…</strong>
+              <p className="mkt-caption">约需 10–60 秒，请勿关闭弹窗；超时或通道不可用时可重试或使用模板降级。</p>
+            </div>
+          </div>
+        ) : null}
+
+        {error && !loading ? (
+          <div className="mkt-ai-error" role="alert" data-testid="ai-error">
+            <div className="mkt-ai-error-head"><AlertTriangle size={16} /><strong>AI 拆解未完成</strong></div>
+            <p>{error}</p>
+            <div className="mkt-ai-error-actions">
+              <button type="button" className="btn btn-primary mkt-btn-sm" data-testid="ai-retry-btn" onClick={() => void generate(false)}>
+                <RefreshCw size={13} />重试
+              </button>
+              {!readOnly ? (
+                <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="ai-fallback-btn" onClick={() => void generate(true)}>
+                  使用模板降级继续（非AI）
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <div className="mkt-ai-warn" role="status" data-testid="ai-degraded-notice">
+            <AlertTriangle size={14} /><span>{notice}</span>
+            {!readOnly ? (
+              <button type="button" className="mkt-link-btn" disabled={loading} onClick={() => void generate(false)}>重试 AI 生成</button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!loading && !activeView && !error && readOnly ? (
+          <div className="mkt-ai-empty">该选题暂无 AI 拆解结果。</div>
+        ) : null}
+
+        {activeView ? (
+          <>
+            <div className="mkt-ai-meta" data-testid="ai-meta">
+              {meta?.degraded ? (
+                <Badge tone="warn">{meta.degradedLabel || '模板降级（非AI）'}</Badge>
+              ) : (
+                <Badge tone="ok">AI 生成{meta?.model ? ` · ${meta.model}` : ''}</Badge>
+              )}
+              {meta?.referenceTemplateName ? <Badge tone="neutral">参考模板：{meta.referenceTemplateName}</Badge> : null}
+              {typeof meta?.elapsedMs === 'number' && meta.elapsedMs > 0 && !meta.degraded ? <Badge tone="neutral">耗时 {(meta.elapsedMs / 1000).toFixed(1)}s</Badge> : null}
+              <span className="mkt-caption">
+                {meta?.generatedByName || meta?.generatedBy || '—'} · {meta?.generatedAt ? formatDateTime(meta.generatedAt) : '—'} · 已存为内容模板「{activeView.template.name}」
+              </span>
+            </div>
+
+            <div className="mkt-ai-group-title">一、选题拆解</div>
+            <AiSection title="黄金 3 秒钩子（hook3s）" testId="hook3s" toast={toast} copyText={aiListText(activeView.breakdown.hook3s)}>
+              <ol className="mkt-ai-list">{activeView.breakdown.hook3s.map((item, index) => <li key={index}>{item}</li>)}</ol>
+            </AiSection>
+            <AiSection title="内容结构（structure）" testId="structure" toast={toast} copyText={aiListText(activeView.breakdown.structure)}>
+              <ol className="mkt-ai-list">{activeView.breakdown.structure.map((item, index) => <li key={index}>{item}</li>)}</ol>
+            </AiSection>
+            <div className="mkt-ai-grid-2">
+              <AiSection title="为什么有效（whyItWorks）" testId="whyItWorks" toast={toast} copyText={aiListText(activeView.breakdown.whyItWorks)}>
+                <ul className="mkt-ai-list">{activeView.breakdown.whyItWorks.map((item, index) => <li key={index}>{item}</li>)}</ul>
+              </AiSection>
+              <AiSection title="可复制要点（copyablePoints）" testId="copyablePoints" toast={toast} copyText={aiListText(activeView.breakdown.copyablePoints)}>
+                <ul className="mkt-ai-list">{activeView.breakdown.copyablePoints.map((item, index) => <li key={index}>{item}</li>)}</ul>
+              </AiSection>
+            </div>
+            <AiSection title="契合 28 度业务（fit28du）" testId="fit28du" toast={toast} copyText={activeView.breakdown.fit28du}>
+              {activeView.breakdown.fit28du || '—'}
+            </AiSection>
+            <AiSection title="合规与隐私提醒（complianceNotes）" testId="complianceNotes" toast={toast} copyText={aiListText(activeView.breakdown.complianceNotes)}>
+              <ul className="mkt-ai-list">{activeView.breakdown.complianceNotes.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            </AiSection>
+
+            <div className="mkt-ai-group-title">二、口播 / 分镜脚本与多平台改写</div>
+            <AiSection title="抖音口播脚本" testId="oralScript" toast={toast} copyText={aiOralText(activeView.script)}>
+              <div className="mkt-ai-script-title"><strong>标题：</strong>{activeView.script.title || '—'}</div>
+              <pre className="mkt-ai-pre">{activeView.script.oralScript || '—'}</pre>
+              <div><strong>CTA：</strong>{activeView.script.cta || '—'}</div>
+            </AiSection>
+            <AiSection title="抖音分镜表（storyboard）" testId="storyboard" toast={toast} copyText={aiStoryboardText(activeView.script.storyboard)}>
+              <div className="mkt-ai-shots">
+                {activeView.script.storyboard.map((shot, index) => (
+                  <div className="mkt-ai-shot" key={`${shot.shot}-${index}`}>
+                    <div className="mkt-ai-shot-no">镜 {shot.shot || index + 1}</div>
+                    <div className="mkt-ai-shot-body">
+                      <div><span>画面</span>{shot.visual || '—'}</div>
+                      <div><span>口播/音效</span>{shot.voiceover || '—'}</div>
+                      <div><span>字幕</span>{shot.subtitle || '—'}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </AiSection>
+            <div className="mkt-ai-grid-2">
+              <AiSection title="小红书改写（xhsRewrite）" testId="xhsRewrite" toast={toast} copyText={activeView.breakdown.xhsRewrite}>
+                <pre className="mkt-ai-pre">{activeView.breakdown.xhsRewrite || '—'}</pre>
+              </AiSection>
+              <AiSection title="朋友圈文案（pyqCopy）" testId="pyqCopy" toast={toast} copyText={activeView.breakdown.pyqCopy}>
+                <pre className="mkt-ai-pre">{activeView.breakdown.pyqCopy || '—'}</pre>
+              </AiSection>
+            </div>
+          </>
+        ) : null}
+
+        {draftOpen && activeView && !readOnly ? (
+          <div className="mkt-ai-draft" data-testid="ai-draft-form">
+            <div className="mkt-ai-draft-head">
+              <strong>生成宣传任务草稿</strong>
+              <span className="mkt-caption">仅创建待审草稿（status=draft），不会自动下发；可在「宣传任务」中编辑后下发。</span>
+            </div>
+            <div className="mkt-ai-draft-form">
+              <div>
+                <label className="field-label" htmlFor="mkt-ai-draft-dept">部门 *</label>
+                <select id="mkt-ai-draft-dept" className="input" data-testid="ai-draft-department" value={draftForm.department} onChange={(e) => setDraftForm((prev) => ({ ...prev, department: e.target.value as MarketingBusinessLine }))}>
+                  {data.meta.businessLines.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="mkt-ai-draft-due">截止日</label>
+                <input id="mkt-ai-draft-due" type="date" className="input" data-testid="ai-draft-due" value={draftForm.due_date} onChange={(e) => setDraftForm((prev) => ({ ...prev, due_date: e.target.value }))} />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="mkt-ai-draft-channel">渠道码 *</label>
+                <select id="mkt-ai-draft-channel" className="input" data-testid="ai-draft-channel" value={draftForm.channel_code} onChange={(e) => setDraftForm((prev) => ({ ...prev, channel_code: e.target.value }))}>
+                  <option value="">请选择渠道码</option>
+                  {channels.map((channel) => (
+                    <option key={channel.code} value={channel.code}>{channel.code} · {channel.campaign || lineLabel(channel.department)}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {draftError ? <div className="field-error" role="alert" data-testid="ai-draft-error">{draftError}</div> : null}
+            <div className="mkt-ai-draft-actions">
+              <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => setDraftOpen(false)}>收起</button>
+              <button type="button" className="btn btn-primary mkt-btn-sm" data-testid="ai-draft-submit-btn" disabled={draftBusy} onClick={() => void submitDraft()}>
+                {draftBusy ? '生成中…' : '确认生成草稿'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </ModalDialog>
+  );
+}
+
 /* ------------------------------ 选题库 Tab ------------------------------ */
 
-function TopicsTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn }) {
+function TopicsTab({ data, onChanged, onOpenTasks, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; onOpenTasks: () => void; toast: ToastFn }) {
   const [search, setSearch] = useState('');
   const [gate, setGate] = useState('all');
   const [line, setLine] = useState('all');
   const [status, setStatus] = useState('all');
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<MarketingTopic | null>(null);
+  const [aiTopic, setAiTopic] = useState<MarketingTopic | null>(null);
   const topics = data.topics.filter((topic) => {
     if (gate !== 'all' && topic.low_fan_status !== gate) return false;
     if (line !== 'all' && topic.business_line !== line) return false;
@@ -1183,9 +1562,19 @@ function TopicsTab({ data, onChanged, toast }: { data: MarketingBootstrap; onCha
                       <Badge tone="neutral">{TOPIC_STATUS_LABELS[topic.status] || topic.status}</Badge>
                       <Badge tone="neutral">{SOURCE_LABELS[topic.source_type] || topic.source_type}</Badge>
                       {topic.score_total ? <Badge tone="info">评分 {topic.score_total}</Badge> : null}
+                      {findAiTemplateForTopic(data.templates, topic.id) ? <Badge tone="ok"><Sparkles size={11} />已有AI拆解</Badge> : null}
                     </div>
                   </div>
                   <div className="mkt-item-actions">
+                    {data.actor.canEdit ? (
+                      <button type="button" className="btn btn-soft mkt-btn-sm" data-testid="ai-breakdown-btn" onClick={() => setAiTopic(topic)}>
+                        <Sparkles size={13} />{findAiTemplateForTopic(data.templates, topic.id) ? 'AI拆解 · 查看' : 'AI拆解'}
+                      </button>
+                    ) : (findAiTemplateForTopic(data.templates, topic.id) ? (
+                      <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="ai-view-btn" onClick={() => setAiTopic(topic)}>
+                        <Sparkles size={13} />查看AI拆解
+                      </button>
+                    ) : null)}
                     {data.actor.canEdit ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(topic); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
                   </div>
                 </div>
@@ -1226,6 +1615,17 @@ function TopicsTab({ data, onChanged, toast }: { data: MarketingBootstrap; onCha
         </div>
       )}
       {formOpen ? <TopicFormModal data={data} topic={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+      {aiTopic ? (
+        <AiBreakdownModal
+          data={data}
+          topic={aiTopic}
+          existing={findAiTemplateForTopic(data.templates, aiTopic.id)}
+          onClose={() => setAiTopic(null)}
+          onChanged={onChanged}
+          onOpenTasks={onOpenTasks}
+          toast={toast}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1354,6 +1754,7 @@ function TemplatesTab({ data, onChanged, toast, onUseTemplate }: { data: Marketi
                     <Badge tone="info">{platformLabel(item.platform)}</Badge>
                     <Badge tone="neutral">{item.format}</Badge>
                     <Badge tone="neutral">{lineLabel(item.business_line)}</Badge>
+                    {String(item.name || '').startsWith('AI拆解·') ? <Badge tone="ok"><Sparkles size={11} />AI拆解</Badge> : null}
                     {item.status !== 'active' ? <Badge tone="warn">{item.status === 'draft' ? '草稿' : '已归档'}</Badge> : null}
                   </div>
                 </div>
@@ -1646,7 +2047,7 @@ export default function MarketingPage() {
           toast={toast}
         />
       ) : null}
-      {tab === 'topics' ? <TopicsTab data={data} onChanged={onChanged} toast={toast} /> : null}
+      {tab === 'topics' ? <TopicsTab data={data} onChanged={onChanged} onOpenTasks={() => setTab('tasks')} toast={toast} /> : null}
       {tab === 'benchmarks' ? <BenchmarksTab data={data} onChanged={onChanged} toast={toast} /> : null}
       {tab === 'templates' ? <TemplatesTab data={data} onChanged={onChanged} toast={toast} onUseTemplate={(templateId) => setTaskForm({ presetTemplateId: templateId })} /> : null}
       {tab === 'tasks' ? <TasksTab data={data} onChanged={onChanged} toast={toast} /> : null}

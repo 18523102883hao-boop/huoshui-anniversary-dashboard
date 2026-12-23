@@ -787,6 +787,61 @@ export interface MarketingTemplate {
   created_at?: string;
 }
 
+export interface MarketingAiStoryboardShot {
+  shot: string;
+  visual: string;
+  voiceover: string;
+  subtitle: string;
+}
+
+export interface MarketingAiDouyinScript {
+  title: string;
+  oralScript: string;
+  storyboard: MarketingAiStoryboardShot[];
+  cta: string;
+}
+
+export interface MarketingAiBreakdown {
+  hook3s: string[];
+  structure: string[];
+  whyItWorks: string[];
+  copyablePoints: string[];
+  fit28du: string;
+  complianceNotes: string[];
+  xhsRewrite: string;
+  pyqCopy: string;
+}
+
+export interface MarketingAiBreakdownMeta {
+  mode: 'ai' | 'template_fallback' | string;
+  degraded: boolean;
+  degradedLabel?: string;
+  provider?: string;
+  model?: string;
+  elapsedMs?: number | null;
+  topicId?: string;
+  topicTitle?: string;
+  referenceTemplateId?: string;
+  referenceTemplateName?: string;
+  generatedAt?: string;
+  generatedBy?: string;
+  generatedByName?: string;
+}
+
+export interface MarketingAiBreakdownResponse {
+  template: MarketingTemplate;
+  breakdown: MarketingAiBreakdown;
+  script: MarketingAiDouyinScript;
+  meta: MarketingAiBreakdownMeta;
+  updated: boolean;
+  degraded: boolean;
+  warning?: string;
+}
+
+export interface MarketingTaskDraftResponse {
+  task: MarketingTask;
+}
+
 export interface MarketingKnowledge {
   id: string;
   category: string;

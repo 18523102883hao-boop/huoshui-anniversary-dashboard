@@ -39,6 +39,8 @@ const handler = createHandler({
     // 合成抖音映射（仅本地隔离冒烟；真实手机号只写入生产 root-only env）；DOUYIN_BRIDGE_URL 可指向本地 mock 桥
     douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
     douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=haoge,13800000006=ranmengting,13800000004=fuyanke,13800000005=fengdi'),
+    // 营销 AI 拆解：本地隔离冒烟时指向 Mock AI 桥（如 http://127.0.0.1:18883），绝不连接线上或真实模型
+    marketingAiBridgeUrl: String(process.env.MARKETING_AI_BRIDGE_URL || ''),
     staticDir: join(root, 'dist-web'),
     performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
     reportDir: join(root, 'report'),
