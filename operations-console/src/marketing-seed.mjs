@@ -22,7 +22,8 @@ function dateOffset(nowMs, days) {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
 
-export function buildMarketingSeed(nowMs = Date.now()) {
+export function buildMarketingSeed(nowMs = Date.now(), options = {}) {
+  const includeDemo = options.includeDemo !== false;
   const nowIso = new Date(nowMs).toISOString();
   const scoringConfig = defaultScoringConfig(nowIso);
 
@@ -218,5 +219,12 @@ export function buildMarketingSeed(nowMs = Date.now()) {
     { id: 'mc_seed_1', target_type: 'topic', target_id: 'mt_seed_1', author_id: 'seed_manager', author_name: '示例泳训经理', author_role: 'manager', department: 'yongxun', body: '这个选题家长很关心，建议口播开头直接用孩子怕水的真实场景。', created_at: nowIso }
   ];
 
-  return { scoringConfig, channels, knowledge, templates, benchmarks, topics, tasks, comments, hotspots: [] };
+  return {
+    scoringConfig, channels, knowledge, templates,
+    benchmarks: includeDemo ? benchmarks : [],
+    topics: includeDemo ? topics : [],
+    tasks: includeDemo ? tasks : [],
+    comments: includeDemo ? comments : [],
+    hotspots: []
+  };
 }

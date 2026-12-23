@@ -50,6 +50,7 @@
 | `memory` | — | 显式内存模式 | 仅隔离预览/演示，**禁止生产长期使用** |
 
 - 种子首灌：PostgREST 模式下首个营销请求触发 `marketing_seed_if_empty(p_seed)`；SQL 在事务内用 `pg_advisory_xact_lock` 串行化，仅当 8 张内容表全空且无 `seed_version` 标记时写入种子与标记；重启/多实例不会重复灌或覆盖用户数据。
+- **生产种子去演示数据（2026-12-23 浩哥批准）**：`server.mjs` 在 PostgREST 模式首灌时默认传入 `buildMarketingSeed(..., { includeDemo: false })`，只写入业务知识(10)/内容模板(4)/渠道码(6)/评分配置，不写入合成演示选题/对标/宣传任务/点评；如需演示数据仅在隔离环境显式设置 `MARKETING_SEED_DEMO=1`（内存预览模式仍保留演示数据）。
 
 ---
 

@@ -16,6 +16,7 @@ import { createTvUpstream } from './src/tv-upstream.mjs';
 import { createWecomSso, DEFAULT_WECOM_PUBLIC_ORIGIN } from './src/wecom-sso.mjs';
 import { createMarketingStore, createUnavailableMarketingStore } from './src/marketing-store.mjs';
 import { createMarketingPostgrestStore } from './src/marketing-postgrest-store.mjs';
+import { buildMarketingSeed } from './src/marketing-seed.mjs';
 import { StoreError } from './src/store-utils.mjs';
 
 /**
@@ -183,7 +184,9 @@ try {
       baseUrl: marketingBase,
       apiKey: marketingApiKey,
       token: marketingToken,
-      timeoutMs: Number(env.MARKETING_UPSTREAM_TIMEOUT_MS) || 8000
+      timeoutMs: Number(env.MARKETING_UPSTREAM_TIMEOUT_MS) || 8000,
+      // 生产首灌默认不包含合成演示选题/对标/任务/点评（仅保留知识、模板、渠道码、评分配置）；如需演示设 MARKETING_SEED_DEMO=1
+      seed: buildMarketingSeed(Date.now(), { includeDemo: env.MARKETING_SEED_DEMO === '1' })
     });
     marketingStoreMode = 'postgrest';
   } else if (marketingMode === 'auto') {
