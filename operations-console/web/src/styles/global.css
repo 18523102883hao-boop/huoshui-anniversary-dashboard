@@ -1475,7 +1475,7 @@ select.input option { background-color: #0b1732; color: #e6f2ff; }
 }
 .mgr-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 .mgr-card {
@@ -1491,6 +1491,7 @@ select.input option { background-color: #0b1732; color: #e6f2ff; }
 }
 .mgr-card.swim { border-top: 2px solid var(--accent-violet); }
 .mgr-card.sales { border-top: 2px solid var(--accent-blue); }
+.mgr-card.market { border-top: 2px solid #0F9D8A; }
 .mgr-head {
   display: flex;
   align-items: center;
@@ -1514,6 +1515,16 @@ select.input option { background-color: #0b1732; color: #e6f2ff; }
   background: var(--accent-blue-soft);
   color: #cffafe;
   border: 1px solid rgba(34, 211, 238, 0.42);
+}
+.mgr-dept-chip.market {
+  background: rgba(52, 211, 153, 0.16);
+  color: #a7f3d0;
+  border: 1px solid rgba(52, 211, 153, 0.42);
+}
+.mgr-non-sales-note {
+  font-size: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-hairline);
 }
 .mgr-name { font-size: 16px; font-weight: 700; color: var(--text-primary); }
 .mgr-sub-badge {
@@ -1807,6 +1818,7 @@ select.input option { background-color: #0b1732; color: #e6f2ff; }
   }
   .mgr-m-card3.swim { border-left: 3px solid var(--accent-violet); }
   .mgr-m-card3.sales { border-left: 3px solid var(--accent-blue); }
+  .mgr-m-card3.market { border-left: 3px solid #0F9D8A; }
   .mgr-m-line1 {
     display: flex;
     justify-content: space-between;

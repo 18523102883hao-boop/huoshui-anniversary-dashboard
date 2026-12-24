@@ -290,6 +290,100 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
             self.assertEqual(loaded['schema_version'], 'sales28.weekly_facts.v1')
             self.assertIn('weekly_review', loaded['sections'])
 
+    def test_market_manager_report_is_visible_but_not_sales_reconciled(self):
+        base_facts = mod.build_daily_facts(base_fixture(), date(2026, 12, 21))
+        fixture = base_fixture()
+        fixture['manager_reports'].append({
+            'manager_name': '冉梦婷',
+            'dept': '市场部',
+            'report_date': '2026-12-20',
+            'self_daily_sales': None,
+            'self_mtd_sales': None,
+            'self_monthly_target': None,
+            'work_types': ['直播', '对接类'],
+            'today_work': '合成市场部今日工作 13800138000',
+            'tomorrow_plan': '推进合成直播脚本',
+            'saturation': None,
+            'estimated_hours': None,
+            'item_count': None,
+        })
+        facts = mod.build_daily_facts(fixture, date(2026, 12, 21), mode='daily')
+        sec = facts['sections']
+        sec2 = sec['manager_reconciliation']
+
+        # 市场部不得被当作会籍/泳训销售数据：业绩口径与无市场部日报时完全一致
+        self.assertEqual(sec['performance']['total'], base_facts['sections']['performance']['total'])
+        self.assertEqual(sec['performance']['departments'], base_facts['sections']['performance']['departments'])
+        self.assertEqual(
+            [x['name'] for x in sec['performance']['staff']],
+            [x['name'] for x in base_facts['sections']['performance']['staff']],
+        )
+        self.assertNotIn('市场部', sec['performance']['departments'])
+        self.assertEqual(sec2['discrepancy_count'], base_facts['sections']['manager_reconciliation']['discrepancy_count'])
+        self.assertEqual(sec2['non_sales_report_count'], 1)
+        self.assertEqual(sec2['sales_reconciled_report_count'], 2)
+
+        market_item = next(x for x in sec2['reconciliation_items'] if x['dept'] == '市场部')
+        self.assertEqual(market_item['manager_name'], '冉梦婷')
+        self.assertFalse(market_item['sales_reconciled'])
+        self.assertFalse(market_item['has_discrepancy'])
+        self.assertEqual(market_item['daily_sales_check']['manager_reported'], None)
+        self.assertEqual(market_item['daily_sales_check']['system_calculated'], None)
+        self.assertEqual(market_item['daily_sales_check']['difference_manager_minus_system'], None)
+        self.assertIsNone(market_item['daily_sales_check']['matched'])
+        self.assertEqual(market_item['mtd_sales_check']['system_calculated_as_of_report_date'], None)
+        self.assertEqual(market_item['monthly_target_check']['system_locked_140'], None)
+        self.assertEqual(market_item['reconciliation_note'], '非销售部门，不参与销售业绩双向核账')
+        self.assertEqual(market_item['tomorrow_plan_target_date'], '2026-12-21')
+        self.assertTrue(market_item['tomorrow_plan_is_today'])
+
+        sub = {x['manager_name']: x for x in sec2['manager_report_submission']}
+        self.assertEqual(sub['冉梦婷']['dept'], '市场部')
+        self.assertTrue(sub['冉梦婷']['submitted_yesterday'])
+        self.assertEqual(sub['冉梦婷']['latest_report_date'], '2026-12-20')
+        self.assertTrue(sub['冯迪']['submitted_yesterday'])
+        self.assertTrue(sub['傅岩珂']['submitted_yesterday'])
+
+        market_summary = sec2['managers']['冉梦婷']
+        self.assertEqual(market_summary['dept'], '市场部')
+        self.assertEqual(market_summary['total_reports'], 1)
+        self.assertEqual(market_summary['latest_today_work'], '合成市场部今日工作 [手机号]')
+        self.assertEqual(market_summary['latest_tomorrow_plan'], '推进合成直播脚本')
+        self.assertIsNone(market_summary['latest_saturation'])
+        self.assertIsNone(market_summary['latest_estimated_hours'])
+        self.assertEqual(market_summary['recent_3d_work_type_distribution'], {'直播': 1, '对接类': 1})
+        self.assertTrue(market_summary['tomorrow_plan_is_today'])
+
+        md = mod.render_markdown(facts)
+        self.assertIn('市场部·冉梦婷', md)
+        self.assertIn('非销售部门，不参与销售核账', md)
+        self.assertNotIn('市场部·冉梦婷 **⚠**', md)
+        self.assertIn('非销售部门 1 条仅纳入提交与内容跟踪', md)
+        self.assertNotIn('13800138000', md)
+        self.assertNotIn('NaN', json.dumps(facts, ensure_ascii=False))
+
+        # 周复盘覆盖率可见市场部，但不计算销售部门 7 日实绩/误报 0 元
+        weekly = mod.build_daily_facts(fixture, date(2026, 12, 21), mode='weekly')
+        wk = weekly['sections']['weekly_review']
+        market_cov = next(x for x in wk['manager_coverage'] if x['dept'] == '市场部')
+        self.assertEqual(market_cov['manager_name'], '冉梦婷')
+        self.assertEqual(market_cov['submitted_days'], 1)
+        self.assertFalse(market_cov['sales_reconciled'])
+        self.assertIsNone(market_cov['dept_7d_sales'])
+        self.assertIsNone(market_cov['dept_7d_deal_count'])
+        market_weekly_md = mod.render_markdown(weekly)
+        self.assertIn('市场部·冉梦婷 1/7', market_weekly_md)
+        self.assertIn('非销售部门不参与销售核账', market_weekly_md)
+
+    def test_market_manager_coverage_defaults_visible_before_report(self):
+        facts = mod.build_daily_facts(base_fixture(), date(2026, 12, 21), mode='weekly')
+        wk = facts['sections']['weekly_review']
+        market_cov = next(x for x in wk['manager_coverage'] if x['dept'] == '市场部')
+        self.assertEqual(market_cov['manager_name'], '冉梦婷')
+        self.assertEqual(market_cov['submitted_days'], 0)
+        self.assertFalse(market_cov['sales_reconciled'])
+        self.assertIsNone(market_cov['dept_7d_sales'])
+
 
 if __name__ == '__main__':
     unittest.main()

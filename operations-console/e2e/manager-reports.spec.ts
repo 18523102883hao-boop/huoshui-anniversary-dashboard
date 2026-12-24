@@ -38,12 +38,19 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await expect(page.getByTestId('manager-reports-page')).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: /经理日报/ })).toBeVisible();
 
-    // 1. 置顶核账红条最多 3 条 + 两位经理卡片 + 28 度追办条
+    // 1. 置顶核账红条最多 3 条 + 三位经理卡片（泳训/会籍/市场）+ 28 度追办条
     const bannerCount = await page.getByTestId('mgr-red-banner-item').count();
     expect(bannerCount).toBeGreaterThan(0);
     expect(bannerCount).toBeLessThanOrEqual(3);
     await expect(page.getByTestId('mgr-card-swim')).toBeVisible();
     await expect(page.getByTestId('mgr-card-sales')).toBeVisible();
+    const marketCard = page.getByTestId('mgr-card-market');
+    await expect(marketCard).toBeVisible();
+    await expect(marketCard).toContainText('市场部');
+    await expect(marketCard).toContainText('冉梦婷');
+    await expect(marketCard).toContainText('未填');
+    await expect(marketCard).not.toContainText('NaN');
+    await expect(marketCard).toContainText('不参与销售');
     await expect(page.getByTestId('mgr-tasks-bar')).toBeVisible();
 
     // 2. 确认不含 6 类砍掉项与敏感信息
@@ -79,6 +86,11 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await expect(drawer).toContainText('昨日日报全文');
     await page.keyboard.press('Escape');
 
+    await marketCard.getByRole('button', { name: /看昨日全文/ }).click();
+    await expect(drawer).toContainText('昨日日报全文');
+    await expect(drawer).toContainText('市场部');
+    await page.keyboard.press('Escape');
+
     // 6. 复制问话 Toast 提示
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.getByTestId('mgr-card-swim').getByRole('button', { name: '复制问话' }).click();
@@ -94,7 +106,7 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await expect(page).toHaveURL(/\/assessment\/tasks$/);
   });
 
-  test('手机端（390×844 / 360×800）：A1 底栏 5 格、总入口、2 张 3 行卡、底部抽屉与零横向溢出', async ({ page, isMobile }) => {
+  test('手机端（390×844 / 360×800）：A1 底栏 4 格、总入口、3 张 3 行卡、底部抽屉与零横向溢出', async ({ page, isMobile }) => {
     test.skip(!isMobile, '仅在移动端执行 390 / 360 验收');
     await login(page, ACCOUNTS.admin);
     const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });
@@ -107,6 +119,11 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await expect(page.getByTestId('mgr-mobile-entry')).toBeVisible();
     await expect(page.getByTestId('mgr-mobile-card-swim')).toBeVisible();
     await expect(page.getByTestId('mgr-mobile-card-sales')).toBeVisible();
+    const marketMobileCard = page.getByTestId('mgr-mobile-card-market');
+    await expect(marketMobileCard).toBeVisible();
+    await expect(marketMobileCard).toContainText('市场 · 冉梦婷');
+    await expect(marketMobileCard).toContainText('不参与销售核账');
+    await expect(marketMobileCard).not.toContainText('NaN');
     await expectNoHorizontalOverflow(page);
     await shot(page, '27-mobile-manager-reports-390');
 

@@ -227,6 +227,263 @@ class TestSyncManagerReports(unittest.TestCase):
                 loaded = mod.load_env_file()
                 self.assertEqual(loaded, {})
 
+    def _market_row(self, **overrides):
+        row = {
+            'RECORD_ID': 'synthetic_rec_001',
+            '负责人': [{'id': mod.MARKET_TARGET_WECOM_ID, 'name': '冉孟婷', 'corp_name': '二十八度活水馆'}],
+            '汇报时间': 46379.80833333,
+            '今日工作总结': '1.合成市场部工作总结 13800138000',
+            '下一步计划': '推进合成直播脚本',
+            '所属项目': ['产品功能复盘', '用户体验优化'],
+            '多选': ['直播', '用户体验优化'],
+            '相关资料': [{'file_id': 'syn_file_1', 'name': 'synthetic.pdf'}],
+        }
+        row.update(overrides)
+        return row
+
+    def test_market_source_field_mapping_and_shanghai_date(self):
+        plan = mod.transform_market_rows(
+            [self._market_row()],
+            mod.DEFAULT_MARKET_MANAGER_MAP,
+            synced_at='2026-12-24T08:00:00+08:00',
+        )
+        self.assertEqual(plan['raw_count'], 1)
+        self.assertEqual(plan['record_count'], 1)
+        self.assertEqual(plan['ignored_non_target'], 0)
+        self.assertEqual(plan['unknown_managers'], [])
+        self.assertEqual(len(plan['fractional_dates']), 1)
+        self.assertEqual(plan['date_range'], {'min': '2026-12-23', 'max': '2026-12-23'})
+
+        record = plan['records'][0]
+        self.assertEqual(record['manager_wecom_id'], 'wo028pEAAAiYKVjSZ_dWp7R_S_A1WaZA')
+        self.assertEqual(record['manager_name'], '冉梦婷')
+        self.assertEqual(record['dept'], '市场部')
+        self.assertEqual(record['report_date'], '2026-12-23')
+        self.assertEqual(record['today_work'], '1.合成市场部工作总结 [手机号]')
+        self.assertEqual(record['tomorrow_plan'], '推进合成直播脚本')
+        # 所属项目优先 + 多选合并去重
+        self.assertEqual(record['work_types'], ['产品功能复盘', '用户体验优化', '直播'])
+        # 旧表销售/目标/工时/事项数/饱和度字段必须为 null，不伪造 0
+        for field in (
+            'self_daily_sales', 'self_mtd_sales', 'self_monthly_target',
+            'estimated_hours', 'item_count', 'saturation',
+        ):
+            self.assertIsNone(record[field], field)
+
+        raw = record['raw_record']
+        self.assertEqual(raw['source_kind'], 'market_daily_report')
+        self.assertEqual(raw['source_docid'], mod.DEFAULT_MARKET_DOCID)
+        self.assertEqual(raw['sheet_id'], 'q979lj')
+        self.assertEqual(raw['sheet_name'], '日报')
+        self.assertEqual(raw['source_name'], '冉孟婷')
+        self.assertEqual(raw['projects'], ['产品功能复盘', '用户体验优化'])
+        self.assertEqual(raw['multi_select'], ['直播', '用户体验优化'])
+        self.assertEqual(raw['attachments'], [{'file_id': 'syn_file_1', 'name': 'synthetic.pdf'}])
+        self.assertEqual(raw['fields']['汇报时间'], 46379.80833333)
+        self.assertNotIn('13800138000', json.dumps(plan, ensure_ascii=False))
+
+        # ISO UTC 时间按上海时区归日
+        self.assertEqual(mod.parse_report_date('2026-12-23T16:30:00Z')['report_date'], '2026-12-24')
+        self.assertEqual(mod.parse_report_date(46379.80833333)['report_date'], '2026-12-23')
+
+    def test_market_source_only_recognizes_target_userid(self):
+        rows = [
+            self._market_row(),
+            # 同名不同 userid 也必须忽略
+            self._market_row(负责人=[{'id': 'other_user_same_name', 'name': '冉孟婷', 'corp_name': ''}]),
+            self._market_row(负责人=[{'id': 'wo028pEAAA8ZE5gCeVkI2zL45Wf_ZKyA', 'name': '轻舟', 'corp_name': ''}]),
+            self._market_row(负责人=[{'id': 'wo028pEAAAUr1BFsc9mQG9JOuuSRlvyQ', 'name': '康洋', 'corp_name': ''}]),
+            self._market_row(负责人=[{'id': 'wo028pEAAAll1pbHVIAt3gP0Z-o4wccw', 'name': '王钰欣', 'corp_name': ''}]),
+            self._market_row(负责人=[{'id': 'wo028pEAAAsZ09ck2QnvRE0JeI0QooSA', 'name': '朱佳', 'corp_name': ''}]),
+            self._market_row(负责人=[{'id': 'wo028pEAAAJxFRalX4n1xYsMJ54zhUqA', 'name': '湛娟', 'corp_name': ''}]),
+            # 非目标 owner 即使日期/字段异常也不应阻断同步
+            {'负责人': [{'id': 'example_owner', 'name': '示例人员'}], '汇报时间': None, '今日工作总结': None},
+            # 空负责人
+            {'负责人': [], '汇报时间': 46379.5},
+            # 多负责人（含目标）保守忽略
+            {'负责人': [{'id': mod.MARKET_TARGET_WECOM_ID, 'name': '冉孟婷'}, {'id': 'other', 'name': '其他'}], '汇报时间': 46379.6},
+        ]
+        plan = mod.transform_market_rows(rows, mod.DEFAULT_MARKET_MANAGER_MAP)
+        self.assertEqual(plan['raw_count'], len(rows))
+        self.assertEqual(plan['record_count'], 1)
+        self.assertEqual(plan['ignored_non_target'], len(rows) - 1)
+        self.assertEqual(plan['unknown_managers'], [])
+        self.assertEqual([w for w in plan['warnings'] if w.get('type') == 'unknown_manager'], [])
+        self.assertEqual(plan['records'][0]['manager_wecom_id'], mod.MARKET_TARGET_WECOM_ID)
+        self.assertEqual(plan['records'][0]['manager_name'], '冉梦婷')
+
+        # 按 userid 命中，源表姓名差异只留作溯源，不改变标准显示名
+        renamed = mod.transform_market_rows(
+            [self._market_row(负责人=[{'id': mod.MARKET_TARGET_WECOM_ID, 'name': '冉梦婷（源表）', 'corp_name': ''}])],
+            mod.DEFAULT_MARKET_MANAGER_MAP,
+        )
+        self.assertEqual(renamed['records'][0]['manager_name'], '冉梦婷')
+        self.assertEqual(renamed['records'][0]['raw_record']['raw_source_name'], '冉梦婷（源表）')
+        self.assertEqual(renamed['records'][0]['raw_record']['source_name'], '冉孟婷')
+
+    def test_market_same_day_merge_latest_and_idempotent(self):
+        rows = [
+            self._market_row(汇报时间=46379.30, 今日工作总结='早间版本', 下一步计划='早间计划'),
+            self._market_row(汇报时间=46379.92, 今日工作总结='晚间订正版', 下一步计划='晚间计划', 所属项目=['直播'], 多选=[], 相关资料=None),
+        ]
+        plan_a = mod.transform_market_rows(rows, mod.DEFAULT_MARKET_MANAGER_MAP, synced_at='2026-12-24T08:00:00+08:00')
+        plan_b = mod.transform_market_rows(list(reversed(rows)), mod.DEFAULT_MARKET_MANAGER_MAP, synced_at='2026-12-24T08:00:00+08:00')
+        for plan in (plan_a, plan_b):
+            self.assertEqual(plan['record_count'], 1)
+            record = plan['records'][0]
+            self.assertEqual(record['report_date'], '2026-12-23')
+            self.assertEqual(record['today_work'], '晚间订正版')
+            self.assertEqual(record['tomorrow_plan'], '晚间计划')
+            self.assertEqual(record['work_types'], ['直播'])
+            self.assertEqual(record['raw_record']['duplicate_count'], 2)
+            self.assertEqual(record['raw_record']['merge_rule'], 'latest_by_raw_date_then_source_index')
+            self.assertEqual(len(record['raw_record']['merged_records']), 2)
+            self.assertEqual(len(plan['duplicate_groups']), 1)
+        # 重复运行结果一致
+        self.assertEqual(
+            [r for r in plan_a['records']][0]['today_work'],
+            [r for r in plan_b['records']][0]['today_work'],
+        )
+
+    def test_run_sync_default_includes_both_sources_and_source_receipts(self):
+        legacy_rows = [{
+            '日期': 46379.9,
+            '填报人': [{'id': 'wo028pEAAAjtVMIIFREOFM-shnpSGfZg', 'name': '会籍部-傅岩珂'}],
+            '今日销售额': 2898,
+            '月累计销售额': 111825,
+            '本月目标': 170000,
+            '工作类型': ['业绩追踪'],
+            '预计工时': None,
+            '事项数': 1,
+            '饱和度': '低',
+            '今日工作': '合成今日工作',
+            '明日计划': '合成明日计划',
+        }]
+        market_rows = [
+            self._market_row(),
+            self._market_row(负责人=[{'id': 'other_owner', 'name': '康洋', 'corp_name': ''}]),
+        ]
+        with (
+            mock.patch.object(mod, 'query_manager_rows', return_value=legacy_rows) as q_legacy,
+            mock.patch.object(mod, 'query_market_rows', return_value=market_rows) as q_market,
+            mock.patch.object(mod, 'apply_via_rpc', side_effect=[
+                {'upserted': 1, 'inserted': 1, 'updated': 0},
+                {'upserted': 1, 'inserted': 0, 'updated': 1},
+            ]) as apply_mock,
+        ):
+            plan, receipt = mod.run_sync(
+                days=7,
+                until_date=date(2026, 12, 24),
+                apply=True,
+                market_docid=mod.DEFAULT_MARKET_DOCID,
+            )
+        q_legacy.assert_called_once()
+        q_market.assert_called_once()
+        self.assertEqual(q_market.call_args.args[0], mod.DEFAULT_MARKET_DOCID)
+        self.assertEqual(plan['legacy_record_count'], 1)
+        self.assertEqual(plan['market_record_count'], 1)
+        self.assertEqual(plan['record_count'], 2)
+        self.assertEqual(plan['market_ignored_non_target'], 1)
+        self.assertEqual(plan['unknown_managers'], [])
+        self.assertEqual(plan['sources']['market']['raw_count'], 2)
+        self.assertEqual(plan['sources']['market']['record_count'], 1)
+        self.assertEqual(plan['sources']['market']['ignored_non_target'], 1)
+        depts = {m['dept'] for m in plan['managers_seen']}
+        self.assertEqual(depts, {'市场部', '会籍部'})
+        self.assertEqual(receipt['upserted'], 2)
+        self.assertEqual(receipt['sources']['legacy']['upserted'], 1)
+        self.assertEqual(receipt['sources']['market']['upserted'], 1)
+        self.assertEqual(receipt['sources']['market']['updated'], 1)
+        self.assertEqual(apply_mock.call_count, 2)
+        self.assertEqual(apply_mock.call_args_list[1].args[0][0]['dept'], '市场部')
+
+    def test_run_sync_market_source_failure_is_explicit_and_no_partial_write(self):
+        with (
+            mock.patch.object(mod, 'query_manager_rows', return_value=[]),
+            mock.patch.object(mod, 'query_market_rows', side_effect=RuntimeError('errcode=850003 授权过期')),
+            mock.patch.object(mod, 'apply_via_rpc') as apply_mock,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                mod.run_sync(days=7, until_date=date(2026, 12, 24), apply=True)
+        self.assertIn('市场部日报源读取失败', str(ctx.exception))
+        self.assertIn('850003', str(ctx.exception))
+        apply_mock.assert_not_called()
+
+        with (
+            mock.patch.object(mod, 'query_manager_rows', side_effect=RuntimeError('CLI timeout')),
+            mock.patch.object(mod, 'query_market_rows') as q_market,
+        ):
+            with self.assertRaises(RuntimeError) as ctx2:
+                mod.run_sync(days=7, until_date=date(2026, 12, 24), apply=False)
+        self.assertIn('原有经理日报源读取失败', str(ctx2.exception))
+        q_market.assert_not_called()
+
+    def test_cli_offline_dual_source_summary_redacted(self):
+        legacy_rows = [{
+            '日期': 46379.9,
+            '填报人': [{'id': 'wo028pEAAA_LrsdDB_CUCMbDdCmA5-2w', 'name': '泳训部 冯迪 13900000002'}],
+            '今日销售额': 2250,
+            '今日工作': '合成泳训工作',
+            '明日计划': '合成泳训计划',
+        }]
+        market_rows = [
+            self._market_row(今日工作总结='合成市场部正文SECRET_TOKEN 13800138000'),
+            self._market_row(负责人=[{'id': 'other', 'name': '轻舟', 'corp_name': ''}]),
+            self._market_row(负责人=[{'id': 'other2', 'name': '康洋', 'corp_name': ''}]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = Path(tmp) / 'dual_input.json'
+            out_path = Path(tmp) / 'plan.json'
+            input_path.write_text(json.dumps({'rows': legacy_rows, 'market_rows': market_rows}, ensure_ascii=False), encoding='utf-8')
+            buf = io.StringIO()
+            with mock.patch('sys.stdout', buf):
+                rc = mod.main(['--all', '--dry-run', '--input-json', str(input_path), '--plan-out', str(out_path)])
+            self.assertEqual(rc, 0)
+            stdout = buf.getvalue()
+            self.assertIn('市场部源：日报周报表/日报', stdout)
+            self.assertIn('读取 3 行 → 归一化 1 条', stdout)
+            self.assertIn('忽略非目标填报人 2 行', stdout)
+            self.assertIn('冉梦婷（市场部）', stdout)
+            self.assertNotIn('合成市场部正文SECRET_TOKEN', stdout)
+            self.assertNotIn('13800138000', stdout)
+            self.assertNotIn('13900000002', stdout)
+            saved = json.loads(out_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['legacy_record_count'], 1)
+            self.assertEqual(saved['market_record_count'], 1)
+            self.assertEqual(saved['market_ignored_non_target'], 2)
+            self.assertEqual(saved['mode'], 'dry-run')
+            saved_text = out_path.read_text(encoding='utf-8')
+            self.assertNotIn('13800138000', saved_text)
+            self.assertNotIn('13900000002', saved_text)
+            market_saved = [r for r in saved['records'] if r['dept'] == '市场部']
+            self.assertEqual(len(market_saved), 1)
+            self.assertEqual(market_saved[0]['report_date'], '2026-12-23')
+
+    def test_market_ignored_owner_does_not_block_apply(self):
+        market_rows = [
+            self._market_row(),
+            self._market_row(负责人=[{'id': 'other_owner', 'name': '王钰欣', 'corp_name': ''}]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            market_path = Path(tmp) / 'market.json'
+            market_path.write_text(json.dumps(market_rows, ensure_ascii=False), encoding='utf-8')
+            legacy_path = Path(tmp) / 'legacy.json'
+            legacy_path.write_text(json.dumps([], ensure_ascii=False), encoding='utf-8')
+            with mock.patch.object(mod, 'apply_via_rpc', return_value={'upserted': 1, 'inserted': 1, 'updated': 0}) as apply_mock:
+                plan, receipt = mod.run_sync(
+                    all_rows=True,
+                    input_json_path=legacy_path,
+                    market_input_json_path=market_path,
+                    apply=True,
+                )
+        self.assertEqual(plan['record_count'], 1)
+        self.assertEqual(plan['market']['ignored_non_target'], 1)
+        self.assertEqual(plan['market']['status'], 'offline')
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt['upserted'], 1)
+        self.assertEqual(apply_mock.call_count, 1)
+        self.assertEqual(apply_mock.call_args.args[0][0]['dept'], '市场部')
+
 
 if __name__ == '__main__':
     unittest.main()

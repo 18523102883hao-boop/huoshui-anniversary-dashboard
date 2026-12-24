@@ -43,7 +43,8 @@ function formatSyncTime(iso: string | null): string {
   }).format(new Date(ts));
 }
 
-function deptTheme(dept: string): 'swim' | 'sales' {
+function deptTheme(dept: string): 'swim' | 'sales' | 'market' {
+  if (dept.includes('市场')) return 'market';
   return dept.includes('泳训') ? 'swim' : 'sales';
 }
 
@@ -53,8 +54,9 @@ function shortDate(iso: string): string {
 
 /**
  * 总监专属「经理日报 & 管理动作」只读看盘页：
- * - 桌面 4 块：置顶核账红条（最多 3 条）/ 两位经理 5 格对照 / 一线异常归口 / 问经理 1 句话术 + 28 度追办
- * - 手机 390/360px：顶部总入口 + 竖排 2 张 3 行卡 + 红条列表（点击底部 Sheet 展开明细）
+ * - 桌面 4 块：置顶核账红条（最多 3 条）/ 三位经理（泳训/会籍/市场）5 格对照 / 一线异常归口 / 问经理 1 句话术 + 28 度追办
+ * - 手机 390/360px：顶部总入口 + 竖排 3 张 3 行卡 + 红条列表（点击底部 Sheet 展开明细）
+ * - 市场部日报仅做提交/TDL/内容展示，不参与销售业绩核账，空销售额字段不误报 0/NaN
  * - 严禁出现趋势图、总分/红黑榜、评论区/已读回执、首屏长文、自动对齐/自动扣分、筛选器/导出模板
  */
 export default function ManagerReportsPage() {
@@ -109,7 +111,7 @@ export default function ManagerReportsPage() {
   if (loading) {
     return (
       <section className="mgr-page">
-        <SkeletonCards count={2} />
+        <SkeletonCards count={3} />
         <div className="card" style={{ marginTop: 14 }}>
           <SkeletonRows rows={4} />
         </div>
@@ -252,10 +254,10 @@ export default function ManagerReportsPage() {
         )}
       </div>
 
-      {/* 桌面端 ② 两位经理 5 格对照 + ③ 一线异常归口 + ④a 问经理话术 */}
+      {/* 桌面端 ② 三位经理 5 格对照 + ③ 一线异常归口 + ④a 问经理话术 */}
       <div className="mgr-desktop-only">
         <div className="mgr-section-label">
-          <span>两位经理状态对照 · 一线异常归口（已排除经理本人） · 问经理 1 句话术</span>
+          <span>三位经理状态对照（泳训 / 会籍 / 市场）· 一线异常归口（已排除经理本人） · 问经理 1 句话术</span>
           <span>均按日历日期锚定，禁止无日期孤立“明日计划”</span>
         </div>
         <div className="mgr-grid">
@@ -326,29 +328,35 @@ export default function ManagerReportsPage() {
                   </div>
                 </div>
 
-                <div className="mgr-alerts-strip">
-                  <button
-                    type="button"
-                    className={`mgr-alert-btn ${mgr.frontlineAlerts.missedYesterday.length > 0 ? 'warm' : ''}`}
-                    onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
-                  >
-                    一线昨日漏报 <strong className="tabular">{mgr.frontlineAlerts.missedYesterday.length} 人</strong> ›
-                  </button>
-                  <button
-                    type="button"
-                    className={`mgr-alert-btn ${mgr.frontlineAlerts.zeroDealStreak3d.length > 0 ? 'hot' : ''}`}
-                    onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
-                  >
-                    连续 0 单 ≥3 天 <strong className="tabular">{mgr.frontlineAlerts.zeroDealStreak3d.length} 人</strong> ›
-                  </button>
-                  <button
-                    type="button"
-                    className={`mgr-alert-btn ${mgr.frontlineAlerts.highActivityLowSales.length > 0 ? 'warm' : ''}`}
-                    onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
-                  >
-                    高过程低成交 <strong className="tabular">{mgr.frontlineAlerts.highActivityLowSales.length} 人</strong> ›
-                  </button>
-                </div>
+                {mgr.salesReconciled ? (
+                  <div className="mgr-alerts-strip">
+                    <button
+                      type="button"
+                      className={`mgr-alert-btn ${mgr.frontlineAlerts.missedYesterday.length > 0 ? 'warm' : ''}`}
+                      onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
+                    >
+                      一线昨日漏报 <strong className="tabular">{mgr.frontlineAlerts.missedYesterday.length} 人</strong> ›
+                    </button>
+                    <button
+                      type="button"
+                      className={`mgr-alert-btn ${mgr.frontlineAlerts.zeroDealStreak3d.length > 0 ? 'hot' : ''}`}
+                      onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
+                    >
+                      连续 0 单 ≥3 天 <strong className="tabular">{mgr.frontlineAlerts.zeroDealStreak3d.length} 人</strong> ›
+                    </button>
+                    <button
+                      type="button"
+                      className={`mgr-alert-btn ${mgr.frontlineAlerts.highActivityLowSales.length > 0 ? 'warm' : ''}`}
+                      onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
+                    >
+                      高过程低成交 <strong className="tabular">{mgr.frontlineAlerts.highActivityLowSales.length} 人</strong> ›
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mgr-slot-v muted mgr-non-sales-note">
+                    市场部日报仅做提交 / TDL / 项目内容跟踪，不参与销售业绩与一线漏斗核账。
+                  </div>
+                )}
 
                 {mgr.selfReportSummary ? (
                   <div className="mgr-self-line tabular">
@@ -394,7 +402,8 @@ export default function ManagerReportsPage() {
                 className={`mgr-m-line2 ${mgr.topAlertTone}`}
                 onClick={() => {
                   if (primaryBanner) setDrawer({ kind: 'banner', banner: primaryBanner });
-                  else setDrawer({ kind: 'alerts', manager: mgr });
+                  else if (mgr.salesReconciled) setDrawer({ kind: 'alerts', manager: mgr });
+                  else setDrawer({ kind: 'tdl', manager: mgr });
                 }}
               >
                 <span>{mgr.topAlertText}</span>

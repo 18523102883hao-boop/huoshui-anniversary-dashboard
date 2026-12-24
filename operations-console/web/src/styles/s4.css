@@ -680,9 +680,12 @@ select.input option { background: #FFFFFF; color: var(--s4-text); }
 .mgr-card { background: #FFFFFF; border-color: var(--s4-border); }
 .mgr-card.swim { border-top: 2px solid #6A4CE2; }
 .mgr-card.sales { border-top: 2px solid var(--s4-accent); }
+.mgr-card.market { border-top: 2px solid #0F766E; }
 .mgr-name { color: var(--s4-text); }
 .mgr-dept-chip.swim { background: #F1EDFF; color: #4C2DB8; border: 1px solid rgba(106, 76, 226, 0.26); }
 .mgr-dept-chip.sales { background: var(--s4-accent-soft); color: var(--s4-accent); border: 1px solid rgba(10, 88, 168, 0.22); }
+.mgr-dept-chip.market { background: #E6F7F4; color: #0F5F58; border: 1px solid rgba(15, 118, 110, 0.26); }
+.mgr-non-sales-note { color: var(--s4-text-muted); font-size: 12px; }
 .mgr-sub-badge { background: var(--s4-bg-ios); color: var(--s4-text-sec); border: 1px solid rgba(0, 0, 0, 0.07); }
 .mgr-sub-badge.warn { background: var(--s4-warn-bg); color: var(--s4-warn); border-color: rgba(168, 84, 0, 0.2); }
 .mgr-slot-k { color: var(--s4-text-muted); }
@@ -717,6 +720,7 @@ select.input option { background: #FFFFFF; color: var(--s4-text); }
 .mgr-m-card3 { background: #FFFFFF; border: 1px solid var(--s4-border); }
 .mgr-m-card3.swim { border-left: 3px solid #6A4CE2; }
 .mgr-m-card3.sales { border-left: 3px solid var(--s4-accent); }
+.mgr-m-card3.market { border-left: 3px solid #0F766E; }
 .mgr-m-line1 { color: var(--s4-text); }
 .mgr-m-muted { color: var(--s4-text-muted); }
 .mgr-m-line2 { background: var(--s4-surface-soft); border: 1px solid rgba(0, 0, 0, 0.08); color: var(--s4-text); }

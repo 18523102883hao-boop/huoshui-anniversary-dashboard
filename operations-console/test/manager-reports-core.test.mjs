@@ -124,17 +124,40 @@ test('核心聚合：跨日错位、模板目标差、定金剔除、日历锚�
   assert.equal(targetBanner.diffAmount, '-40 / -2,340');
   assert.ok(overview.reconciliation.discrepancyCount >= 5);
 
-  // 4. 两位经理对照：日历锚定今日、一线异常严格排除经理本人与测试员工
+  // 4. 三位经理对照：日历锚定今日、一线异常严格排除经理本人与测试员工
   const swim = overview.managers.find((m) => m.dept === '泳训部');
   const sales = overview.managers.find((m) => m.dept === '会籍部');
+  const market = overview.managers.find((m) => m.dept === '市场部');
+  assert.equal(overview.managers.length, 3);
+  assert.ok(market);
+  assert.equal(market.managerName, '冉梦婷');
+  assert.equal(market.salesReconciled, false);
+  assert.equal(swim.salesReconciled, true);
+  assert.equal(sales.salesReconciled, true);
+  assert.equal(market.selfReportSummary, null);
+  assert.equal(market.effort.hoursFilled, false);
+  assert.equal(market.effort.saturationFilled, false);
+  assert.equal(market.effort.estimatedHours, null);
+  assert.equal(market.anchoredPlan.isToday, true);
+  assert.deepEqual(market.workTypes3d.map((x) => x.label).sort(), ['内容运营', '所属项目A', '直播', '对接类'].sort());
+  assert.equal(market.tdlFiveGrid.slots.length, 5);
+  assert.equal(market.topAlertTone, 'ok');
+  assert.ok(market.copyablePrompt.includes('日报已收到'));
+  assert.ok(overview.reconciliation.redBanners.every((b) => !String(b.headline).includes('市场部') && !String(b.headline).includes('冉梦婷')));
+  assert.equal(overview.reconciliation.redBanners.some((b) => b.kind === 'target_diff' && b.managerName.includes('冉梦婷')), false);
+  assert.equal(market.primaryBannerId, null);
   assert.equal(swim.anchoredPlan.isToday, true);
   assert.equal(swim.anchoredPlan.anchorLabel, '对应 2026-12-21（今日）计划');
   assert.deepEqual(sales.submission.missingRecent5d, ['2026-12-16', '2026-12-17']);
+  assert.equal(market.submission.submittedYesterday, true);
+  assert.deepEqual(market.submission.missingRecent5d, ['2026-12-16', '2026-12-17']);
   assert.equal(swim.frontlineAlerts.missedYesterday.includes('周经理'), false);
   assert.equal(swim.frontlineAlerts.missedYesterday.includes('测试员工乙'), false);
   assert.equal(sales.frontlineAlerts.missedYesterday.includes('钱经理'), false);
   assert.ok(swim.frontlineAlerts.highActivityLowSales.some((x) => x.name === '教练乙'));
   assert.ok(sales.frontlineAlerts.highActivityLowSales.some((x) => x.name === '顾问甲' && x.mtdSalesDisplay === '4,270.5'));
+  assert.deepEqual(market.frontlineAlerts.missedYesterday, []);
+  assert.ok(!JSON.stringify(overview).includes('NaN'));
 
   // 5. 非 28 度私密任务仅计数，绝不下发明细
   assert.equal(overview.tasks28deg.degraded, false);

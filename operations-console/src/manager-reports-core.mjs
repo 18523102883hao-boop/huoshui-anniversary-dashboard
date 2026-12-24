@@ -13,8 +13,9 @@ import { StoreError } from './store-utils.mjs';
  */
 
 export const DEPARTMENTS = Object.freeze([
-  Object.freeze({ dept: '泳训部', role: 'coach', defaultManagerName: '冯迪' }),
-  Object.freeze({ dept: '会籍部', role: 'sales', defaultManagerName: '傅岩珂' })
+  Object.freeze({ dept: '泳训部', role: 'coach', defaultManagerName: '冯迪', salesReconciled: true }),
+  Object.freeze({ dept: '会籍部', role: 'sales', defaultManagerName: '傅岩珂', salesReconciled: true }),
+  Object.freeze({ dept: '市场部', role: 'market', defaultManagerName: '冉梦婷', salesReconciled: false })
 ]);
 
 export const DEFAULT_MANAGER_NAMES = new Set(DEPARTMENTS.map((item) => item.defaultManagerName));
@@ -38,7 +39,8 @@ export const NON_28DEG_KEYWORDS = Object.freeze([
 
 export const PROTECTED_28DEG_KEYWORDS = Object.freeze([
   '28度', '活水馆', '泳训', '会籍', '教练', '大屏', '小程序', '业绩', '游泳',
-  '跑步机', '水灸', '体测', '工资', '薪酬', '日报', '冯迪', '傅岩珂', '阿珂'
+  '跑步机', '水灸', '体测', '工资', '薪酬', '日报', '冯迪', '傅岩珂', '阿珂',
+  '冉梦婷', '冉孟婷'
 ]);
 
 // 一线过程漏斗风险阈值（1:1 复刻 scripts/build_sales28_daily_facts.py）
@@ -817,7 +819,8 @@ export function buildManagerReportsOverview({
   for (const member of staffRows) {
     if (!member || member.is_test === true || member.active !== true) continue;
     const dept = DEPT_BY_ROLE[member.role];
-    if (!dept) continue;
+    const thresholds = HIGH_ACTIVITY_LOW_SALES_THRESHOLDS[member.role];
+    if (!dept || !thresholds) continue; // 市场部等非销售角色不进入销售一线漏斗
     const name = maskPhoneNumbers(String(member.name ?? '').trim());
     if (!name || managerNames.has(name)) continue; // 硬隔离：经理本人绝不进入一线名单
 
@@ -832,7 +835,7 @@ export function buildManagerReportsOverview({
       deptAlerts.zeroDealStreak3d.push({ name, days: streakDays, lastDealDate });
     }
     const metrics = metricsByStaff.get(name) || {};
-    const th = HIGH_ACTIVITY_LOW_SALES_THRESHOLDS[member.role];
+    const th = thresholds;
     if (member.role === 'sales') {
       const resource = metrics['资源'] || 0;
       const phone = metrics['电话'] || 0;
@@ -869,8 +872,8 @@ export function buildManagerReportsOverview({
     alerts.highActivityLowSales.sort((a, b) => (parseYuanToCents(a.mtdSales) < parseYuanToCents(b.mtdSales) ? -1 : 1));
   }
 
-  // 5. 组装两位经理卡片与 1 句确定性问话
-  const managers = DEPARTMENTS.map(({ dept, defaultManagerName }) => {
+  // 5. 组装三位经理卡片与 1 句确定性问话
+  const managers = DEPARTMENTS.map(({ dept, defaultManagerName, salesReconciled }) => {
     const deptReports = reports.filter((r) => r.dept === dept);
     const managerName = deptReports.length ? deptReports.at(-1).managerName : defaultManagerName;
     const latest = deptReports.length ? deptReports.at(-1) : null;
@@ -920,9 +923,9 @@ export function buildManagerReportsOverview({
       : null, { asOfDate: resolvedDate });
     const frontlineAlerts = frontlineByDept.get(dept);
 
-    // 经理本人最新自报单行（与系统精确对比）
+    // 经理本人最新自报单行（与系统精确对比）；非销售部门无销售额口径，不展示以免出现“系统 0”误读
     let selfReportSummary = null;
-    if (latest) {
+    if (latest && salesReconciled) {
       const sysDaily = (sysByDeptDate.get(`${dept}\u001f${latest.reportDate}`) || []).reduce((sum, d) => sum + d.amountCents, 0n);
       const sysMtd = sysMtdUntil(dept, latest.reportDate);
       const mtdDiff = latest.selfMtdCents !== null ? latest.selfMtdCents - sysMtd : null;
@@ -949,7 +952,16 @@ export function buildManagerReportsOverview({
     const deptOverdueTask = overdueTasksForPrompt.find((t) => maskPhoneNumbers(t.assigneeName || '').includes(managerName));
 
     let copyablePrompt = '';
-    if (crossBanner) {
+    if (!salesReconciled) {
+      // 市场部等非销售部门：只按日报提交与 TDL 进度对话术，不提及销售额/目标差额
+      if (!reportedDates.has(yesterday)) {
+        copyablePrompt = `${managerName}，${shortDay(yesterday)} 经理日报还未收到，麻烦今天补交一下并把对应 ${shortDay(resolvedDate)} 的重点动作写清楚。`;
+      } else if (redSlots.length > 0) {
+        copyablePrompt = `${managerName}，${shortDay(latest.reportDate)} 日报中「${redSlots.map((s) => s.label).join('、')}」暂缺，麻烦补充一下对应 ${shortDay(resolvedDate)} 的衔接安排。`;
+      } else {
+        copyablePrompt = `${managerName}，${shortDay(latest.reportDate)} 日报已收到，今天按计划推进重点动作，有卡点随时同步。`;
+      }
+    } else if (crossBanner) {
       copyablePrompt = `${managerName}，${crossBanner.date} ${dept}日报差 ${crossBanner.diffAmount} 元，疑似跨日错位，麻烦和相关员工核对原始收款凭证确认归属日期；${targetReminder || '确认后同步我一声。'}`;
     } else if (deptDiffBanner) {
       copyablePrompt = `${managerName}，${deptDiffBanner.date} ${dept}日报与系统差 ${deptDiffBanner.diffAmount} 元，麻烦对照当日成交明细核清原始凭证；${targetReminder || '确认后同步我一声。'}`;
@@ -978,7 +990,18 @@ export function buildManagerReportsOverview({
     // 手机端第 2 行最重提示摘要
     let topAlertText = '核账一致 · 无一线高优异常';
     let topAlertTone = 'ok';
-    if (crossBanner) {
+    if (!salesReconciled) {
+      if (!reportedDates.has(yesterday)) {
+        topAlertText = `${shortDay(yesterday)} 日报未交 · 不参与销售核账`;
+        topAlertTone = 'warning';
+      } else if (redSlots.length > 0) {
+        topAlertText = `日报已交 · TDL ${redSlots.length} 格待补 · 不参与销售核账`;
+        topAlertTone = 'warning';
+      } else {
+        topAlertText = '日报已交 · 不参与销售核账';
+        topAlertTone = 'ok';
+      }
+    } else if (crossBanner) {
       const zeroSuffix = frontlineAlerts.zeroDealStreak3d.length ? ` · ${frontlineAlerts.zeroDealStreak3d.length} 人连续 0 单` : '';
       topAlertText = `${crossBanner.date} 差 ${crossBanner.diffAmount}（跨日待核）${zeroSuffix}`;
       topAlertTone = 'danger';
@@ -1000,6 +1023,7 @@ export function buildManagerReportsOverview({
     return {
       dept,
       managerName,
+      salesReconciled,
       submission: {
         submittedYesterday: reportedDates.has(yesterday),
         reportedToday: reportedDates.has(resolvedDate),
@@ -1015,7 +1039,9 @@ export function buildManagerReportsOverview({
       frontlineAlerts,
       topAlertText,
       topAlertTone,
-      primaryBannerId: crossBanner?.id || deptDiffBanner?.id || (targetInfo ? `target-diff-${resolvedDate.slice(0, 7)}` : null),
+      primaryBannerId: salesReconciled
+        ? (crossBanner?.id || deptDiffBanner?.id || (targetInfo ? `target-diff-${resolvedDate.slice(0, 7)}` : null))
+        : null,
       copyablePrompt: maskPhoneNumbers(copyablePrompt)
     };
   });

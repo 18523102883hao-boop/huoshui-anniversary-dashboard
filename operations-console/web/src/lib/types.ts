@@ -405,6 +405,7 @@ export interface ManagerTdlSlot {
 export interface ManagerCardItem {
   dept: string;
   managerName: string;
+  salesReconciled: boolean;
   submission: {
     submittedYesterday: boolean;
     reportedToday: boolean;

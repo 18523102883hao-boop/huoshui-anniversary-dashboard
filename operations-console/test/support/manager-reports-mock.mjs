@@ -205,6 +205,58 @@ export function buildSyntheticManagerReportsBundle() {
       saturation: '低',
       raw_record: { secretField: 'RAW_SALES_1220' },
       synced_at: '2026-12-21T00:52:00Z'
+    },
+    // 市场部（新《日报周报表》来源；无销售额字段，仅展示提交/TDL/项目内容）
+    {
+      manager_wecom_id: 'wecom_secret_market_003',
+      manager_name: '冉梦婷',
+      dept: '市场部',
+      report_date: '2026-12-18',
+      self_daily_sales: null,
+      self_mtd_sales: null,
+      self_monthly_target: null,
+      today_work: '1.整理本周内容排期\n2.复盘投放数据',
+      tomorrow_plan: '推进直播脚本与素材拍摄',
+      work_types: ['内容运营', '直播'],
+      estimated_hours: null,
+      item_count: 2,
+      saturation: null,
+      raw_record: { secretField: 'RAW_MARKET_1218', attachments: [] },
+      synced_at: '2026-12-18T13:40:00Z'
+    },
+    {
+      manager_wecom_id: 'wecom_secret_market_003',
+      manager_name: '冉梦婷',
+      dept: '市场部',
+      report_date: '2026-12-19',
+      self_daily_sales: null,
+      self_mtd_sales: null,
+      self_monthly_target: null,
+      today_work: '1.对接达人合作\n2.剪辑短视频 2 条',
+      tomorrow_plan: '完成周报素材归档',
+      work_types: ['内容运营', '对接类'],
+      estimated_hours: null,
+      item_count: 2,
+      saturation: null,
+      raw_record: { secretField: 'RAW_MARKET_1219', attachments: [] },
+      synced_at: '2026-12-19T13:40:00Z'
+    },
+    {
+      manager_wecom_id: 'wecom_secret_market_003',
+      manager_name: '冉梦婷',
+      dept: '市场部',
+      report_date: '2026-12-20',
+      self_daily_sales: null,
+      self_mtd_sales: null,
+      self_monthly_target: null,
+      today_work: '1.整理内容排期\n2.直播脚本复核 13900007777',
+      tomorrow_plan: '对接拍摄团队并复盘阶段目标',
+      work_types: ['所属项目A', '直播'],
+      estimated_hours: null,
+      item_count: 2,
+      saturation: null,
+      raw_record: { secretField: 'RAW_MARKET_1220', attachments: [] },
+      synced_at: '2026-12-21T00:54:00Z'
     }
   ];
 

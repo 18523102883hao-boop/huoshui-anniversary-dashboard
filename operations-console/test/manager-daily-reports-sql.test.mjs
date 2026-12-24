@@ -23,6 +23,10 @@ test('manager_daily_reports 迁移具备 RLS、唯一键与最小权限契约', 
     assert.match(sql, new RegExp(`\\b${column}\\b`), `缺少字段 ${column}`);
   }
 
+  // dept 仅校验非空与长度（1..64），不枚举部门，市场部可直接写入，无需新增迁移
+  assert.match(sql, /dept text NOT NULL CHECK \(length\(btrim\(dept\)\) BETWEEN 1 AND 64\)/i);
+  assert.doesNotMatch(sql, /dept[^\n]*\bIN\s*\(\s*'泳训部'/i);
+
   // 两个最小权限 SECURITY DEFINER RPC 与权限矩阵
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.assessment_upsert_manager_daily_reports\(p_rows jsonb\)/i);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.assessment_director_manager_reports\(/i);
