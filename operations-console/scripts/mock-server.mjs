@@ -40,7 +40,7 @@ const handler = createHandler({
     douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
     douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach'),
     // 营销 AI 拆解：本地隔离冒烟时指向 Mock AI 桥（如 http://127.0.0.1:18883），绝不连接线上或真实模型
-    marketingAiEgressApproved: process.env.MARKETING_AI_EGRESS_APPROVED === 'true',
+    marketingAiDisabled: process.env.MARKETING_AI_DISABLED === 'true',
     marketingAiBridgeToken: String(process.env.MARKETING_AI_BRIDGE_TOKEN || ''),
     marketingAiBridgeUrl: String(process.env.MARKETING_AI_BRIDGE_URL || ''),
     staticDir: join(root, 'dist-web'),

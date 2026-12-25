@@ -24,8 +24,8 @@ LABEL_TUNNEL="local.hermes-marketing-ai.tunnel"
 
 umask 077
 mkdir -p "$BIN" "$LOGS" "$AGENTS"
-cp "$HERE/marketing-ai-bridge.mjs" "$BIN/marketing-ai-bridge.mjs"
-chmod 700 "$BIN/marketing-ai-bridge.mjs"
+cp "$HERE/marketing-ai-bridge.mjs" "$HERE/extract-douyin-transcript.py" "$BIN/"
+chmod 700 "$BIN/marketing-ai-bridge.mjs" "$BIN/extract-douyin-transcript.py"
 
 cat > "$BIN/marketing-ai-tunnel.sh" <<EOF
 #!/bin/sh
