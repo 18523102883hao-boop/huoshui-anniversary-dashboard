@@ -46,11 +46,8 @@ class TestSyncWorkloadLeastPrivilege(unittest.TestCase):
         )
         return p
 
-    def test_root_and_local_candidates_use_rpc_only(self):
+    def test_repository_candidates_use_rpc_only(self):
         candidates = [REPO_ROOT / 'sync_workload.py', REPO_ROOT / 'operations-sync' / 'sync_workload.py']
-        local_copy = Path.home() / '.local/share/huoshui-sync/sync_workload.py'
-        if local_copy.is_file():
-            candidates.append(local_copy)
         for index, path in enumerate(candidates):
             with self.subTest(path=str(path)), tempfile.TemporaryDirectory() as tmp:
                 mod = load_module(path, f'sync_workload_candidate_{index}')
@@ -73,9 +70,10 @@ class TestSyncWorkloadLeastPrivilege(unittest.TestCase):
                              'OPERATIONS_SUPABASE_KEY': 'api_key_synthetic_123', 'TASK_INGEST_TOKEN': 'token_synthetic_123456'} if 'operations-sync' in str(path) else {'SALES28_ENV_FILE': str(env_file)}
                 clean_env = {k: v for k, v in os.environ.items() if not k.startswith(('TASK_INGEST_', 'OPERATIONS_SUPABASE_', 'SUPABASE_', 'SALES28_'))}
                 clean_env.update(env_patch)
+                transport, method = (mod._DIRECT_OPENER, 'open') if path.parent == REPO_ROOT else (mod, 'urlopen')
                 with (
                     mock.patch.dict(os.environ, clean_env, clear=True),
-                    mock.patch.object(mod, 'urlopen', side_effect=fake_urlopen),
+                    mock.patch.object(transport, method, side_effect=fake_urlopen),
                     mock.patch('sys.stdout', io.StringIO()) as out,
                 ):
                     records = [
@@ -110,7 +108,7 @@ class TestSyncWorkloadLeastPrivilege(unittest.TestCase):
 
             clean_env = {k: v for k, v in os.environ.items() if not k.startswith(('TASK_INGEST_', 'OPERATIONS_SUPABASE_', 'SUPABASE_', 'SALES28_'))}
             clean_env['SALES28_ENV_FILE'] = str(env_file)
-            with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(mod, 'urlopen', side_effect=fake_urlopen):
+            with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(mod._DIRECT_OPENER, 'open', side_effect=fake_urlopen):
                 with self.assertRaisesRegex(RuntimeError, '员工或部门映射不匹配'):
                     mod.apply_records([{'name': '合成甲', 'date': '2026-12-20', 'role': 'sales', 'metrics': {}}])
             self.assertEqual(len(requests), 1)

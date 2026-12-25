@@ -21,5 +21,6 @@ export function probeSocialService(signal: AbortSignal): Promise<boolean> {
   return fetch(LOOPBACK, {
     mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
     cache: 'no-store', redirect: 'error', signal
-  }).then((response) => response.ok, () => false);
+  // An allowed CORS response can require a key and still prove the service is reachable.
+  }).then((response) => response.ok || response.status === 401, () => false);
 }

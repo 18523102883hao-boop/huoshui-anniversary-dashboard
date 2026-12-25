@@ -27,7 +27,7 @@ import re
 import os
 import shutil
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 import subprocess
@@ -67,6 +67,10 @@ def _parse_env_file(path):
         if key:
             parsed[key] = val
     return parsed
+
+
+# Supabase RPCs use a direct connection, matching the deployed sync runtime.
+_DIRECT_OPENER = build_opener(ProxyHandler({}))
 
 
 def require_sync_configuration():
@@ -115,7 +119,7 @@ def postgrest_request(method, path, payload=None, extra_headers=None, bearer_tok
         headers.update(extra_headers)
     req = Request(base_url + path, data=data, headers=headers, method=method)
     try:
-        with urlopen(req, timeout=60) as response:
+        with _DIRECT_OPENER.open(req, timeout=60) as response:
             raw = response.read().decode('utf-8', errors='replace')
             return json.loads(raw) if raw.strip() else None
     except HTTPError as exc:
