@@ -356,8 +356,8 @@ try {
 
   // 15. 市场部日报：列约束不枚举部门，RPC 接受 dept='市场部' 且空销售额字段为 null，重复写入幂等
   const marketRow = {
-    manager_wecom_id: 'wo028pEAAAiYKVjSZ_dWp7R_S_A1WaZA',
-    manager_name: '冉梦婷',
+    manager_wecom_id: 'synthetic_market_id_5',
+    manager_name: '示例市场经理',
     dept: '市场部',
     report_date: '2026-12-23',
     self_daily_sales: null,
@@ -371,10 +371,10 @@ try {
     saturation: null,
     raw_record: {
       source_kind: 'market_daily_report',
-      source_docid: 's3_AecAZgZ_AFACNRBtlCQ02QjGT18fi',
-      sheet_id: 'q979lj',
+      source_docid: 'synthetic_market_id_1',
+      sheet_id: 'sheet_example_market',
       sheet_name: '日报',
-      source_name: '冉孟婷',
+      source_name: '示例填报别名',
       projects: null,
       multi_select: ['直播', '对接类'],
       attachments: []
@@ -403,8 +403,8 @@ try {
      WHERE dept = '市场部'
   `);
   assert.equal(marketStored.length, 1);
-  assert.equal(marketStored[0].manager_wecom_id, 'wo028pEAAAiYKVjSZ_dWp7R_S_A1WaZA');
-  assert.equal(marketStored[0].manager_name, '冉梦婷');
+  assert.equal(marketStored[0].manager_wecom_id, 'synthetic_market_id_5');
+  assert.equal(marketStored[0].manager_name, '示例市场经理');
   assert.equal(marketStored[0].report_date.toISOString().slice(0, 10), '2026-12-23');
   assert.equal(marketStored[0].self_daily_sales, null);
   assert.equal(marketStored[0].self_mtd_sales, null);
@@ -412,7 +412,7 @@ try {
   assert.equal(marketStored[0].estimated_hours, null);
   assert.equal(marketStored[0].item_count, null);
   assert.deepEqual(marketStored[0].work_types, ['直播', '对接类']);
-  assert.equal(marketStored[0].raw_record.source_name, '冉孟婷');
+  assert.equal(marketStored[0].raw_record.source_name, '示例填报别名');
 
   await db.exec('SET ROLE assessment_director_reader');
   const marketRead = await sql(

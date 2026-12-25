@@ -294,7 +294,7 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
         base_facts = mod.build_daily_facts(base_fixture(), date(2026, 12, 21))
         fixture = base_fixture()
         fixture['manager_reports'].append({
-            'manager_name': '冉梦婷',
+            'manager_name': '示例市场经理',
             'dept': '市场部',
             'report_date': '2026-12-20',
             'self_daily_sales': None,
@@ -324,7 +324,7 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
         self.assertEqual(sec2['sales_reconciled_report_count'], 2)
 
         market_item = next(x for x in sec2['reconciliation_items'] if x['dept'] == '市场部')
-        self.assertEqual(market_item['manager_name'], '冉梦婷')
+        self.assertEqual(market_item['manager_name'], '示例市场经理')
         self.assertFalse(market_item['sales_reconciled'])
         self.assertFalse(market_item['has_discrepancy'])
         self.assertEqual(market_item['daily_sales_check']['manager_reported'], None)
@@ -338,13 +338,13 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
         self.assertTrue(market_item['tomorrow_plan_is_today'])
 
         sub = {x['manager_name']: x for x in sec2['manager_report_submission']}
-        self.assertEqual(sub['冉梦婷']['dept'], '市场部')
-        self.assertTrue(sub['冉梦婷']['submitted_yesterday'])
-        self.assertEqual(sub['冉梦婷']['latest_report_date'], '2026-12-20')
+        self.assertEqual(sub['示例市场经理']['dept'], '市场部')
+        self.assertTrue(sub['示例市场经理']['submitted_yesterday'])
+        self.assertEqual(sub['示例市场经理']['latest_report_date'], '2026-12-20')
         self.assertTrue(sub['冯迪']['submitted_yesterday'])
         self.assertTrue(sub['傅岩珂']['submitted_yesterday'])
 
-        market_summary = sec2['managers']['冉梦婷']
+        market_summary = sec2['managers']['示例市场经理']
         self.assertEqual(market_summary['dept'], '市场部')
         self.assertEqual(market_summary['total_reports'], 1)
         self.assertEqual(market_summary['latest_today_work'], '合成市场部今日工作 [手机号]')
@@ -355,9 +355,9 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
         self.assertTrue(market_summary['tomorrow_plan_is_today'])
 
         md = mod.render_markdown(facts)
-        self.assertIn('市场部·冉梦婷', md)
+        self.assertIn('市场部·示例市场经理', md)
         self.assertIn('非销售部门，不参与销售核账', md)
-        self.assertNotIn('市场部·冉梦婷 **⚠**', md)
+        self.assertNotIn('市场部·示例市场经理 **⚠**', md)
         self.assertIn('非销售部门 1 条仅纳入提交与内容跟踪', md)
         self.assertNotIn('13800138000', md)
         self.assertNotIn('NaN', json.dumps(facts, ensure_ascii=False))
@@ -366,20 +366,20 @@ class TestBuildSales28DailyFacts(unittest.TestCase):
         weekly = mod.build_daily_facts(fixture, date(2026, 12, 21), mode='weekly')
         wk = weekly['sections']['weekly_review']
         market_cov = next(x for x in wk['manager_coverage'] if x['dept'] == '市场部')
-        self.assertEqual(market_cov['manager_name'], '冉梦婷')
+        self.assertEqual(market_cov['manager_name'], '示例市场经理')
         self.assertEqual(market_cov['submitted_days'], 1)
         self.assertFalse(market_cov['sales_reconciled'])
         self.assertIsNone(market_cov['dept_7d_sales'])
         self.assertIsNone(market_cov['dept_7d_deal_count'])
         market_weekly_md = mod.render_markdown(weekly)
-        self.assertIn('市场部·冉梦婷 1/7', market_weekly_md)
+        self.assertIn('市场部·示例市场经理 1/7', market_weekly_md)
         self.assertIn('非销售部门不参与销售核账', market_weekly_md)
 
     def test_market_manager_coverage_defaults_visible_before_report(self):
         facts = mod.build_daily_facts(base_fixture(), date(2026, 12, 21), mode='weekly')
         wk = facts['sections']['weekly_review']
         market_cov = next(x for x in wk['manager_coverage'] if x['dept'] == '市场部')
-        self.assertEqual(market_cov['manager_name'], '冉梦婷')
+        self.assertEqual(market_cov['manager_name'], '市场部经理')
         self.assertEqual(market_cov['submitted_days'], 0)
         self.assertFalse(market_cov['sales_reconciled'])
         self.assertIsNone(market_cov['dept_7d_sales'])

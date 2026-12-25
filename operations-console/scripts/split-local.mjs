@@ -49,7 +49,7 @@ const surfaces = {
       marketingPhones: ['13800000006'],
       managerDepartments: '13800000004=huiji,13800000005=yongxun',
       douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
-      douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=haoge,13800000006=ranmengting,13800000004=fuyanke,13800000005=fengdi')
+      douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach')
     }
   })
 };

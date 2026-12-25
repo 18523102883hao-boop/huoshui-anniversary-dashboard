@@ -167,8 +167,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   // 营销 AI 拆解：经本机 AI 桥（127.0.0.1:18883）调用既有模型通道；默认超时 120s（≥90s）
   const marketingAiBridge = config.marketingAiBridge && typeof config.marketingAiBridge.generate === 'function'
     ? config.marketingAiBridge
-    : (String(config.marketingAiBridgeUrl || '').trim()
-      ? createMarketingAiBridgeClient({ baseUrl: config.marketingAiBridgeUrl, timeoutMs: config.marketingAiBridgeTimeoutMs || MARKETING_AI_BRIDGE_TIMEOUT_MS })
+    : (config.marketingAiEgressApproved === true && config.marketingAiBridgeUrl && config.marketingAiBridgeToken
+      ? createMarketingAiBridgeClient({ baseUrl: config.marketingAiBridgeUrl, token: config.marketingAiBridgeToken, timeoutMs: config.marketingAiBridgeTimeoutMs || MARKETING_AI_BRIDGE_TIMEOUT_MS })
       : null);
   const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
   const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
@@ -1583,7 +1583,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     void thresholds;
     return rest;
   }
-  async function enrichMarketingTask(task, lookups = null) {
+  async function enrichMarketingTask(actor, task, lookups = null) {
     const [topic, template, channel] = lookups
       ? [
           lookups.topics.get(String(task.topic_id || '')) || null,
@@ -1595,13 +1595,19 @@ export function createHandler({ store, initError = null, config = {} }) {
           task.template_id ? marketingStore.getTemplate(task.template_id) : null,
           task.channel_code ? marketingStore.getChannel(task.channel_code) : null
         ]);
+    const visibleTopic = topic && canActorViewMarketingItem(actor, topic);
+    const visibleTemplate = template && canActorViewMarketingItem(actor, template);
+    const hiddenReference = (task.topic_id && !visibleTopic) || (task.template_id && !visibleTemplate);
     const today = shanghaiTodayText(nowFn());
     const isOverdue = task.status === 'open' && Boolean(task.due_date) && task.due_date < today;
     return {
       ...task,
       department_label: departmentLabel(task.department),
-      topic_title: topic?.title || '',
-      template_name: template?.name || '',
+      ...(hiddenReference ? { title: '宣传任务', detail: '', source_title: '' } : {}),
+      topic_id: visibleTopic ? task.topic_id : null,
+      template_id: visibleTemplate ? task.template_id : null,
+      topic_title: visibleTopic ? topic.title : '',
+      template_name: visibleTemplate ? template.name : '',
       channel_campaign: channel?.campaign || '',
       is_overdue: isOverdue,
       isOverdue
@@ -1632,7 +1638,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       templates: new Map(templates.map((item) => [String(item.id), item])),
       channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item]))
     };
-    return Promise.all(tasks.map((task) => enrichMarketingTask(task, lookups)));
+    return Promise.all(tasks.map((task) => enrichMarketingTask(actor, task, lookups)));
   }
   function buildMarketingOverview(actor, data) {
     const { topics, benchmarks, templates, tasks, knowledge, comments } = data;
@@ -1682,7 +1688,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
     const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
     const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
-    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(task, lookups)));
+    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(actor, task, lookups)));
     const comments = visibleMarketingComments(actor, allComments);
     const data = { topics, benchmarks, templates, tasks, knowledge, comments, channels, config };
     return {
@@ -1701,7 +1707,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
     const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
     const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
-    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(task, lookups)));
+    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(actor, task, lookups)));
     const comments = visibleMarketingComments(actor, allComments);
     return { topics, benchmarks, templates, tasks, knowledge, comments, channels, scoringConfig: config };
   }
@@ -1715,8 +1721,15 @@ export function createHandler({ store, initError = null, config = {} }) {
     return response.end(text);
   }
   async function validateTaskReferences(fields) {
-    if (fields.topic_id && !(await marketingStore.getTopic(fields.topic_id))) throw badRequest('关联选题不存在', 'topic_id');
-    if (fields.template_id && !(await marketingStore.getTemplate(fields.template_id))) throw badRequest('关联模板不存在', 'template_id');
+    const audience = { role: 'manager', department: fields.department };
+    if (fields.topic_id) {
+      const topic = await marketingStore.getTopic(fields.topic_id);
+      if (!topic || !canActorViewMarketingItem(audience, topic)) throw badRequest('关联选题须对任务部门可见', 'topic_id');
+    }
+    if (fields.template_id) {
+      const template = await marketingStore.getTemplate(fields.template_id);
+      if (!template || !canActorViewMarketingItem(audience, template)) throw badRequest('关联模板须对任务部门可见', 'template_id');
+    }
     if (fields.channel_code && !(await marketingStore.getChannel(fields.channel_code))) throw badRequest('渠道码不存在', 'channel_code');
   }
   async function marketingTopicCreate(actor, payload, nowMs) {
@@ -1868,7 +1881,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
       created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
     };
-    return { task: await enrichMarketingTask(await marketingStore.createTask(doc)) };
+    return { task: await enrichMarketingTask(actor, await marketingStore.createTask(doc)) };
   }
   async function marketingTaskUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
@@ -1902,7 +1915,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       }
     }
     const updated = await marketingStore.updateTask(existing.id, patch);
-    return { ok: true, affectedIds: [existing.id], count: 1, task: await enrichMarketingTask(updated) };
+    return { ok: true, affectedIds: [existing.id], count: 1, task: await enrichMarketingTask(actor, updated) };
   }
   async function marketingTaskSubmit(actor, id, payload, nowMs) {
     if (isAdminActor(actor)) throw new StoreError('FORBIDDEN', '总监请直接使用「确认关闭」或「直接关闭」操作任务', 403);
@@ -1919,7 +1932,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       status: 'pending_review', submit_note: validated.submitNote, evidence: validated.evidence,
       submitted_by: actor.id, submitted_by_name: actor.name, submitted_at: nowIso, updated_at: nowIso
     });
-    return { ok: true, id: existing.id, status: 'pending_review', task: await enrichMarketingTask(updated) };
+    return { ok: true, id: existing.id, status: 'pending_review', task: await enrichMarketingTask(actor, updated) };
   }
   async function marketingTaskReview(actor, id, payload, nowMs) {
     if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '只有总监可以验收宣传任务', 403);
@@ -1936,7 +1949,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       ...(approve ? { closed_at: nowIso } : {}),
       updated_at: nowIso
     });
-    return { ok: true, id: existing.id, status: updated.status, task: await enrichMarketingTask(updated) };
+    return { ok: true, id: existing.id, status: updated.status, task: await enrichMarketingTask(actor, updated) };
   }
   async function marketingExport(actor, url, response) {
     const resource = String(url.searchParams.get('resource') || 'topics').toLowerCase();
@@ -2117,14 +2130,12 @@ export function createHandler({ store, initError = null, config = {} }) {
     const input = payload && typeof payload === 'object' ? payload : {};
     const allowFallback = input.fallback === true;
 
-    const [knowledgeAll, templatesAll] = await Promise.all([
-      marketingStore.listKnowledge(), marketingStore.listTemplates()
-    ]);
-    const knowledge = (knowledgeAll || []).filter((item) => item && item.status !== 'archived'
-      && (item.business_line === topic.business_line || item.business_line === 'general'));
-    const referencePool = (templatesAll || []).filter((item) => item && !(String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX)));
+    const templatesAll = await marketingStore.listTemplates();
+    const referencePool = templatesAll.filter((item) => item
+      && [topic.business_line, 'general'].includes(item.business_line)
+      && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX));
     const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
-    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, knowledge, templates: referencePool });
+    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, templates: referencePool });
 
     let result = null;
     let provider = '';
@@ -2135,7 +2146,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     let fallbackReason = '';
     if (marketingAiBridge) {
       try {
-        const data = await marketingAiBridge.generate({ system, prompt, requestId: `mkt-${topic.id}-${nowMs}` });
+        const data = await marketingAiBridge.generate({ system, prompt, requestId: randomUUID() });
         result = normalizeBreakdownResult(data?.result ?? data);
         provider = clipText(String(data?.provider || 'opencode-go'), 40);
         model = clipText(String(data?.model || ''), 60);
@@ -2245,6 +2256,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       channel_code: channel.code,
       source_title: clipText(`AI 拆解选题：${topic.title}`, 200)
     }, { actor });
+    await validateTaskReferences(fields);
     const nowIso = new Date(nowMs).toISOString();
     const doc = {
       ...fields, id: randomUUID(), status: 'draft',
@@ -2252,7 +2264,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
       created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
     };
-    return { task: await enrichMarketingTask(await marketingStore.createTask(doc)) };
+    return { task: await enrichMarketingTask(actor, await marketingStore.createTask(doc)) };
   }
 
   /* --------------------------- 静态资源 --------------------------- */

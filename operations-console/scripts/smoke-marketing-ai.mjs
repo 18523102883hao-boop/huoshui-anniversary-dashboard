@@ -44,13 +44,14 @@ async function waitFor(url, timeoutMs = 15000) {
 
 async function main() {
   spawnChild('mock-ai', ['scripts/mock-marketing-ai-bridge.mjs', String(AI_PORT), 'normal']);
-  spawnChild('mock-server', ['scripts/mock-server.mjs', String(PORT)], { MARKETING_AI_BRIDGE_URL: AI_BASE });
+  spawnChild('mock-server', ['scripts/mock-server.mjs', String(PORT)], { MARKETING_AI_BRIDGE_URL: AI_BASE, MARKETING_AI_EGRESS_APPROVED: 'true', MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token' });
   await waitFor(`${AI_BASE}/healthz`);
   await waitFor(`${BASE}/api/health`);
 
   const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.route('**/*', (route) => new URL(route.request().url()).origin === BASE ? route.continue() : route.abort());
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
     const page = await context.newPage();
     const errors = [];

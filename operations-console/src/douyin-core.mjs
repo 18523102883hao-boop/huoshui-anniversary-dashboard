@@ -8,7 +8,7 @@ import { StoreError } from './store-utils.mjs';
  * - 桥错误码 → 明确的业务错误码（绝不把原始 CLI 输出/token 透传给前端）。
  */
 
-export const DOUYIN_SLOTS = Object.freeze(['haoge', 'ranmengting', 'zhanjuan', 'fuyanke', 'fengdi']);
+export const DOUYIN_SLOTS = Object.freeze(['primary', 'sample_market', 'sample_staff', 'sample_sales', 'sample_coach']);
 export const SLOT_PATTERN = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 export const DOUYIN_BRIDGE_TIMEOUT_MS = 60000;
 export const DOUYIN_EVIDENCE_NOTE = '来自抖音收藏同步·粉丝数待核';
@@ -20,7 +20,7 @@ export function isValidDouyinSlot(slot) {
 
 /**
  * 解析 DOUYIN_ACCOUNT_MAP：
- * 支持 "13800000006=ranmengting,13800000004=fuyanke" 字符串、数组或 { phone: slot } 对象。
+ * 支持 "13800000006=sample_market,13800000004=sample_sales" 字符串、数组或 { phone: slot } 对象。
  * 手机号统一 normalizePhone；slot 必须符合安全命名；非法项忽略（不抛错、不打印手机号）。
  */
 export function parseDouyinAccountMap(raw) {

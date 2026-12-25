@@ -26,14 +26,14 @@ const SYNTH_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 /* ============================== 单元测试：映射与桥客户端 ============================== */
 
 test('DOUYIN_ACCOUNT_MAP 解析：手机号→slot，非法项忽略，不硬编码真实手机号', () => {
-  const map = parseDouyinAccountMap('13800000006=ranmengting, 138-0000-0004 : fuyanke ,bad,13800000001=../evil,13800000002=HAOGE');
-  assert.equal(map.get('13800000006'), 'ranmengting');
-  assert.equal(map.get('13800000004'), 'fuyanke');
-  assert.equal(map.get('13800000002'), 'haoge');
+  const map = parseDouyinAccountMap('13800000006=sample_market, 138-0000-0004 : sample_sales ,bad,13800000001=../evil,13800000002=PRIMARY');
+  assert.equal(map.get('13800000006'), 'sample_market');
+  assert.equal(map.get('13800000004'), 'sample_sales');
+  assert.equal(map.get('13800000002'), 'primary');
   assert.equal(map.has('13800000001'), false, '路径穿越 slot 被拒绝');
-  assert.equal(resolveActorDouyinSlot('138 0000 0006', map), 'ranmengting');
+  assert.equal(resolveActorDouyinSlot('138 0000 0006', map), 'sample_market');
   assert.equal(resolveActorDouyinSlot('13900000000', map), '');
-  assert.deepEqual(parseDouyinAccountMap({ '13800000000': 'haoge' }).get('13800000000'), 'haoge');
+  assert.deepEqual(parseDouyinAccountMap({ '13800000000': 'primary' }).get('13800000000'), 'primary');
   assert.equal(DEFAULT_SLOTS.join(','), DOUYIN_SLOTS.join(','));
   assert.equal(new Set(DOUYIN_SLOTS).size, 5);
 });
@@ -170,32 +170,32 @@ test('桥：healthz / status / 非法 slot / 未绑定与过期明确错误码',
     const unknown = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=someoneelse') });
     assert.equal(unknown.status, 400);
 
-    state.statusBySlot.haoge = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00', reauthorization_required: false };
-    const bound = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=haoge') });
+    state.statusBySlot.primary = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00', reauthorization_required: false };
+    const bound = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=primary') });
     assert.equal(bound.status, 200);
     assert.equal(bound.body.data.bound, true);
     assert.equal(bound.body.data.status, 'bound');
 
-    state.statusBySlot.haoge = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T10:00:00+08:00', reauthorization_required: false };
-    const expired = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=haoge') });
+    state.statusBySlot.primary = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T10:00:00+08:00', reauthorization_required: false };
+    const expired = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=primary') });
     assert.equal(expired.body.data.status, 'expired');
     assert.equal(expired.body.data.bound, false);
 
-    state.statusBySlot.ranmengting = { logged_in: false, credential_status: 'missing', reauthorization_required: true };
-    const unbound = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=ranmengting') });
+    state.statusBySlot.sample_market = { logged_in: false, credential_status: 'missing', reauthorization_required: true };
+    const unbound = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=sample_market') });
     assert.equal(unbound.body.data.status, 'unbound');
 
     // 未绑定/过期同步返回明确错误码
-    const r1 = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'ranmengting' } });
+    const r1 = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'sample_market' } });
     assert.equal(r1.status, 409);
     assert.equal(r1.body.code, 'DOUYIN_NOT_BOUND');
-    state.statusBySlot.ranmengting = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00' };
-    const r2 = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'ranmengting' } });
+    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00' };
+    const r2 = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'sample_market' } });
     assert.equal(r2.status, 409);
     assert.equal(r2.body.code, 'DOUYIN_AUTH_EXPIRED');
 
     // begin 返回 PNG data URL / verificationUrl / expiresAt，且日志不含二维码或 verification_url
-    const begin = await bridge.route({ method: 'POST', pathname: '/accounts/login/begin', body: { slot: 'ranmengting' } });
+    const begin = await bridge.route({ method: 'POST', pathname: '/accounts/login/begin', body: { slot: 'sample_market' } });
     assert.equal(begin.status, 200);
     assert.equal(begin.body.data.qrImageDataUrl, `data:image/png;base64,${SYNTH_PNG.toString('base64')}`);
     assert.equal(begin.body.data.verificationUrl, 'https://example.com/scan/secret-verify-url');
@@ -204,13 +204,13 @@ test('桥：healthz / status / 非法 slot / 未绑定与过期明确错误码',
 
     // complete 轮询：pending → success；expired 透传
     state.complete = { status: 'pending', expires_at: '2026-12-23T15:00:00.000Z' };
-    const c1 = await bridge.route({ method: 'POST', pathname: '/accounts/login/complete', body: { slot: 'ranmengting' } });
+    const c1 = await bridge.route({ method: 'POST', pathname: '/accounts/login/complete', body: { slot: 'sample_market' } });
     assert.equal(c1.body.data.status, 'pending');
     state.complete = { status: 'success', expires_at: '2026-12-23T18:00:00.000Z' };
-    const c2 = await bridge.route({ method: 'POST', pathname: '/accounts/login/complete', body: { slot: 'ranmengting' } });
+    const c2 = await bridge.route({ method: 'POST', pathname: '/accounts/login/complete', body: { slot: 'sample_market' } });
     assert.equal(c2.body.data.status, 'success');
     state.complete = { status: 'expired' };
-    const c3 = await bridge.route({ method: 'POST', pathname: '/accounts/login/complete', body: { slot: 'ranmengting' } });
+    const c3 = await bridge.route({ method: 'POST', pathname: '/accounts/login/complete', body: { slot: 'sample_market' } });
     assert.equal(c3.body.data.status, 'expired');
 
     const logText = logs.join('\n');
@@ -243,7 +243,7 @@ test('桥：favorites 同步成功时标准化输出，且不输出 token/凭据
   };
   const runner = makeFakeRunner(state);
   const bridge = createDouyinBridge({ runner, now: () => NOW_MS, logger: () => {} });
-  const res = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'haoge' } });
+  const res = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'primary' } });
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.data.count, 1);
@@ -253,22 +253,22 @@ test('桥：favorites 同步成功时标准化输出，且不输出 token/凭据
   assert.equal(item.authorName, '作者');
   const favCall = runner.calls.find((call) => call.args[0] === 'user' && call.args[1] === 'favorites');
   assert.deepEqual(favCall.args, ['user', 'favorites', '--count', '30', '--output', 'json']);
-  assert.equal(favCall.slot, 'haoge');
+  assert.equal(favCall.slot, 'primary');
   assert.equal(runner.calls.some((call) => call.args[0] === 'auth' && call.args[1] === 'status'), true, '同步前先检查 auth status');
 
   // CLI 返回 AUTH_REQUIRED → 未绑定
   state.favorites = { rawError: { ok: false, error: { code: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED: no local login credentials' } } };
-  const denied = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'haoge' } });
+  const denied = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'primary' } });
   assert.equal(denied.status, 409);
   assert.equal(denied.body.code, 'DOUYIN_NOT_BOUND');
   // CLI 返回 token expired → 授权过期
   state.favorites = { rawError: { ok: false, error: { code: 'AUTH_REQUIRED', message: 'token expired' } } };
-  const expired = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'haoge' } });
+  const expired = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'primary' } });
   assert.equal(expired.status, 409);
   assert.equal(expired.body.code, 'DOUYIN_AUTH_EXPIRED');
 });
 
-test('CLI 执行器：haoge 不设置 AUTH_DIR；其余 slot 使用 700 私有目录且登录成功后文件收紧为 600', async () => {
+test('CLI 执行器：primary 不设置 AUTH_DIR；其余 slot 使用 700 私有目录且登录成功后文件收紧为 600', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'douyin-cli-runner-'));
   const script = join(tmp, 'fake-cli.sh');
   const outFile = join(tmp, 'out.json');
@@ -284,17 +284,17 @@ echo '{"ok":true,"data":{}}'
 `);
   chmodSync(script, 0o700);
   try {
-    const runner = createCliRunner({ cliPath: script, accountsRoot: authRoot, defaultSlot: 'haoge', cliTimeoutMs: 10000 });
-    // haoge：默认 Keychain，不传 AUTH_DIR
-    const haoge = await runner.run('haoge', ['auth', 'status', '--output', 'json']);
-    assert.equal(haoge.code, 0);
+    const runner = createCliRunner({ cliPath: script, accountsRoot: authRoot, defaultSlot: 'primary', cliTimeoutMs: 10000 });
+    // primary：默认 Keychain，不传 AUTH_DIR
+    const primary = await runner.run('primary', ['auth', 'status', '--output', 'json']);
+    assert.equal(primary.code, 0);
     const { readFileSync } = await import('node:fs');
     assert.equal(readFileSync(outFile, 'utf8'), '|auth status --output json');
 
-    // ranmengting：独立 AUTH_DIR（目录 700）
-    const res = await runner.run('ranmengting', ['auth', 'login', '--complete', '--output', 'json']);
+    // sample_market：独立 AUTH_DIR（目录 700）
+    const res = await runner.run('sample_market', ['auth', 'login', '--complete', '--output', 'json']);
     assert.equal(res.code, 0);
-    const authDir = join(authRoot, 'ranmengting', 'auth');
+    const authDir = join(authRoot, 'sample_market', 'auth');
     assert.equal(readFileSync(outFile, 'utf8'), `${authDir}|auth login --complete --output json`);
     assert.equal(statSync(authDir).mode & 0o777, 0o700);
     assert.equal(statSync(join(authDir, 'credential.json')).mode & 0o777, 0o644);
@@ -357,9 +357,9 @@ function makeCliState() {
   return {
     runnerCalls: null,
     statusBySlot: {
-      ranmengting: { logged_in: false, credential_status: 'missing', reauthorization_required: true },
-      fuyanke: { logged_in: false, credential_status: 'missing', reauthorization_required: true },
-      fengdi: { logged_in: false, credential_status: 'missing', reauthorization_required: true }
+      sample_market: { logged_in: false, credential_status: 'missing', reauthorization_required: true },
+      sample_sales: { logged_in: false, credential_status: 'missing', reauthorization_required: true },
+      sample_coach: { logged_in: false, credential_status: 'missing', reauthorization_required: true }
     },
     complete: { status: 'pending' },
     favorites: FAVORITES_PAYLOAD,
@@ -388,7 +388,7 @@ async function startFullStack(state, { bffOverrides = {} } = {}) {
       marketingPhones: ['13800000006'],
       managerDepartments: '13800000004=huiji,13800000005=yongxun',
       // 合成测试映射（真实手机号只写入生产 root-only env）
-      douyinAccountMap: '13800000006=ranmengting,13800000004=fuyanke,13800000005=fengdi',
+      douyinAccountMap: '13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach',
       douyinBridgeUrl: bridgeUrl,
       douyinBridgeTimeoutMs: 45000,
       now: () => NOW_MS,
@@ -461,12 +461,12 @@ test('抖音同步权限：未登录 401；教练 403；仅本人 slot（不能�
       assert.equal(res.status, 403, `教练 ${method} ${path} 应 403`);
     }
 
-    // 市场部同事：映射到 ranmengting，未绑定
+    // 市场部同事：映射到 sample_market，未绑定
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
     const status = await marketing.request('/api/marketing/douyin/status');
     assert.equal(status.status, 200);
     assert.equal(status.body.data.mapped, true);
-    assert.equal(status.body.data.slot, 'ranmengting');
+    assert.equal(status.body.data.slot, 'sample_market');
     assert.equal(status.body.data.bound, false);
     assert.equal(status.body.data.status, 'unbound');
 
@@ -477,7 +477,7 @@ test('抖音同步权限：未登录 401；教练 403；仅本人 slot（不能�
     assert.match(unbound.body.message, /绑定/);
 
     // 过期：过期同步 → 409 DOUYIN_AUTH_EXPIRED
-    state.statusBySlot.ranmengting = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00' };
+    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00' };
     const expiredStatus = await marketing.request('/api/marketing/douyin/status');
     assert.equal(expiredStatus.body.data.status, 'expired');
     const expiredSync = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
@@ -485,13 +485,13 @@ test('抖音同步权限：未登录 401；教练 403；仅本人 slot（不能�
     assert.equal(expiredSync.body.code, 'DOUYIN_AUTH_EXPIRED');
 
     // 不能传别人 slot（即使传了也不调用桥）
-    const otherSlot = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'haoge' } });
+    const otherSlot = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'primary' } });
     assert.equal(otherSlot.status, 403);
     assert.equal(otherSlot.body.code, 'FORBIDDEN');
-    const otherBegin = await marketing.request('/api/marketing/douyin/bind/begin', { method: 'POST', body: { slot: 'fengdi' } });
+    const otherBegin = await marketing.request('/api/marketing/douyin/bind/begin', { method: 'POST', body: { slot: 'sample_coach' } });
     assert.equal(otherBegin.status, 403);
-    assert.equal(state.runnerCalls.some((call) => call.slot === 'haoge' || call.slot === 'fengdi'), false, '不得调用他人 slot');
-    assert.ok(state.runnerCalls.some((call) => call.slot === 'ranmengting'), '应调用本人 slot');
+    assert.equal(state.runnerCalls.some((call) => call.slot === 'primary' || call.slot === 'sample_coach'), false, '不得调用他人 slot');
+    assert.ok(state.runnerCalls.some((call) => call.slot === 'sample_market'), '应调用本人 slot');
 
     // 未映射账号（demo_admin 不在合成映射）：状态 unmapped；写操作 403 DOUYIN_SLOT_NOT_MAPPED
     const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, TEST_PASSWORD);
@@ -512,7 +512,7 @@ test('抖音绑定流程：begin 返回二维码 data URL 与有效期，complet
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
     const begin = await marketing.request('/api/marketing/douyin/bind/begin', { method: 'POST', body: {} });
     assert.equal(begin.status, 200);
-    assert.equal(begin.body.data.slot, 'ranmengting');
+    assert.equal(begin.body.data.slot, 'sample_market');
     assert.equal(begin.body.data.status, 'pending');
     assert.equal(begin.body.data.qrImageDataUrl, `data:image/png;base64,${SYNTH_PNG.toString('base64')}`);
     assert.equal(begin.body.data.verificationUrl, 'https://example.com/scan/secret-verify-url');
@@ -531,20 +531,20 @@ test('抖音绑定流程：begin 返回二维码 data URL 与有效期，complet
     assert.equal(success.body.data.status, 'success');
     assert.equal(success.body.data.expiresAt, '2026-12-23T18:30:00+08:00');
 
-    state.statusBySlot.ranmengting = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:30:00+08:00', reauthorization_required: false };
+    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:30:00+08:00', reauthorization_required: false };
     const status = await marketing.request('/api/marketing/douyin/status');
     assert.equal(status.body.data.status, 'bound');
     assert.equal(status.body.data.bound, true);
     assert.equal(status.body.data.expiresAt, '2026-12-23T18:30:00+08:00');
     // 绑定接口使用当前 actor 对应 slot，而非客户端传入值
-    assert.equal(state.runnerCalls.some((call) => call.slot === 'haoge'), false);
-    assert.ok(state.runnerCalls.some((call) => call.slot === 'ranmengting'));
+    assert.equal(state.runnerCalls.some((call) => call.slot === 'primary'), false);
+    assert.ok(state.runnerCalls.some((call) => call.slot === 'sample_market'));
   } finally { await srv.close(); }
 });
 
 test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截断与映射、服务端注入采集人、去重更新计数保留历史、经理可见', async () => {
   const state = makeCliState();
-  state.statusBySlot.ranmengting = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
+  state.statusBySlot.sample_market = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
   const srv = await startFullStack(state);
   try {
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
@@ -619,7 +619,7 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
 
     // 经理同步：默认 business_line=general，可见；且只操作自己的 slot
     const manager = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
-    state.statusBySlot.fuyanke = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
+    state.statusBySlot.sample_sales = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
     state.favorites = {
       ok: true,
       data: { data: { Items: [{
@@ -638,7 +638,7 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
     assert.equal(managerTopic.business_line, 'general');
     assert.equal(managerTopic.captured_by, 'demo_manager');
     assert.equal(managerTopic.low_fan_status, 'pending_verify');
-    const managerOtherSlot = await manager.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'ranmengting' } });
+    const managerOtherSlot = await manager.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'sample_market' } });
     assert.equal(managerOtherSlot.status, 403);
 
     // 另一经理（泳训）也能看到 general 的同步选题
@@ -650,7 +650,7 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
 
 test('抖音桥不可用：状态返回 unavailable，同步返回 503 DOUYIN_BRIDGE_UNAVAILABLE；未配置桥时 503', async () => {
   const state = makeCliState();
-  state.statusBySlot.ranmengting = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
+  state.statusBySlot.sample_market = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
   const srv = await startFullStack(state, { bffOverrides: { douyinBridgeUrl: 'http://127.0.0.1:1' } });
   try {
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);

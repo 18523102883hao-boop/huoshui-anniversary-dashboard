@@ -211,6 +211,8 @@ const douyinBridge = douyinBridgeUrl
 const douyinAccountMapped = parseDouyinAccountMap(douyinAccountMap).size;
 // 营销 AI 拆解：经本机 Mac mini AI 桥（默认 127.0.0.1:18883，SSH 反向隧道到 Mac mini）调用既有模型通道；不打印任何密钥
 const marketingAiBridgeUrl = String(env.MARKETING_AI_BRIDGE_URL || '').trim();
+const marketingAiEgressApproved = env.MARKETING_AI_EGRESS_APPROVED === 'true';
+const marketingAiBridgeToken = String(env.MARKETING_AI_BRIDGE_TOKEN || '').trim();
 const marketingAiBridgeTimeoutMs = Math.max(90000, Number(env.MARKETING_AI_BRIDGE_TIMEOUT_MS) || 120000);
 const config = {
   secret: String(env.ASSESSMENT_CONSOLE_SECRET || ''),
@@ -238,6 +240,8 @@ const config = {
   douyinBridgeUrl,
   douyinAccountMap,
   marketingAiBridgeUrl,
+  marketingAiEgressApproved,
+  marketingAiBridgeToken,
   marketingAiBridgeTimeoutMs,
   sessionTtlMs: 12 * 60 * 60 * 1000,
   sessionCacheTtlMs: 0,
@@ -265,6 +269,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(marketingAiBridgeUrl) }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(marketingAiEgressApproved && marketingAiBridgeUrl && marketingAiBridgeToken) }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

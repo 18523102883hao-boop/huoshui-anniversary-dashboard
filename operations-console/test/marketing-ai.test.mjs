@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -78,7 +80,63 @@ async function loginClient(base, phone, password) {
 
 /* ============================== 单元测试：Prompt / 规范化 / 截断 / 降级 ============================== */
 
-test('AI 拆解 Prompt：注入选题事实 + 业务知识（四赛道/合规词）+ 选择适配模板；模型输出规范化', () => {
+test('外部提示词只使用受控枚举，排除选题、业务知识与模板的自由文本', () => {
+  const marker = 'RESTRICTED_CANARY';
+  const { system, prompt } = buildBreakdownPrompt({
+    topic: { title: marker, platform: 'douyin', business_line: 'yongxun',
+      author_name: marker, notes: marker, evidence_note: marker, source_url: marker },
+    knowledge: [{ title: marker, content: marker, status: 'active' }],
+    templates: [{ id: 't', name: marker, format: marker, structure: { text: marker }, body_md: marker, status: 'active' }]
+  });
+  assert.doesNotMatch(system + prompt, /RESTRICTED_CANARY/);
+  assert.match(prompt, /泳训/);
+});
+
+test('仅配置桥地址时，外部 AI 仍关闭', async () => {
+  const mockAi = await startMockMarketingAiBridge({ mode: 'success' });
+  const srv = await startServer({ configOverrides: { marketingAiBridgeUrl: mockAi.base } });
+  try {
+    const actor = await loginClient(srv.base, '13800000006', TEST_PASSWORD);
+    const res = await actor.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(res.status, 503);
+  } finally {
+    await srv.close();
+    await mockAi.close();
+  }
+});
+
+test('实际 AI 桥默认禁用外发，显式启用后仍先验证调用方', async () => {
+  for (const approved of ['false', 'true']) {
+    const probe = createServer();
+    await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    const child = spawn(process.execPath, [join(ROOT, 'deploy/marketing-ai-bridge/marketing-ai-bridge.mjs')], {
+      env: {
+        MARKETING_AI_BRIDGE_PORT: String(port),
+        MARKETING_AI_EGRESS_APPROVED: approved,
+        MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token',
+        MARKETING_AI_UPSTREAM_URL: 'https://example.invalid/never-called'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const exited = once(child, 'exit');
+    try {
+      const started = await Promise.race([once(child.stdout, 'data'), exited]);
+      assert.match(String(started[0]), /marketing_ai.started/);
+      const response = await fetch(`http://127.0.0.1:${port}/ai/breakdown`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+      });
+      assert.equal(response.status, approved === 'true' ? 401 : 503);
+      assert.equal((await response.json()).code, approved === 'true' ? 'UNAUTHORIZED' : 'AI_EGRESS_DISABLED');
+    } finally {
+      child.kill();
+      await exited;
+    }
+  }
+});
+
+test('AI 拆解 Prompt：受控分类、选择本地参考模板与模型输出规范化', () => {
   const topic = {
     id: 'mt_t1', title: '孩子第一次下水怕水，教练用这 3 步安抚', platform: 'douyin', platform_item_id: 'demo-1',
     source_type: 'collection', source_url: 'https://example.com/demo/1', author_name: '示例作者', author_fans: 1200,
@@ -105,11 +163,7 @@ test('AI 拆解 Prompt：注入选题事实 + 业务知识（四赛道/合规词
   assert.match(system, /hook3s/);
   assert.match(system, /storyboard/);
   assert.match(system, /包学会/);
-  assert.match(prompt, /孩子第一次下水怕水，教练用这 3 步安抚/);
-  assert.match(prompt, /赛道一 · 硬核泳训/);
-  assert.match(prompt, /禁用绝对化/);
-  assert.match(prompt, /抖音分镜 · 15秒课堂场景/);
-  assert.equal(prompt.includes('归档内容不应进入 prompt'), false);
+  assert.match(prompt, /平台：抖音；业务线：泳训部；形式：分镜/);
 
   // 规范化：支持 fenced JSON 文本，夹紧字段上限并过滤空 storyboard
   const long = '长'.repeat(2000);
@@ -209,16 +263,19 @@ test('AI 桥客户端：超时/不可用映射为可重试 StoreError（504 / 50
     fetchImpl: async () => { throw new Error('connect ECONNREFUSED'); }
   });
   await assert.rejects(() => unavailable.generate({ prompt: 'x' }), (error) => error.code === 'MARKETING_AI_UNAVAILABLE' && error.status === 503);
-  const unconfigured = createMarketingAiBridgeClient({ baseUrl: '' });
-  assert.equal(unconfigured.configured, false);
-  await assert.rejects(() => unconfigured.generate({ prompt: 'x' }), (error) => error.code === 'MARKETING_AI_UNAVAILABLE' && error.status === 503);
+  for (const baseUrl of ['', 'https://example.invalid', 'http://127.0.0.1:18883/path', 'http://user@127.0.0.1']) {
+    const unconfigured = createMarketingAiBridgeClient({ baseUrl,
+      fetchImpl: () => assert.fail('不可向非回环桥地址发请求') });
+    assert.equal(unconfigured.configured, false);
+    await assert.rejects(() => unconfigured.generate({ prompt: 'x' }), (error) => error.code === 'MARKETING_AI_UNAVAILABLE' && error.status === 503);
+  }
 });
 
 /* ============================== API / RBAC / 持久化集成测试 ============================== */
 
 test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin/marketing 允许、不可见/不存在 topic）、持久化字段与长度限制', async () => {
   const mockAi = await startMockMarketingAiBridge({ mode: 'normal' });
-  const srv = await startServer({ configOverrides: { marketingAiBridgeUrl: mockAi.base } });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
   try {
     // 未登录 401
     for (const [method, path] of [
@@ -351,7 +408,7 @@ test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin
 
 test('AI 拆解超长输出：自动截断/压缩，structure 严格 <= 12000、body_md <= 8000 且保存成功', async () => {
   const mockAi = await startMockMarketingAiBridge({ mode: 'oversized' });
-  const srv = await startServer({ configOverrides: { marketingAiBridgeUrl: mockAi.base } });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
   try {
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
     const res = await marketing.request('/api/marketing/topics/mt_seed_2/ai-breakdown', { method: 'POST', body: {} });
@@ -375,7 +432,7 @@ test('AI 拆解超长输出：自动截断/压缩，structure 严格 <= 12000、
 
 test('AI 通道不可用：默认返回可重试 503；fallback=true 使用确定性模板降级（标注模板降级/非AI）并持久化', async () => {
   const mockFail = await startMockMarketingAiBridge({ mode: 'fail' });
-  const srv = await startServer({ configOverrides: { marketingAiBridgeUrl: mockFail.base } });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockFail.base } });
   try {
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
     const before = await marketing.request('/api/marketing/bootstrap');
@@ -420,7 +477,7 @@ test('AI 通道不可用：默认返回可重试 503；fallback=true 使用确�
 
     // 模型输出非法（invalid 模式）同样按 AI 不可用处理
     const mockInvalid = await startMockMarketingAiBridge({ mode: 'invalid' });
-    const srvInvalid = await startServer({ configOverrides: { marketingAiBridgeUrl: mockInvalid.base } });
+    const srvInvalid = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockInvalid.base } });
     try {
       const m2 = await loginClient(srvInvalid.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
       const invalidRes = await m2.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
@@ -457,7 +514,7 @@ test('未配置 AI 桥：拆解默认 503，允许降级时返回模板降级结
 
 test('一键生成宣传任务草稿：入参校验、字段限制、关联关系、status=draft 不自动下发、created_by 服务端注入', async () => {
   const mockAi = await startMockMarketingAiBridge({ mode: 'normal' });
-  const srv = await startServer({ configOverrides: { marketingAiBridgeUrl: mockAi.base } });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
   try {
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
     const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
@@ -539,19 +596,19 @@ test('一键生成宣传任务草稿：入参校验、字段限制、关联关�
 
     // 省略 template_id 时默认使用该选题已生成的模板
     const defaultTpl = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
-      method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' }
+      method: 'POST', body: { department: 'yongxun', channel_code: 'XHS-ET01' }
     });
     assert.equal(defaultTpl.status, 200, JSON.stringify(defaultTpl.body));
     assert.equal(defaultTpl.body.data.task.template_id, generatedTemplate.id);
-    assert.equal(defaultTpl.body.data.task.department, 'general');
+    assert.equal(defaultTpl.body.data.task.department, 'yongxun');
     assert.equal(defaultTpl.body.data.task.due_date, null);
 
-    // admin 也可生成
+    // 总监也不能把泳训选题下发给会籍
     const adminCreated = await admin.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
       method: 'POST', body: { department: 'huiji', channel_code: 'DY-HJ01' }
     });
-    assert.equal(adminCreated.status, 200);
-    assert.equal(adminCreated.body.data.task.created_by, 'demo_admin');
+    assert.equal(adminCreated.status, 400);
+    assert.equal(adminCreated.body.field, 'topic_id');
 
     // 超长标题/超长模板内容：标题 <=160 且保留前缀，detail <=1000
     const longTitle = '超长选题标题'.repeat(30).slice(0, 160);

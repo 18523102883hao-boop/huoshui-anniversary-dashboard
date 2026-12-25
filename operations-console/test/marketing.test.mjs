@@ -13,6 +13,7 @@ import {
   resolveWebRole, normalizeDepartment, parseManagerDepartments, resolveManagerDepartment,
   canUseMarketingCenter, canEditMarketingLibrary, canAccessSocialMediaConsole, canUsePerformanceBoard, canUseBusinessModules
 } from '../src/rbac-core.mjs';
+import { createMarketingStore } from '../src/marketing-store.mjs';
 import { createHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from './support/memory-store.mjs';
 import { demoSeed, DEMO_ACCOUNTS } from './support/demo-seed.mjs';
@@ -572,6 +573,11 @@ test('经理按本部门切片与点评：只读本部门+通用，不可改公�
     assert.equal(approved.body.data.task.status, 'done');
     assert.ok(approved.body.data.task.closed_at);
 
+    const crossDeptTask = await admin.request('/api/marketing/tasks', {
+      method: 'POST', body: { title: '合成跨部门关联', status: 'open', department: 'huiji', topic_id: 'mt_seed_1' }
+    });
+    assert.equal(crossDeptTask.status, 400);
+
     // 总监可新建/派发/验收/关闭/配置；宣传任务来源类型为 marketing
     const created = await admin.request('/api/marketing/tasks', {
       method: 'POST', body: { title: '总监派发任务', detail: '验证状态机', status: 'open', department: 'yongxun', due_date: '2026-12-30', topic_id: 'mt_seed_1', template_id: 'ml_seed_douyin_oral', channel_code: 'XHS-ET01' }
@@ -736,4 +742,39 @@ test('评分阈值/渠道码/权重管理员可配：修改后门禁即时生效
     assert.equal((await call('/api/marketing/bootstrap')).status, 200);
     assert.equal((await call('/social-media')).status, 200);
   } finally { await fresh.close(); }
+});
+
+test('存量跨部门任务的关联和派生标题在经理所有读取入口均裁剪', async () => {
+  const marketingStore = createMarketingStore({ now: () => NOW_MS });
+  const id = 'legacy-cross-department-task';
+  const topic = await marketingStore.getTopic('mt_seed_1');
+  const template = await marketingStore.getTemplate('ml_seed_douyin_storyboard');
+  assert.equal(topic.business_line, 'yongxun');
+  assert.equal(template.business_line, 'yongxun');
+  await marketingStore.createTask({
+    id, department: 'huiji', status: 'open', title: topic.title, detail: template.name,
+    source_title: topic.title, topic_id: topic.id, template_id: template.id
+  });
+  const srv = await startServer({ configOverrides: { marketingStore } });
+  try {
+    const manager = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    for (const path of ['/api/marketing/tasks', '/api/marketing/bootstrap', '/api/marketing/overview',
+      '/api/marketing/export?resource=tasks&format=json', '/api/marketing/export?resource=tasks&format=csv']) {
+      const response = await manager.request(path);
+      assert.equal(response.status, 200, path);
+      for (const value of [topic.id, topic.title, template.id, template.name]) {
+        assert.equal(response.text.includes(value), false, path);
+      }
+    }
+    const taskList = await manager.request('/api/marketing/tasks');
+    const task = taskList.body.data.items.find((item) => item.id === id);
+    assert.equal(task.topic_id, null);
+    assert.equal(task.template_id, null);
+    assert.equal(task.title, '宣传任务');
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const adminTasks = await admin.request('/api/marketing/tasks');
+    assert.equal(adminTasks.body.data.items.find((item) => item.id === id).template_name, template.name);
+  } finally {
+    await srv.close();
+  }
 });

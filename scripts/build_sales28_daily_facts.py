@@ -38,10 +38,8 @@ DEPARTMENTS = (
 )
 DEPT_BY_ROLE = {d['role']: d['dept'] for d in DEPARTMENTS}
 ROLE_BY_DEPT = {d['dept']: d['role'] for d in DEPARTMENTS}
-MARKET_DEPT = '市场部'
-MARKET_MANAGER_NAME = '冉梦婷'
-DEFAULT_MANAGER_NAMES = frozenset({'冯迪', '傅岩珂', MARKET_MANAGER_NAME})
-MANAGER_DEPT_OVERRIDES = {MARKET_MANAGER_NAME: MARKET_DEPT}
+MARKET_DEPARTMENT = {'dept': '市场部', 'manager_name': '市场部经理'}
+DEFAULT_MANAGER_NAMES = frozenset(d['manager_name'] for d in DEPARTMENTS)
 
 # 2026-12 已锁部门目标档位（与 performance-core.mjs 及 20261218_sprint_target_140.sql 一致）
 MANAGER_LOCKED_BASELINE_202612 = Decimal('123100')  # 100% 单部门基准；全馆 246,200
@@ -62,7 +60,7 @@ NON_28DEG_KEYWORDS = (
 PROTECTED_28DEG_KEYWORDS = (
     '28度', '活水馆', '泳训', '会籍', '教练', '大屏', '小程序', '业绩', '游泳',
     '跑步机', '水灸', '体测', '工资', '薪酬', '日报', '冯迪', '傅岩珂', '阿珂',
-    '冉梦婷', '冉孟婷',
+    '市场部',
 )
 
 # 过程漏斗风险阈值（纯确定性规则）
@@ -440,10 +438,13 @@ def _collect_manager_names(bundle):
             m_name = str(r.get('manager_name') or '').strip()
             if m_name:
                 names.add(m_name)
+    if not any(isinstance(row, dict) and row.get('dept') == MARKET_DEPARTMENT['dept']
+               and row.get('manager_name') for row in (bundle.get('manager_reports') or [])):
+        names.add(MARKET_DEPARTMENT['manager_name'])
     return names
 
 
-def classify_task_scope(task):
+def classify_task_scope(task, manager_names=()):
     """
     28 度任务确定性分类（28deg vs non_28deg）：
     当 visibility == 'director_only' 且 (title 或 sourceTitle 命中非 28 度关键词)
@@ -456,7 +457,7 @@ def classify_task_scope(task):
     source_title = str(task.get('sourceTitle') or task.get('source_title') or '')
     combined = title + '\n' + source_title
     has_non_28 = any(kw in combined for kw in NON_28DEG_KEYWORDS)
-    has_protected = any(kw in title for kw in PROTECTED_28DEG_KEYWORDS)
+    has_protected = any(kw in title for kw in (*PROTECTED_28DEG_KEYWORDS, *manager_names))
     if has_non_28 and not has_protected:
         return 'non_28deg'
     return '28deg'
@@ -991,8 +992,7 @@ def _build_section_2_manager_reconciliation(as_of_date, bundle, mtd_deals, dept_
             item['reconciliation_note'] = '非销售部门，不参与销售业绩双向核账'
         reconciliation_items.append(item)
 
-    dept_by_manager = {d['manager_name']: d['dept'] for d in DEPARTMENTS}
-    dept_by_manager.update(MANAGER_DEPT_OVERRIDES)
+    dept_by_manager = {d['manager_name']: d['dept'] for d in (*DEPARTMENTS, MARKET_DEPARTMENT)}
     for r in sorted_reports:
         m_name = str(r.get('manager_name') or '').strip()
         if m_name and m_name not in dept_by_manager:
@@ -1178,10 +1178,11 @@ def _build_section_4_tasks(as_of_date, bundle):
     raw_tasks = payload.get('tasks') or []
     tasks_28 = []
     excluded_non_28deg_count = 0
+    manager_names = _collect_manager_names(bundle)
     for task in raw_tasks:
         if not isinstance(task, dict):
             continue
-        if classify_task_scope(task) == 'non_28deg':
+        if classify_task_scope(task, manager_names) == 'non_28deg':
             excluded_non_28deg_count += 1
         else:
             tasks_28.append(task)
@@ -1346,8 +1347,7 @@ def _build_weekly_review(as_of_date, staff_rows, all_included_deals, worklogs, s
             for wt in (r.get('work_types') or []):
                 mgr_wt_by_name[m_name][str(wt)] += 1
 
-    dept_by_mgr = {d['manager_name']: d['dept'] for d in DEPARTMENTS}
-    dept_by_mgr.update(MANAGER_DEPT_OVERRIDES)
+    dept_by_mgr = {d['manager_name']: d['dept'] for d in (*DEPARTMENTS, MARKET_DEPARTMENT)}
     for r in (sec2.get('_raw_reports') or []):
         m_name = str(r.get('manager_name') or '').strip()
         if m_name and m_name not in dept_by_mgr:

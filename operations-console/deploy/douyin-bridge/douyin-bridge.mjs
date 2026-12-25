@@ -7,7 +7,7 @@
  *  - 将收藏作品标准化为 itemId/title/desc/publishDate/sourceUrl/authorName/likes/comments/collects/shares/coverUrl；
  * 红线：绝不记录/返回 token、私钥、原始 CLI 输出、二维码内容或 verification_url 到日志；
  *      二维码 data URL 仅通过 HTTP 响应返回给已登录的 BFF/网页本人扫码。
- * 说明：slot=haoge 使用默认系统 Keychain 登录态（不设置 DOUYIN_OPEN_CLI_AUTH_DIR）；
+ * 说明：slot=primary 使用默认系统 Keychain 登录态（不设置 DOUYIN_OPEN_CLI_AUTH_DIR）；
  *      其余 slot 使用 <accountsRoot>/<slot>/auth（目录 700、文件 600）。
  */
 import { spawn } from 'node:child_process';
@@ -18,10 +18,10 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const BRIDGE_VERSION = '1.0.0';
-export const DEFAULT_SLOTS = Object.freeze(['haoge', 'ranmengting', 'zhanjuan', 'fuyanke', 'fengdi']);
+export const DEFAULT_SLOTS = Object.freeze(['primary', 'sample_market', 'sample_staff', 'sample_sales', 'sample_coach']);
 export const DEFAULT_ACCOUNTS_ROOT = '/Users/Zhuanz/Library/Application Support/hermes-douyin/accounts';
 export const DEFAULT_CLI_PATH = '/Users/Zhuanz/.local/bin/douyin-open-cli';
-export const DEFAULT_DEFAULT_SLOT = 'haoge';
+export const DEFAULT_DEFAULT_SLOT = 'primary';
 export const MAX_FAVORITES_COUNT = 30;
 const SLOT_PATTERN = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const MAX_CLI_STDOUT = 8 * 1024 * 1024;

@@ -47,7 +47,7 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     const marketCard = page.getByTestId('mgr-card-market');
     await expect(marketCard).toBeVisible();
     await expect(marketCard).toContainText('市场部');
-    await expect(marketCard).toContainText('冉梦婷');
+    await expect(marketCard).toContainText('示例市场经理');
     await expect(marketCard).toContainText('未填');
     await expect(marketCard).not.toContainText('NaN');
     await expect(marketCard).toContainText('不参与销售');
@@ -121,7 +121,7 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     await expect(page.getByTestId('mgr-mobile-card-sales')).toBeVisible();
     const marketMobileCard = page.getByTestId('mgr-mobile-card-market');
     await expect(marketMobileCard).toBeVisible();
-    await expect(marketMobileCard).toContainText('市场 · 冉梦婷');
+    await expect(marketMobileCard).toContainText('市场 · 示例市场经理');
     await expect(marketMobileCard).toContainText('不参与销售核账');
     await expect(marketMobileCard).not.toContainText('NaN');
     await expectNoHorizontalOverflow(page);

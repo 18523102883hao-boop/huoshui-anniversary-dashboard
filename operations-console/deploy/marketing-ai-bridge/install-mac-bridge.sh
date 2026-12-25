@@ -62,6 +62,7 @@ write_bridge_plist() {
 	<key>ProgramArguments</key>
 	<array>
 		<string>${NODE_BIN}</string>
+		<string>--env-file-if-exists=${SUPPORT}/bridge.env</string>
 		<string>${BIN}/marketing-ai-bridge.mjs</string>
 	</array>
 	<key>EnvironmentVariables</key>
@@ -70,8 +71,6 @@ write_bridge_plist() {
 		<string>${HOME}</string>
 		<key>PATH</key>
 		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-		<key>MARKETING_AI_BRIDGE_HOST</key>
-		<string>127.0.0.1</string>
 		<key>MARKETING_AI_BRIDGE_PORT</key>
 		<string>${BRIDGE_PORT}</string>
 		<key>MARKETING_AI_MODEL</key>

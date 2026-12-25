@@ -3,8 +3,7 @@
  * 28° 活水泳训 · 新媒体营销中心 AI 桥（Mac mini 本机轻量 Node 标准库服务，仅监听 127.0.0.1:18883）。
  *
  * 作用：腾讯云 BFF（MARKETING_AI_BRIDGE_URL=http://127.0.0.1:18883）经 SSH 反向隧道（127.0.0.1:18883 -> 本机 127.0.0.1:18883）
- *      调用本服务；本服务复用本机既有 OpenCode Go 订阅通道（opencode.ai/zen/go，模型 deepseek-v4.1-flash），
- *      不新增任何付费订阅。
+ *      调用本服务。外发默认关闭，须显式指定批准开关、HTTPS 上游地址与桥鉴权令牌。
  *
  * 密钥红线：优先读取环境变量 MARKETING_AI_API_KEY（仅 root/用户可读的私有 env 文件可提供），
  *          否则在本机运行时经 `security find-generic-password` 从 macOS 钥匙串读取既有服务（默认 opencode-go）；
@@ -12,16 +11,33 @@
  *
  * 接口：
  *   GET  /healthz        → { ok:true, service, status, provider, model, credentialSource }
- *   POST /ai/breakdown   → body { system?, prompt, requestId? } → { ok:true, data:{ result, model, provider, elapsedMs } }
+ *   POST /ai/breakdown   → Bearer 鉴权；body { system?, prompt } → { ok:true, data:{ result, model, provider, elapsedMs } }
  */
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { userInfo } from 'node:os';
 
-const HOST = String(process.env.MARKETING_AI_BRIDGE_HOST || '127.0.0.1');
+const HOST = '127.0.0.1';
 const PORT = Number(process.env.MARKETING_AI_BRIDGE_PORT || 18883);
-const UPSTREAM_URL = String(process.env.MARKETING_AI_UPSTREAM_URL || 'https://opencode.ai/zen/go/v1/chat/completions');
+const UPSTREAM_URL = String(process.env.MARKETING_AI_UPSTREAM_URL || '').trim();
+const BRIDGE_TOKEN = String(process.env.MARKETING_AI_BRIDGE_TOKEN || '').trim();
+const EGRESS_APPROVED = process.env.MARKETING_AI_EGRESS_APPROVED === 'true';
+function upstreamConfigured() {
+  try {
+    const url = new URL(UPSTREAM_URL);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.hash && !url.search;
+  } catch {
+    return false;
+  }
+}
+const EGRESS_ENABLED = EGRESS_APPROVED && Boolean(BRIDGE_TOKEN) && upstreamConfigured();
+function authorized(request) {
+  const actual = Buffer.from(request.headers.authorization || '');
+  const expected = Buffer.from(`Bearer ${BRIDGE_TOKEN}`);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 const MODEL = String(process.env.MARKETING_AI_MODEL || 'deepseek-v4.1-flash');
 const MAX_TOKENS = Number(process.env.MARKETING_AI_MAX_TOKENS || 8000);
 const TIMEOUT_MS = Math.max(30000, Number(process.env.MARKETING_AI_UPSTREAM_TIMEOUT_MS || 110000));
@@ -119,7 +135,8 @@ async function callUpstream({ system, prompt, requestId }) {
         temperature: 0.4,
         max_tokens: MAX_TOKENS
       }),
-      signal: controller.signal
+      signal: controller.signal,
+      redirect: 'error'
     });
   } catch (error) {
     clearTimeout(timer);
@@ -130,22 +147,21 @@ async function callUpstream({ system, prompt, requestId }) {
   let payload = null;
   try { payload = await response.json(); } catch { payload = null; }
   if (!response.ok) {
-    const upstreamCode = String(payload?.error?.type || payload?.error?.code || '').slice(0, 60);
     if (response.status === 401 || response.status === 403) throw new BridgeError('AI_CREDENTIAL_INVALID', 'AI 通道凭证无效或已过期，请联系管理员', 502);
     if (response.status === 429) throw new BridgeError('AI_RATE_LIMITED', 'AI 通道繁忙（限流），请稍后重试或使用模板降级生成', 503);
-    log('marketing_ai.upstream_error', { status: response.status, upstreamCode, model: MODEL, requestId: String(requestId || '').slice(0, 80) });
+    log('marketing_ai.upstream_error', { status: response.status, model: MODEL, requestId: String(requestId || '').slice(0, 80) });
     throw new BridgeError('AI_UPSTREAM_ERROR', 'AI 通道返回异常，请稍后重试或使用模板降级生成', 502);
   }
   const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
   const content = contentToText(choice?.message?.content);
   if (!content.trim()) {
-    log('marketing_ai.empty_content', { model: MODEL, finishReason: String(choice?.finish_reason || ''), requestId: String(requestId || '').slice(0, 80) });
+    log('marketing_ai.empty_content', { model: MODEL, requestId: String(requestId || '').slice(0, 80) });
     throw new BridgeError('AI_EMPTY_CONTENT', 'AI 通道未返回有效内容，请稍后重试或使用模板降级生成', 502);
   }
   try {
     return parseModelJson(content);
   } catch {
-    log('marketing_ai.json_invalid', { model: MODEL, finishReason: String(choice?.finish_reason || ''), contentLength: content.length, requestId: String(requestId || '').slice(0, 80) });
+    log('marketing_ai.json_invalid', { model: MODEL, contentLength: content.length, requestId: String(requestId || '').slice(0, 80) });
     throw new BridgeError('AI_JSON_INVALID', 'AI 通道返回内容无法解析为 JSON，请稍后重试或使用模板降级生成', 502);
   }
 }
@@ -168,24 +184,27 @@ async function readJson(request) {
 
 const server = createServer(async (request, response) => {
   const startedAt = Date.now();
+  const requestId = randomUUID();
   const url = new URL(request.url, `http://${HOST}:${PORT}`);
   const method = String(request.method || 'GET').toUpperCase();
   if (url.pathname === '/healthz' && method === 'GET') {
     return send(response, 200, {
-      ok: true, service: 'marketing-ai-bridge', status: 'ok',
+      ok: true, service: 'marketing-ai-bridge', status: 'ok', egressEnabled: EGRESS_ENABLED,
       provider: PROVIDER, model: MODEL,
       credentialSource: process.env.MARKETING_AI_API_KEY ? 'env' : 'keychain'
     });
   }
   if (url.pathname === '/ai/breakdown' && method === 'POST') {
+    if (!EGRESS_ENABLED) return send(response, 503, { ok: false, code: 'AI_EGRESS_DISABLED' });
+    if (!authorized(request)) return send(response, 401, { ok: false, code: 'UNAUTHORIZED' });
     try {
       const body = await readJson(request);
       if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
         return send(response, 400, { ok: false, code: 'INVALID_INPUT', message: '缺少 prompt' });
       }
-      const result = await callUpstream({ system: body.system, prompt: body.prompt, requestId: body.requestId });
+      const result = await callUpstream({ system: body.system, prompt: body.prompt, requestId });
       const elapsedMs = Date.now() - startedAt;
-      log('marketing_ai.breakdown', { ok: true, model: MODEL, elapsedMs, requestId: String(body.requestId || '').slice(0, 80) });
+      log('marketing_ai.breakdown', { ok: true, model: MODEL, elapsedMs, requestId });
       return send(response, 200, { ok: true, data: { result, model: MODEL, provider: PROVIDER, elapsedMs } });
     } catch (error) {
       const code = error instanceof BridgeError ? error.code : 'AI_BRIDGE_ERROR';

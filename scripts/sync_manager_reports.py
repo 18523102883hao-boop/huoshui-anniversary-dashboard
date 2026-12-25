@@ -3,10 +3,10 @@
 """
 企业微信智能表格经理日报 → assessment_private.manager_daily_reports 同步脚本。
 
-数据源（默认两源同时同步）：
-a) 《每日工作汇报（销售业绩）》：泳训部冯迪、会籍部傅岩珂（保持原映射与未知填报人告警）；
-b) 《日报周报表》→「日报」子表（sheet_id q979lj）：仅识别市场部目标 user.id（冉梦婷，
-   源表姓名「冉孟婷」保留在 raw_record.source_name），其余 owner 视为模板示例静默忽略。
+数据源：
+a) 原有经理日报源；
+b) 市场部日报源，从私有配置读取文档和负责人映射。配置后默认双源同步。
+   分源返回状态及已确认回执。失败后使用同一日期窗口重跑相应源。
 
 安全与数据边界：
 1. 默认仅预览（--dry-run），绝不写库；仅在显式传 --apply 且配置专用写入凭据时调用
@@ -37,11 +37,8 @@ SHANGHAI_TZ = ZoneInfo('Asia/Shanghai')
 EXCEL_EPOCH = date(1899, 12, 30)
 DEFAULT_DOCID = 's3_AOMAB3jyAI8CNiBdW6r2WQrCG2x4J_a'
 SHEET_NAME = '每日工作汇报'
-DEFAULT_MARKET_DOCID = 's3_AecAZgZ_AFACNRBtlCQ02QjGT18fi'
 MARKET_DOC_NAME = '日报周报表'
 MARKET_SHEET_NAME = '日报'
-MARKET_SHEET_ID = 'q979lj'
-MARKET_TARGET_WECOM_ID = 'wo028pEAAAiYKVjSZ_dWp7R_S_A1WaZA'
 QUERY_LIMIT = 1000
 MAX_BATCH_SIZE = 200
 PHONE_RE = re.compile(r'\d{11}')
@@ -126,16 +123,6 @@ DEFAULT_MANAGER_MAP = {
     'wo028pEAAAjtVMIIFREOFM-shnpSGfZg': {'manager_name': '傅岩珂', 'dept': '会籍部'},
 }
 
-# 市场部日报映射（集中可配置：默认仅认目标 user.id；界面显示名按浩哥口径用「冉梦婷」，
-# 源表姓名「冉孟婷」保留在 source_name / raw_record.source_name；其他 owner 全部静默忽略）
-DEFAULT_MARKET_MANAGER_MAP = {
-    MARKET_TARGET_WECOM_ID: {
-        'manager_name': '冉梦婷',
-        'dept': '市场部',
-        'source_name': '冉孟婷',
-    },
-}
-
 SELECT_COLUMNS = (
     '今日销售额',
     '月累计销售额',
@@ -149,14 +136,12 @@ SELECT_COLUMNS = (
 )
 
 MARKET_SELECT_COLUMNS = (
-    'RECORD_ID',
     '负责人',
     '汇报时间',
     '今日工作总结',
     '下一步计划',
     '所属项目',
     '多选',
-    '相关资料',
 )
 
 
@@ -223,10 +208,10 @@ def _validate_manager_entry(user_id, info):
     return entry
 
 
-def load_market_manager_map(map_path=None):
-    """加载市场部日报 user.id 映射表；默认仅目标人员，支持 JSON 文件或环境变量覆盖/扩展。"""
-    merged = {key: dict(val) for key, val in DEFAULT_MARKET_MANAGER_MAP.items()}
-    env_raw = os.environ.get('MARKET_REPORT_MAP_JSON')
+def load_market_manager_map(map_path=None, file_env=None):
+    """从私有环境变量、凭据文件或显式映射文件加载市场部负责人映射。"""
+    merged = {}
+    env_raw = os.environ.get('MARKET_REPORT_MAP_JSON', (file_env or {}).get('MARKET_REPORT_MAP_JSON'))
     if env_raw:
         extra = json.loads(env_raw)
         if not isinstance(extra, dict):
@@ -369,15 +354,10 @@ def resolve_market_manager(user_cell, market_map):
     mapped = market_map.get(user_id)
     if not mapped:
         return None, {'reason': 'non_target_owner', 'ignored': True}
-    raw_source_name = str(entry.get('name') or entry.get('userName') or '').strip()
-    corp_name = str(entry.get('corp_name') or '').strip()
     return {
         'manager_wecom_id': user_id,
         'manager_name': mapped['manager_name'],
         'dept': mapped['dept'],
-        'source_name': mapped.get('source_name') or raw_source_name or None,
-        'raw_source_name': raw_source_name or None,
-        'corp_name': corp_name or None,
     }, None
 
 
@@ -523,12 +503,12 @@ def query_market_rows(docid, since_date=None, until_date=None):
             if attempt >= 3:
                 raise RuntimeError(f'企微市场部日报读取失败：{exc}') from None
             delay = 2 ** attempt
-            print(f'第 {attempt}/3 次读取失败，{delay}s 后重试：{exc}', file=sys.stderr)
+            print(f'市场日报第 {attempt}/3 次读取失败，{delay}s 后重试', file=sys.stderr)
             time.sleep(delay)
     return []
 
 
-def _merge_grouped_records(grouped, duplicate_groups, warnings):
+def _merge_grouped_records(grouped, duplicate_groups, warnings, *, keep_history=True):
     """按 (manager_wecom_id, report_date) 幂等合并：同日取最新一条，raw_record 保留完整历史。"""
     records = []
     for key in sorted(grouped.keys(), key=lambda pair: (pair[1], pair[0])):
@@ -536,16 +516,16 @@ def _merge_grouped_records(grouped, duplicate_groups, warnings):
         winner = dict(candidates[-1])
         winner.pop('_sort_key', None)
         if len(candidates) > 1:
-            history = []
-            for item in candidates:
-                item_copy = {k: v for k, v in item.items() if k not in ('_sort_key', 'raw_record')}
-                item_copy['raw_date'] = item['raw_record'].get('raw_date')
-                item_copy['source_index'] = item['raw_record'].get('source_index')
-                history.append(item_copy)
             winner_raw = dict(winner['raw_record'])
             winner_raw['duplicate_count'] = len(candidates)
             winner_raw['merge_rule'] = 'latest_by_raw_date_then_source_index'
-            winner_raw['merged_records'] = history
+            if keep_history:
+                winner_raw['merged_records'] = [
+                    {**{k: v for k, v in item.items() if k not in ('_sort_key', 'raw_record')},
+                     'raw_date': item['raw_record'].get('raw_date'),
+                     'source_index': item['raw_record'].get('source_index')}
+                    for item in candidates
+                ]
             winner['raw_record'] = winner_raw
             dup_info = {
                 'type': 'duplicate_same_day',
@@ -692,14 +672,13 @@ def transform_market_rows(raw_rows, market_map=None, since_date=None, until_date
     """
     将《日报周报表》→「日报」子表原始行归一化为 manager_daily_reports 记录。
 
-    - 仅识别 market_map 中的目标 user.id（默认冉梦婷），其余 owner 全部静默忽略，不计入 unknown_managers；
+    - 仅识别 market_map 中的目标 user.id，其余 owner 全部静默忽略，不计入 unknown_managers；
     - 汇报时间按 Excel 序列号向下取整归为 Asia/Shanghai 自然日；
-    - 所属项目 优先，多选 合并去重（原始字段仍完整保留在 raw_record）；
+    - 所属项目 优先，多选 合并去重；
     - 销售额/目标/工时/事项数/饱和度等旧表字段统一为 None（绝不伪造 0）；
-    - 同日多条仍按 (manager_wecom_id, report_date) 取最新并保留历史。
+    - 同日多条按 (manager_wecom_id, report_date) 取最新，仅保留合并计数。
     """
     synced_iso = synced_at or datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds')
-    source_docid = docid or DEFAULT_MARKET_DOCID
     effective_map = market_map if market_map is not None else load_market_manager_map()
     grouped = {}
     warnings = []
@@ -746,7 +725,6 @@ def transform_market_rows(raw_rows, market_map=None, since_date=None, until_date
         if not work_types:
             empty_work_types_count += 1
 
-        sanitized_raw = sanitize_value(row)
         record = {
             'manager_wecom_id': manager['manager_wecom_id'],
             'manager_name': manager['manager_name'],
@@ -763,22 +741,10 @@ def transform_market_rows(raw_rows, market_map=None, since_date=None, until_date
             'saturation': None,
             'raw_record': {
                 'source_kind': 'market_daily_report',
-                'source_docid': source_docid,
-                'source_doc_name': MARKET_DOC_NAME,
-                'sheet_id': MARKET_SHEET_ID,
-                'sheet_name': MARKET_SHEET_NAME,
-                'record_id': sanitize_value(row.get('RECORD_ID')),
-                'source_name': manager.get('source_name'),
-                'raw_source_name': manager.get('raw_source_name'),
-                'source_corp_name': manager.get('corp_name'),
                 'raw_date': sanitize_value(row.get('汇报时间')),
                 'had_fractional_time': date_info['had_fractional_time'],
                 'serial_floor': date_info['serial_floor'],
                 'source_index': source_index,
-                'projects': sanitize_value(row.get('所属项目')),
-                'multi_select': sanitize_value(row.get('多选')),
-                'attachments': sanitize_value(row.get('相关资料')),
-                'fields': sanitized_raw,
             },
             'synced_at': synced_iso,
             '_sort_key': (date_info['raw_date_sort'], source_index),
@@ -787,13 +753,12 @@ def transform_market_rows(raw_rows, market_map=None, since_date=None, until_date
         grouped.setdefault(key, []).append(record)
 
     duplicate_groups = []
-    records = _merge_grouped_records(grouped, duplicate_groups, warnings)
+    records = _merge_grouped_records(grouped, duplicate_groups, warnings, keep_history=False)
     dates = sorted({r['report_date'] for r in records})
     return {
         'source_kind': 'market_daily_report',
-        'source_docid': source_docid,
+        'source_docid': docid,
         'source_doc_name': MARKET_DOC_NAME,
-        'sheet_id': MARKET_SHEET_ID,
         'sheet_name': MARKET_SHEET_NAME,
         'status': 'live',
         'synced_at': synced_iso,
@@ -900,8 +865,9 @@ def format_summary(plan, mode):
 
     if market is not None:
         market_status = str(market.get('status') or 'live')
-        if market_status.startswith('skipped'):
-            reason = '离线输入模式未提供市场部行' if market_status == 'skipped_offline_input' else '显式跳过'
+        if market_status in ('skipped', 'skipped_offline_input', 'not_configured'):
+            reason = {'skipped': '显式跳过', 'skipped_offline_input': '离线输入未提供市场部行',
+                      'not_configured': '未配置私有市场源'}[market_status]
             lines.append(
                 f'市场部源：{market.get("source_doc_name", MARKET_DOC_NAME)}/{market.get("sheet_name", MARKET_SHEET_NAME)}'
                 f'（已跳过：{reason}）'
@@ -940,11 +906,13 @@ def build_parser():
     parser.add_argument('--input-json', type=Path, help='离线输入原始行 JSON（测试/重放用）')
     parser.add_argument('--docid', default=os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', DEFAULT_DOCID),
                         help='原有经理日报表 docid')
-    parser.add_argument('--market-docid', default=os.environ.get('WECOM_MARKET_REPORT_DOC_ID', DEFAULT_MARKET_DOCID),
-                        help='市场部《日报周报表》docid（默认已内置）')
+    parser.add_argument('--market-docid', default=None,
+                        help='市场部日报文档 ID，默认读取私有配置')
     parser.add_argument('--market-manager-map', type=Path, help='附加市场部负责人 user.id 映射 JSON 文件')
     parser.add_argument('--market-input-json', type=Path, help='市场部源离线输入原始行 JSON（测试/重放用）')
-    parser.add_argument('--skip-market', action='store_true', help='显式跳过市场部《日报周报表》源')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--skip-market', action='store_true', help='仅运行原有源')
+    source.add_argument('--market-only', action='store_true', help='仅运行或重试市场源')
     parser.add_argument('--env-file', type=Path, help='本地凭据 env 文件路径（默认 ~/.orca/bots/hermes/.secrets/task-ingester.env）')
     parser.add_argument('--allow-unknown', action='store_true', help='--apply 时允许忽略未知填报人继续写入已知记录')
     return parser
@@ -1010,19 +978,21 @@ def _normalize_receipt(result, count):
     }
 
 
-def _apply_source_receipts(legacy_records, market_records, env_file=None):
-    """分源调用受控 RPC 写入并按源汇总回执；任一源失败时显式抛出带源名称的错误。"""
-    receipts = {'legacy': _empty_receipt(), 'market': _empty_receipt()}
-    if legacy_records:
+def _apply_source(plan, env_file=None):
+    """A failed RPC may have committed a batch. Retry this source with the same date window."""
+    status = plan['status']
+    records = plan['records']
+    receipt = _empty_receipt()
+    if records:
         try:
-            receipts['legacy'] = _normalize_receipt(apply_via_rpc(legacy_records, env_file=env_file), len(legacy_records))
-        except Exception as exc:
-            raise RuntimeError(f'原有经理日报源写入失败：{exc}') from None
-    if market_records:
-        try:
-            receipts['market'] = _normalize_receipt(apply_via_rpc(market_records, env_file=env_file), len(market_records))
-        except Exception as exc:
-            raise RuntimeError(f'市场部日报源写入失败：{exc}') from None
+            receipt = _normalize_receipt(apply_via_rpc(records, env_file=env_file), len(records))
+            status = 'applied'
+        except Exception:
+            status = 'failed_write'
+    return {**receipt, 'status': status}
+
+
+def _summarize_receipts(receipts):
     return {
         'upserted': receipts['legacy']['upserted'] + receipts['market']['upserted'],
         'inserted': receipts['legacy']['inserted'] + receipts['market']['inserted'],
@@ -1086,8 +1056,9 @@ def run_sync(
     market_manager_map_path=None,
     market_input_json_path=None,
     skip_market=False,
+    market_only=False,
 ):
-    """编程式同步入口，供 run_sales28_refresh.py 同进程安全复用（默认同时同步原有源与市场部源）。"""
+    """编程式同步入口，供 run_sales28_refresh.py 同进程安全复用（配置市场部源后默认双源）。"""
     today = datetime.now(SHANGHAI_TZ).date()
     effective_until = until_date or (None if all_rows and until_date is None else today)
     if all_rows:
@@ -1105,67 +1076,91 @@ def run_sync(
 
     synced_iso = datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds')
     effective_docid = docid or os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', DEFAULT_DOCID)
-    effective_market_docid = market_docid or os.environ.get('WECOM_MARKET_REPORT_DOC_ID', DEFAULT_MARKET_DOCID)
-    manager_map = load_manager_map(manager_map_path)
-    market_map = load_market_manager_map(market_manager_map_path)
+    if skip_market and market_only:
+        raise ValueError('--skip-market 与 --market-only 互斥')
 
-    market_status = 'live'
-    if input_json_path or market_input_json_path:
-        if input_json_path:
-            offline_data = _load_offline_data(input_json_path)
-            legacy_raw_rows, embedded_market_rows = _rows_from_offline_data(offline_data)
-        else:
-            legacy_raw_rows, embedded_market_rows = [], None
-        if skip_market:
-            market_raw_rows = []
-            market_status = 'skipped'
-        elif market_input_json_path:
-            market_raw_rows = _load_rows_file(market_input_json_path)
-            market_status = 'offline'
-        elif embedded_market_rows is not None:
-            market_raw_rows = embedded_market_rows
-            market_status = 'offline'
-        else:
-            market_raw_rows = []
-            market_status = 'skipped_offline_input'
+    legacy_status = 'live'
+    embedded_market_rows = None
+    if market_only:
+        legacy_raw_rows = []
+        legacy_status = 'skipped'
+    elif input_json_path:
+        legacy_raw_rows, embedded_market_rows = _rows_from_offline_data(_load_offline_data(input_json_path))
+        legacy_status = 'offline'
+    elif market_input_json_path:
+        legacy_raw_rows = []
+        legacy_status = 'skipped_offline_input'
     else:
         try:
             legacy_raw_rows = query_manager_rows(effective_docid, since_date=effective_since, until_date=effective_until)
         except Exception as exc:
             raise RuntimeError(f'原有经理日报源读取失败：{exc}') from None
-        if skip_market:
-            market_raw_rows = []
-            market_status = 'skipped'
-        else:
-            try:
-                market_raw_rows = query_market_rows(effective_market_docid, since_date=effective_since, until_date=effective_until)
-            except Exception as exc:
-                raise RuntimeError(f'市场部日报源读取失败：{exc}') from None
 
     try:
+        legacy_map = load_manager_map(manager_map_path)
         legacy_plan = transform_manager_rows(
-            legacy_raw_rows or [],
-            manager_map,
-            since_date=effective_since,
-            until_date=effective_until,
-            synced_at=synced_iso,
+            legacy_raw_rows, legacy_map,
+            since_date=effective_since, until_date=effective_until, synced_at=synced_iso,
         )
     except Exception as exc:
         raise RuntimeError(f'原有经理日报源归一化失败：{exc}') from None
-    try:
-        market_plan = transform_market_rows(
-            market_raw_rows or [],
-            market_map,
-            since_date=effective_since,
-            until_date=effective_until,
-            synced_at=synced_iso,
-            docid=effective_market_docid,
-        )
-    except Exception as exc:
-        raise RuntimeError(f'市场部日报源归一化失败：{exc}') from None
-    legacy_plan['source_docid'] = effective_docid
-    legacy_plan['source_kind'] = 'legacy'
+    if apply and legacy_plan['unknown_managers'] and not allow_unknown:
+        raise RuntimeError('存在未知填报人 user.id，未执行写库（核对映射或显式加 --allow-unknown）')
+    legacy_plan.update(source_docid=effective_docid, source_kind='legacy', status=legacy_status)
+    legacy_receipt = _apply_source(legacy_plan, env_file=env_file) if apply else None
+
+    market_status = 'skipped'
+    market_plan = transform_market_rows([], {}, synced_at=synced_iso)
+    if not skip_market:
+        market_status = 'failed_config'
+        try:
+            file_env = load_env_file(env_file)
+            effective_market_docid = market_docid or os.environ.get(
+                'WECOM_MARKET_REPORT_DOC_ID', file_env.get('WECOM_MARKET_REPORT_DOC_ID', '')
+            ).strip()
+            if market_only and input_json_path:
+                _, embedded_market_rows = _rows_from_offline_data(_load_offline_data(input_json_path))
+            market_map = load_market_manager_map(market_manager_map_path, file_env=file_env)
+            offline = bool(input_json_path or market_input_json_path)
+            if offline and not market_input_json_path and embedded_market_rows is None and not market_only:
+                market_status = 'skipped_offline_input'
+            elif not offline and not (effective_market_docid or market_map) and not market_only:
+                market_status = 'not_configured'
+            else:
+                if (not market_map or (not offline and not effective_market_docid)
+                        or set(market_map) & set(legacy_map)
+                        or any(info['dept'] != '市场部' for info in market_map.values())):
+                    raise ValueError('市场日报源配置不完整')
+                market_status = 'failed_read'
+                if market_input_json_path:
+                    market_raw_rows = _load_rows_file(market_input_json_path)
+                elif embedded_market_rows is not None:
+                    market_raw_rows = embedded_market_rows
+                elif offline:
+                    raise ValueError('离线输入缺少市场日报数据')
+                else:
+                    market_raw_rows = query_market_rows(
+                        effective_market_docid, since_date=effective_since, until_date=effective_until
+                    )
+                market_status = 'failed_transform'
+                market_plan = transform_market_rows(
+                    market_raw_rows, market_map, since_date=effective_since, until_date=effective_until,
+                    synced_at=synced_iso, docid=effective_market_docid or None,
+                )
+                market_status = 'offline' if offline else 'live'
+        except Exception:
+            # 市场源错误明细可能包含上游返回的文档或人员标识，仅返回失败阶段。
+            pass
     market_plan['status'] = market_status
+
+    source_plans = {'legacy': legacy_plan, 'market': market_plan}
+    receipt = _summarize_receipts({
+        'legacy': legacy_receipt, 'market': _apply_source(market_plan, env_file=env_file),
+    }) if apply else None
+    if receipt:
+        for key, source_receipt in receipt['sources'].items():
+            if source_receipt['status'].startswith('failed_'):
+                source_plans[key]['status'] = source_receipt['status']
 
     combined_records = legacy_plan['records'] + market_plan['records']
     combined_records.sort(key=lambda row: (row['report_date'], row['manager_wecom_id']))
@@ -1216,11 +1211,6 @@ def run_sync(
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
-    receipt = None
-    if apply:
-        if legacy_plan['unknown_managers'] and not allow_unknown:
-            raise RuntimeError('存在未知填报人 user.id，未执行写库（核对映射或显式加 --allow-unknown）')
-        receipt = _apply_source_receipts(legacy_plan['records'], market_plan['records'], env_file=env_file)
     return plan, receipt
 
 
@@ -1248,6 +1238,7 @@ def main(argv=None):
             market_manager_map_path=args.market_manager_map,
             market_input_json_path=args.market_input_json,
             skip_market=args.skip_market,
+            market_only=args.market_only,
         )
     except (RuntimeError, ValueError, OSError) as exc:
         raise RuntimeError(redact_secrets(exc, secrets)) from None
@@ -1265,13 +1256,18 @@ def main(argv=None):
             item = source_receipts.get(key)
             if isinstance(item, dict):
                 parts.append(
-                    f'{labels[key]} upserted={item.get("upserted", 0)}'
+                    f'{labels[key]} {item["status"]} upserted={item.get("upserted", 0)}'
                     f'（inserted={item.get("inserted", 0)}, updated={item.get("updated", 0)}）'
                 )
         if parts:
             print('分源写入回执：' + '；'.join(parts))
     else:
         print('预览完成，未写库（手填金额不会写入 wecom_deals 或 report_deals）')
+    failed = [f'{key}={item["status"]}' for key, item in plan['sources'].items()
+              if item['status'].startswith('failed_')]
+    if failed:
+        print('分源失败：' + '，'.join(failed), file=sys.stderr)
+        return 1
     return 0
 
 

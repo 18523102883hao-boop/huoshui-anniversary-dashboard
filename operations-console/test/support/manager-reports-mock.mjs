@@ -209,7 +209,7 @@ export function buildSyntheticManagerReportsBundle() {
     // 市场部（新《日报周报表》来源；无销售额字段，仅展示提交/TDL/项目内容）
     {
       manager_wecom_id: 'wecom_secret_market_003',
-      manager_name: '冉梦婷',
+      manager_name: '示例市场经理',
       dept: '市场部',
       report_date: '2026-12-18',
       self_daily_sales: null,
@@ -226,7 +226,7 @@ export function buildSyntheticManagerReportsBundle() {
     },
     {
       manager_wecom_id: 'wecom_secret_market_003',
-      manager_name: '冉梦婷',
+      manager_name: '示例市场经理',
       dept: '市场部',
       report_date: '2026-12-19',
       self_daily_sales: null,
@@ -243,7 +243,7 @@ export function buildSyntheticManagerReportsBundle() {
     },
     {
       manager_wecom_id: 'wecom_secret_market_003',
-      manager_name: '冉梦婷',
+      manager_name: '示例市场经理',
       dept: '市场部',
       report_date: '2026-12-20',
       self_daily_sales: null,

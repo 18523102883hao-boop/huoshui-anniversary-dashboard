@@ -15,7 +15,7 @@ import { StoreError } from './store-utils.mjs';
 export const DEPARTMENTS = Object.freeze([
   Object.freeze({ dept: '泳训部', role: 'coach', defaultManagerName: '冯迪', salesReconciled: true }),
   Object.freeze({ dept: '会籍部', role: 'sales', defaultManagerName: '傅岩珂', salesReconciled: true }),
-  Object.freeze({ dept: '市场部', role: 'market', defaultManagerName: '冉梦婷', salesReconciled: false })
+  Object.freeze({ dept: '市场部', role: 'market', defaultManagerName: '市场部经理', salesReconciled: false })
 ]);
 
 export const DEFAULT_MANAGER_NAMES = new Set(DEPARTMENTS.map((item) => item.defaultManagerName));
@@ -40,7 +40,7 @@ export const NON_28DEG_KEYWORDS = Object.freeze([
 export const PROTECTED_28DEG_KEYWORDS = Object.freeze([
   '28度', '活水馆', '泳训', '会籍', '教练', '大屏', '小程序', '业绩', '游泳',
   '跑步机', '水灸', '体测', '工资', '薪酬', '日报', '冯迪', '傅岩珂', '阿珂',
-  '冉梦婷', '冉孟婷'
+  '市场部'
 ]);
 
 // 一线过程漏斗风险阈值（1:1 复刻 scripts/build_sales28_daily_facts.py）
@@ -182,14 +182,14 @@ export function isDepositDeal(deal) {
   return fields.some((item) => String(item ?? '').trim() === '定金');
 }
 
-export function classifyTaskScope(task) {
+export function classifyTaskScope(task, managerNames = []) {
   const visibility = String(task?.visibility ?? 'team').trim();
   if (visibility !== 'director_only') return '28deg';
   const title = String(task?.title ?? '');
   const sourceTitle = String(task?.sourceTitle ?? task?.source_title ?? '');
   const combined = `${title}\n${sourceTitle}`;
   const hasNon28 = NON_28DEG_KEYWORDS.some((kw) => combined.includes(kw));
-  const hasProtected = PROTECTED_28DEG_KEYWORDS.some((kw) => title.includes(kw));
+  const hasProtected = [...PROTECTED_28DEG_KEYWORDS, ...managerNames].some((kw) => kw && title.includes(kw));
   if (hasNon28 && !hasProtected) return 'non_28deg';
   return '28deg';
 }
@@ -736,7 +736,7 @@ export function buildManagerReportsOverview({
     let excludedNon28degCount = 0;
     for (const task of rawTasks) {
       if (!task || typeof task !== 'object') continue;
-      if (classifyTaskScope(task) === 'non_28deg') {
+      if (classifyTaskScope(task, managerNames) === 'non_28deg') {
         excludedNon28degCount += 1;
       } else {
         safeTasks.push(task);

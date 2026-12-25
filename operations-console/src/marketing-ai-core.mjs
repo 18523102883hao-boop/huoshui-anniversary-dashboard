@@ -69,8 +69,17 @@ export function findAiTemplateForTopic(templates, topicId) {
  * 调用本机 AI 桥 POST /ai/breakdown。
  * 超时下限 90s；桥/上游不可用统一映射为可重试 StoreError（503/504），不泄露上游细节或密钥。
  */
-export function createMarketingAiBridgeClient({ baseUrl = '', timeoutMs = MARKETING_AI_BRIDGE_TIMEOUT_MS, fetchImpl = null } = {}) {
-  const root = String(baseUrl || '').trim().replace(/\/+$/, '');
+export function createMarketingAiBridgeClient({ baseUrl = '', timeoutMs = MARKETING_AI_BRIDGE_TIMEOUT_MS, token = '', fetchImpl = null } = {}) {
+  let root = '';
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)
+        && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash) {
+      root = url.origin;
+    }
+  } catch {
+    // Invalid or absent bridge URLs keep the external channel disabled.
+  }
   const timeout = Math.max(90000, Number(timeoutMs) || MARKETING_AI_BRIDGE_TIMEOUT_MS);
   const doFetch = fetchImpl || globalThis.fetch;
 
@@ -83,7 +92,9 @@ export function createMarketingAiBridgeClient({ baseUrl = '', timeoutMs = MARKET
     try {
       response = await doFetch(`${root}/ai/breakdown`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        redirect: 'error',
         body: JSON.stringify({ system, prompt, requestId }),
         signal: controller.signal
       });
@@ -125,12 +136,12 @@ export function selectReferenceTemplate(topic = {}, templates = []) {
   return active.slice().sort((a, b) => score(b) - score(a) || String(a.id || '').localeCompare(String(b.id || '')))[0] || null;
 }
 
-export function buildBreakdownPrompt({ topic = {}, knowledge = [], templates = [] } = {}) {
+export function buildBreakdownPrompt({ topic = {}, templates = [] } = {}) {
   const referenceTemplate = selectReferenceTemplate(topic, templates);
   const system = [
-    '你是「28度活水泳训」新媒体营销中心的内容拆解助手。基于给定选题事实、业务知识与内容模板，输出供市场部同事直接拍摄与改写使用的拆解、口播稿与分镜脚本。',
+    '你是「28度活水泳训」新媒体营销中心的内容拆解助手。按给定内容平台与业务线输出通用拆解框架、口播稿与分镜脚本。',
     '硬性要求：',
-    '1. 只使用选题事实与业务知识中的信息；不编造价格、优惠、资质、检测数值、学员案例与效果数据。',
+    '1. 仅使用给定分类，具体选题细节留给编辑补充；不编造价格、优惠、资质、检测数值、学员案例与效果数据。',
     '2. 合规红线：严禁绝对化/承诺性用语（最、第一、唯一、国家级、顶级、包学会、百分百、零风险、全网最低、永不、绝对安全等）；不承诺学会周期、提分或减脂具体斤数；不制造焦虑、不贬低同行；涉及价格/优惠/名额以门店当期公示为准；提醒使用已授权画面、不拍其他学员正脸。',
     '3. 只输出一个 JSON 对象，不要输出 Markdown 代码块、注释或额外解释。全部使用简体中文。',
     '4. JSON 字段必须完整且为以下结构：',
@@ -138,55 +149,13 @@ export function buildBreakdownPrompt({ topic = {}, knowledge = [], templates = [
     '5. storyboard 须为 4-6 个镜头；口播稿控制在 600 字内；各字段精炼，避免空话套话。'
   ].join('\n');
 
-  const topicFacts = {
-    title: String(topic.title || ''),
-    platform: PLATFORM_LABELS[topic.platform] || topic.platform || '',
-    source_type: String(topic.source_type || ''),
-    business_line: BUSINESS_LINE_LABELS[topic.business_line] || topic.business_line || '通用',
-    author_name: String(topic.author_name || ''),
-    author_fans: topic.author_fans ?? '未知',
-    likes: topic.likes ?? '未知',
-    collects: topic.collects ?? '未知',
-    comments_count: topic.comments_count ?? '未知',
-    publish_date: String(topic.publish_date || ''),
-    notes: clipText(String(topic.notes || '').replace(/\s+/g, ' '), 1200),
-    evidence_note: clipText(String(topic.evidence_note || '').replace(/\s+/g, ' '), 300),
-    source_url: clipText(String(topic.source_url || ''), 300)
-  };
-
-  const knowledgeLines = [];
-  let knowledgeChars = 0;
-  for (const item of Array.isArray(knowledge) ? knowledge : []) {
-    if (!item || item.status === 'archived') continue;
-    const content = clipText(String(item.content || '').replace(/\s+/g, ' '), 420);
-    const line = `- [${item.category || '业务知识'}] ${clipText(String(item.title || ''), 60)}：${content}`;
-    if (knowledgeChars + line.length > 5200) break;
-    knowledgeLines.push(line);
-    knowledgeChars += line.length;
-  }
-
-  let templateBlock = '（无可用内容模板，按抖音分镜+口播通用结构输出）';
-  if (referenceTemplate) {
-    const tplStructure = clipText(JSON.stringify(referenceTemplate.structure || {}), 1400);
-    templateBlock = [
-      `模板名称：${referenceTemplate.name}（平台 ${referenceTemplate.platform} / 形式 ${referenceTemplate.format} / 业务线 ${BUSINESS_LINE_LABELS[referenceTemplate.business_line] || '通用'}）`,
-      `模板结构参考：${tplStructure}`,
-      `模板正文参考：${clipText(String(referenceTemplate.body_md || '').replace(/\s+/g, ' '), 600)}`
-    ].join('\n');
-  }
-
+  // 外部模型只接收代码定义的分类。选题、知识库和模板的自由文本保留在本地。
+  const platform = Object.hasOwn(PLATFORM_LABELS, topic.platform) ? PLATFORM_LABELS[topic.platform] : '通用';
+  const businessLine = Object.hasOwn(BUSINESS_LINE_LABELS, topic.business_line) ? BUSINESS_LINE_LABELS[topic.business_line] : '通用';
+  const format = ['分镜', '口播', '图文'].includes(referenceTemplate?.format) ? referenceTemplate.format : '通用';
   const prompt = [
-    '请拆解以下选题，并生成可直接拍摄/改写的抖音口播分镜脚本、小红书改写与朋友圈文案。',
-    '',
-    '【选题事实】',
-    JSON.stringify(topicFacts, null, 2),
-    '',
-    '【业务知识（28度活水泳训：四赛道/产品/课程/水质/师资/常见问题/合规词）】',
-    knowledgeLines.join('\n') || '（暂无业务知识，请遵守合规要求并使用通用泳训表达）',
-    '',
-    '【参考内容模板】',
-    templateBlock,
-    '',
+    '根据以下分类生成通用内容框架，供编辑结合具体选题复核与改写。',
+    `平台：${platform}；业务线：${businessLine}；形式：${format}。`,
     '请严格按系统要求只输出一个 JSON 对象。'
   ].join('\n');
 

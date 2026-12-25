@@ -130,7 +130,7 @@ test('核心聚合：跨日错位、模板目标差、定金剔除、日历锚�
   const market = overview.managers.find((m) => m.dept === '市场部');
   assert.equal(overview.managers.length, 3);
   assert.ok(market);
-  assert.equal(market.managerName, '冉梦婷');
+  assert.equal(market.managerName, '示例市场经理');
   assert.equal(market.salesReconciled, false);
   assert.equal(swim.salesReconciled, true);
   assert.equal(sales.salesReconciled, true);
@@ -143,8 +143,8 @@ test('核心聚合：跨日错位、模板目标差、定金剔除、日历锚�
   assert.equal(market.tdlFiveGrid.slots.length, 5);
   assert.equal(market.topAlertTone, 'ok');
   assert.ok(market.copyablePrompt.includes('日报已收到'));
-  assert.ok(overview.reconciliation.redBanners.every((b) => !String(b.headline).includes('市场部') && !String(b.headline).includes('冉梦婷')));
-  assert.equal(overview.reconciliation.redBanners.some((b) => b.kind === 'target_diff' && b.managerName.includes('冉梦婷')), false);
+  assert.ok(overview.reconciliation.redBanners.every((b) => !String(b.headline).includes('市场部') && !String(b.headline).includes('示例市场经理')));
+  assert.equal(overview.reconciliation.redBanners.some((b) => b.kind === 'target_diff' && b.managerName.includes('示例市场经理')), false);
   assert.equal(market.primaryBannerId, null);
   assert.equal(swim.anchoredPlan.isToday, true);
   assert.equal(swim.anchoredPlan.anchorLabel, '对应 2026-12-21（今日）计划');
