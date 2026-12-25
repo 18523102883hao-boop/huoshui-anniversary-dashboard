@@ -1,18 +1,11 @@
-/* 双皮肤正式逻辑：共用经营 DOM、数据和成交庆祝，每 15 分钟交替（严格 ES5，兼容 Chrome 55+ Android TV 浏览器）。 */
+/* 电视固定使用新版布局（严格 ES5，兼容 Chrome 55+ Android TV 浏览器）。 */
 (function () {
   'use strict';
 
   var theme = document.getElementById('modernTheme');
-  var pop = document.getElementById('pop');
   var layout = document.querySelector('.layout');
   var header = document.querySelector('header');
-  if (!theme || !pop || !layout || !header) return;
-
-  var ROTATION_MS = 15 * 60 * 1000;
-  var STORAGE_KEY = 'huoshui-dashboard-skin-15m';
-  var skin = 'legacy';
-  var auto = true;
-  var nextRotation = Date.now() + ROTATION_MS;
+  if (!theme || !layout || !header) return;
 
   var brand = header.querySelector('.brand');
   var clock = header.querySelector('.clock');
@@ -85,8 +78,6 @@
   };
 
   var originalDrawTrend = window.drawTrend;
-  var originalRenderTicker = window.renderTicker;
-  var originalScheduleFlip = window.scheduleFlip;
   var originalRenderMixList = window.renderMixList;
   var mixData = {};
 
@@ -145,17 +136,11 @@
     if (typeof window.marquee === 'function') window.marquee('dealScroll');
   }
 
-  window.renderTicker = function () {
-    return skin === 'modern' ? referenceTicker() : originalRenderTicker();
-  };
+  window.renderTicker = referenceTicker;
 
   window.scheduleFlip = function () {
-    if (skin === 'modern') {
-      clearInterval(window.tkTimer);
-      window.tkTimer = 0;
-    } else if (typeof originalScheduleFlip === 'function') {
-      originalScheduleFlip();
-    }
+    clearInterval(window.tkTimer);
+    window.tkTimer = 0;
   };
 
   window.renderMixList = function (id, items, colors) {
@@ -168,11 +153,11 @@
     var signature = JSON.stringify([pairList, colors]);
     mixData[id] = { items: items, colors: colors };
     if (box.getAttribute('data-mix-sig') === signature) {
-      if (skin !== 'modern' || box.querySelector('.mix-list-in')) return;
+      if (box.querySelector('.mix-list-in')) return;
     }
     originalRenderMixList(id, items, colors);
     box.setAttribute('data-mix-sig', signature);
-    if (skin === 'modern') wrapMixScroll(box);
+    wrapMixScroll(box);
   };
 
   if (typeof window.MutationObserver === 'function') {
@@ -182,17 +167,12 @@
         var box = document.getElementById(id);
         if (!box) return;
         new window.MutationObserver(function () {
-          if (skin === 'modern' && box.firstElementChild && box.firstElementChild.classList.contains('mix-li')) {
+          if (box.firstElementChild && box.firstElementChild.classList.contains('mix-li')) {
             wrapMixScroll(box);
           }
         }).observe(box, { childList: true });
       })(mixIdsWatch[w]);
     }
-  }
-
-  function updateLabels() {
-    var btn = document.getElementById('skinToggle');
-    if (btn) btn.textContent = skin === 'modern' ? '🎨 换肤：新版' : '🎨 换肤：经典版';
   }
 
   function chartStyle() {
@@ -202,7 +182,7 @@
       if (!opt || !opt.xAxis || !opt.xAxis.length) return;
       window.trend.setOption({
         grid: { top: 4, bottom: Math.max(8, Math.round(9 * getRemScale())) + 7 },
-        xAxis: { axisLabel: { fontSize: skin === 'modern' ? 10 : 9, margin: skin === 'modern' ? 5 : 6 } }
+        xAxis: { axisLabel: { fontSize: 10, margin: 5 } }
       });
     } catch (e) {}
   }
@@ -250,49 +230,22 @@
     chartStyle();
   };
 
-  function removeNode(node) {
-    if (node && node.parentNode) node.parentNode.removeChild(node);
-  }
-
-  function arrange(next) {
-    if (next === 'modern') {
-      layout.insertBefore(hero, layout.firstChild);
-      layout.insertBefore(top, hero);
-      if (kpis) top.appendChild(kpis);
-      if (countdown && clock) header.insertBefore(countdown, clock);
-      if (primary) hero.appendChild(primary);
-      layout.appendChild(rightColumn);
-      rightColumn.appendChild(swimRank);
-      rightColumn.appendChild(workloadHub);
-      workloadHub.appendChild(sections[5]);
-      workloadHub.appendChild(sections[6]);
-    } else {
-      if (kpis && primary) kpis.insertBefore(primary, kpis.firstChild);
-      if (kpis) layout.insertBefore(kpis, layout.firstChild);
-      if (countdown && clock) header.insertBefore(countdown, clock);
-      rankPair.appendChild(swimRank);
-      layout.insertBefore(sections[5], sections[7]);
-      layout.insertBefore(sections[6], sections[7]);
-      removeNode(workloadHub);
-      removeNode(rightColumn);
-      removeNode(top);
-      removeNode(hero);
-    }
-  }
-
-  function setSkin(next) {
-    if (pop.classList.contains('show') && next !== skin) return;
+  function initializeModernLayout() {
     var scrollers = ['rankScrollM', 'rankScrollS', 'wlScroll'];
-    var scrollPositions = [];
-    for (var s = 0; s < scrollers.length; s++) scrollPositions.push(scrollProgress(scrollers[s]));
     var mixIds = ['listM', 'listS'];
-    var mixPositions = [];
-    for (var p = 0; p < mixIds.length; p++) mixPositions.push(scrollProgress(mixIds[p]));
 
-    arrange(next);
-    skin = next;
-    document.body.setAttribute('data-skin', next);
-    theme.disabled = next === 'legacy';
+    layout.insertBefore(top, layout.firstChild);
+    layout.insertBefore(hero, top.nextSibling);
+    if (kpis) top.appendChild(kpis);
+    if (countdown && clock) header.insertBefore(countdown, clock);
+    if (primary) hero.appendChild(primary);
+    layout.appendChild(rightColumn);
+    rightColumn.appendChild(swimRank);
+    rightColumn.appendChild(workloadHub);
+    workloadHub.appendChild(sections[5]);
+    workloadHub.appendChild(sections[6]);
+    document.body.setAttribute('data-skin', 'modern');
+    theme.disabled = false;
 
     var tickerEl = document.getElementById('ticker');
     if (tickerEl) {
@@ -302,14 +255,6 @@
     window.renderTicker();
     window.scheduleFlip();
 
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ skin: skin, nextRotation: nextRotation }));
-    } catch (e) {}
-
-    if (window.DASHBOARD_SHADERS && typeof window.DASHBOARD_SHADERS.onSkin === 'function') {
-      window.DASHBOARD_SHADERS.onSkin(next);
-    }
-
     var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
     raf(function () {
       for (var i2 = 0; i2 < scrollers.length; i2++) {
@@ -318,18 +263,14 @@
       }
       window.renderRank();
       if (typeof window.renderWlRank === 'function') window.renderWlRank();
-      for (var i3 = 0; i3 < scrollers.length; i3++) {
-        restoreScrollProgress(scrollers[i3], scrollPositions[i3]);
-      }
-      for (var i4 = 0; i4 < mixIds.length; i4++) {
-        var mid = mixIds[i4];
-        var cached = mixData[mid];
-        if (!cached) {
-          if (next === 'modern') wrapMixScroll(document.getElementById(mid));
-          continue;
+      for (var i = 0; i < mixIds.length; i++) {
+        var id = mixIds[i];
+        var cached = mixData[id];
+        if (cached) {
+          window.renderMixList(id, cached.items, cached.colors);
+        } else {
+          wrapMixScroll(document.getElementById(id));
         }
-        window.renderMixList(mid, cached.items, cached.colors);
-        restoreScrollProgress(mid, mixPositions[i4]);
       }
       var charts = [window.trend, window.donutM, window.donutS];
       for (var c = 0; c < charts.length; c++) {
@@ -338,7 +279,6 @@
         }
       }
       chartStyle();
-      updateLabels();
     });
   }
 
@@ -354,7 +294,6 @@
     if (window.cancelAnimationFrame && resizeFrame) window.cancelAnimationFrame(resizeFrame);
     var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
     resizeFrame = raf(function () {
-      if (skin !== 'modern') return;
       var progress = document.getElementById('dealScroll') ? scrollProgress('dealScroll') : 0;
       var tickerEl = document.getElementById('ticker');
       if (tickerEl) tickerEl.removeAttribute('data-ref-sig');
@@ -375,40 +314,9 @@
     window.addEventListener('resize', handleLayoutResize);
   }
 
-  var skinBtn = document.getElementById('skinToggle');
-  if (skinBtn) {
-    skinBtn.onclick = function () {
-      if (pop.classList.contains('show')) return;
-      nextRotation = Date.now() + ROTATION_MS;
-      setSkin(skin === 'modern' ? 'legacy' : 'modern');
-    };
-  }
-
-  setInterval(function () {
-    if (!auto || document.hidden || pop.classList.contains('show')) return;
-    if (Date.now() >= nextRotation) {
-      nextRotation = Date.now() + ROTATION_MS;
-      setSkin(skin === 'modern' ? 'legacy' : 'modern');
-    }
-  }, 1000);
-
   window.DASHBOARD_SKINS = {
-    setSkin: setSkin,
-    getSkin: function () { return skin; },
-    toggle: function () { if (skinBtn) skinBtn.click(); },
-    getNextRotation: function () { return nextRotation; }
+    getSkin: function () { return 'modern'; }
   };
 
-  var saved = null;
-  try {
-    saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || 'null');
-  } catch (e) {}
-
-  if (saved && (saved.skin === 'legacy' || saved.skin === 'modern') && typeof saved.nextRotation === 'number' && isFinite(saved.nextRotation)) {
-    var elapsed = Math.max(0, Math.floor((Date.now() - saved.nextRotation) / ROTATION_MS) + 1);
-    nextRotation = saved.nextRotation + elapsed * ROTATION_MS;
-    setSkin(elapsed % 2 ? (saved.skin === 'modern' ? 'legacy' : 'modern') : saved.skin);
-  } else {
-    setSkin('legacy');
-  }
+  initializeModernLayout();
 })();
