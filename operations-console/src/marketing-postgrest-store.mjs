@@ -272,7 +272,7 @@ export function createMarketingPostgrestStore({
       const record = completeDoc('topics', doc, new Date(now()).toISOString());
       return create('topics', record);
     },
-    updateTopic: (id, doc) => update('topics', id, doc),
+    updateTopic: (id, doc, expected) => update('topics', id, expected ? { ...doc, _capture_guard: expected } : doc),
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),

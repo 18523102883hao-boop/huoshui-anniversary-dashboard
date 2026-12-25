@@ -121,7 +121,7 @@ export const marketingApi = {
   updateTopic: (id: string, payload: Record<string, unknown>) => api.patch<{ topic: MarketingTopic }>(`/api/marketing/topics/${encodeURIComponent(id)}`, payload),
   aiBreakdown: (topicId: string, payload: { fallback?: boolean } = {}) =>
     api.post<MarketingAiBreakdownResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/ai-breakdown`, payload),
-  generateTaskDraft: (topicId: string, payload: { department: string; due_date?: string; channel_code: string; template_id?: string }) =>
+  generateTaskDraft: (topicId: string, payload: { department: string; due_date?: string; channel_code: string; template_id?: string; request_id?: string }) =>
     api.post<MarketingTaskDraftResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/generate-task-draft`, payload),
   createBenchmark: (payload: Record<string, unknown>) => api.post<{ benchmark: MarketingBenchmark }>('/api/marketing/benchmarks', payload),
   updateBenchmark: (id: string, payload: Record<string, unknown>) => api.patch<{ benchmark: MarketingBenchmark }>(`/api/marketing/benchmarks/${encodeURIComponent(id)}`, payload),

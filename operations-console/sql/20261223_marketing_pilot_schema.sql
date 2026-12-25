@@ -571,12 +571,17 @@ DECLARE
   v_set text;
   v_key text;
   v_row jsonb;
+  v_guard jsonb;
 BEGIN
   IF v_table IS NULL THEN
     RAISE EXCEPTION '不支持的营销资源' USING ERRCODE = '22023';
   END IF;
   IF p_patch IS NULL OR jsonb_typeof(p_patch) <> 'object' THEN
     RAISE EXCEPTION '营销更新数据格式无效' USING ERRCODE = '22023';
+  END IF;
+  v_guard := p_patch -> '_capture_guard';
+  IF v_guard IS NOT NULL AND (v_resource <> 'topics' OR jsonb_typeof(v_guard) <> 'object') THEN
+    RAISE EXCEPTION '营销更新保护条件无效' USING ERRCODE = '22023';
   END IF;
   v_pk := marketing_private.resource_pk(v_resource);
   v_key := CASE WHEN v_resource = 'channels' THEN upper(btrim(coalesce(p_id, ''))) ELSE btrim(coalesce(p_id, '')) END;
@@ -586,9 +591,13 @@ BEGIN
   v_cols := marketing_private.resource_columns(v_resource);
   SELECT string_agg(quote_ident(c), ', ') INTO v_set FROM unnest(v_cols) AS c WHERE c <> v_pk AND c <> 'seq';
   EXECUTE format(
-    'UPDATE marketing_private.%I t SET (%s) = (SELECT %s FROM jsonb_populate_record(t, $1)) WHERE t.%I::text = $2 RETURNING to_jsonb(t) - ''seq''',
+    'UPDATE marketing_private.%I t SET (%s) = (SELECT %s FROM jsonb_populate_record(t, $1)) WHERE t.%I::text = $2 AND ($3 IS NULL OR (
+      to_jsonb(t) @> ($3 - ''updated_at'' - ''count_history'')
+      AND to_jsonb(t)->''count_history'' = $3->''count_history''
+      AND (to_jsonb(t)->>''updated_at'')::timestamptz = ($3->>''updated_at'')::timestamptz
+    )) RETURNING to_jsonb(t) - ''seq''',
     v_table, v_set, v_set, v_pk
-  ) INTO v_row USING p_patch, v_key;
+  ) INTO v_row USING p_patch - '_capture_guard', v_key, v_guard;
   RETURN v_row;
 END
 $fn$;

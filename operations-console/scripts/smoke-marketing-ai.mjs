@@ -16,6 +16,8 @@ import { chromium } from '@playwright/test';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const NODE = process.execPath;
 const PORT = Number(process.env.SMOKE_PORT || 4199);
+const DOUYIN_PORT = Number(process.env.SMOKE_DOUYIN_PORT || 18894);
+const DOUYIN_BASE = `http://127.0.0.1:${DOUYIN_PORT}`;
 const AI_PORT = Number(process.env.SMOKE_AI_PORT || 18893);
 const OUT_DIR = process.env.SMOKE_OUT_DIR || '/tmp/marketing-ai-smoke';
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -44,8 +46,10 @@ async function waitFor(url, timeoutMs = 15000) {
 
 async function main() {
   spawnChild('mock-ai', ['scripts/mock-marketing-ai-bridge.mjs', String(AI_PORT), 'normal']);
-  spawnChild('mock-server', ['scripts/mock-server.mjs', String(PORT)], { MARKETING_AI_BRIDGE_URL: AI_BASE, MARKETING_AI_EGRESS_APPROVED: 'true', MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token' });
+  spawnChild('mock-douyin', ['scripts/mock-douyin-bridge.mjs', String(DOUYIN_PORT)]);
+  spawnChild('mock-server', ['scripts/mock-server.mjs', String(PORT)], { DOUYIN_BRIDGE_URL: DOUYIN_BASE, MARKETING_AI_BRIDGE_URL: AI_BASE, MARKETING_AI_EGRESS_APPROVED: 'true', MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token' });
   await waitFor(`${AI_BASE}/healthz`);
+  await waitFor(`${DOUYIN_BASE}/healthz`);
   await waitFor(`${BASE}/api/health`);
 
   const browser = await chromium.launch({ headless: true });
@@ -55,8 +59,31 @@ async function main() {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
     const page = await context.newPage();
     const errors = [];
+    const localOnly = (route) => new URL(route.request().url()).origin === BASE ? route.continue() : route.abort();
+    const retries = async (context, page, prefix) => {
+      const requests = [];
+      await page.route('**/generate-task-draft', async (route) => {
+        requests.push(route.request().postDataJSON().request_id);
+        if (requests.length > 1) return route.continue();
+        const saved = await route.fetch({ maxRedirects: 0 });
+        assert.equal(saved.status(), 200);
+        return route.abort();
+      });
+      const button = page.getByTestId('ai-draft-submit-btn');
+      await button.click();
+      await page.getByTestId('ai-draft-error').waitFor({ timeout: 10000 });
+      await page.screenshot({ path: join(OUT_DIR, `${prefix}-draft-retry.png`) });
+      await button.click();
+      await page.waitForSelector('.modal', { state: 'detached' });
+      assert.equal(requests.length, 2);
+      assert.equal(requests[0], requests[1]);
+      assert.match(requests[0], /^[a-f0-9-]{36}$/);
+      const result = await context.request.get(`${BASE}/assessment/api/marketing/tasks`);
+      assert.equal(result.status(), 200);
+      return (await result.json()).data.items.filter((task) => task.title.startsWith('拍摄宣传任务：'));
+    };
     page.on('pageerror', (error) => errors.push(String(error)));
-    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('console', (message) => { if (message.type() === 'error' && !message.text().includes('net::ERR_FAILED')) errors.push(message.text()); });
 
     // 登录（总监演示账号，合成数据；mock server 内存 store）
     await page.goto(`${BASE}/assessment/`);
@@ -78,7 +105,7 @@ async function main() {
     await page.waitForSelector('[data-testid="ai-meta"]', { timeout: 15000 });
     await page.waitForSelector('[data-testid="ai-section-hook3s"]');
     const modalText = await page.locator('.modal').innerText();
-    for (const expected of ['黄金 3 秒钩子', '内容结构', '为什么有效', '可复制要点', '契合 28 度业务', '合规与隐私提醒', '抖音口播脚本', '抖音分镜表', '小红书改写', '朋友圈文案', 'AI 生成']) {
+    for (const expected of ['黄金 3 秒钩子', '内容结构', '为什么有效', '可复制要点', '契合 28 度业务', '合规与隐私提醒', '抖音口播脚本', '抖音分镜表', '小红书改写', '朋友圈文案', 'AI 通用框架']) {
       assert.ok(modalText.includes(expected), `AI 拆解弹窗应包含「${expected}」`);
     }
     await page.waitForTimeout(450);
@@ -102,7 +129,8 @@ async function main() {
     await page.waitForSelector('[data-testid="ai-draft-form"]');
     await page.locator('[data-testid="ai-draft-department"]').selectOption('yongxun');
     await page.locator('[data-testid="ai-draft-channel"]').selectOption('XHS-ET01');
-    await page.locator('[data-testid="ai-draft-submit-btn"]').click();
+    const desktopDrafts = await retries(context, page, 'desktop');
+    assert.equal(desktopDrafts.length, 1);
     await page.waitForFunction(() => {
       const active = document.querySelector('.mkt-tab.active');
       return active && active.textContent?.includes('宣传任务');
@@ -142,6 +170,7 @@ async function main() {
 
     // 4c) 经理视角：不显示 AI拆解/生成草稿按钮；本部门+通用中已生成的选题可只读「查看AI拆解」
     const managerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await managerContext.route('**/*', localOnly);
     const managerPage = await managerContext.newPage();
     await managerPage.goto(`${BASE}/assessment/`);
     await managerPage.getByLabel('手机号').fill('13800000004');
@@ -172,6 +201,7 @@ async function main() {
 
     // 5) 移动端响应式：已有拆解结果直接查看 + 无横向溢出（390×844）
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await context.storageState() });
+    await mobile.route('**/*', localOnly);
     const mpage = await mobile.newPage();
     await mpage.goto(`${BASE}/assessment/marketing?tab=topics`);
     await mpage.waitForSelector('[data-testid="ai-breakdown-btn"]');
@@ -188,10 +218,57 @@ async function main() {
     });
     assert.ok(modalOverflow <= 1, `移动端 AI 弹窗横向溢出 ${modalOverflow}px`);
     await mpage.screenshot({ path: join(OUT_DIR, 'mobile-ai-result.png'), fullPage: false });
+    await mpage.getByTestId('ai-draft-department').selectOption('yongxun');
+    await mpage.getByTestId('ai-draft-channel').selectOption('XHS-ET01');
+    const mobileDrafts = await retries(mobile, mpage, 'mobile');
+    assert.equal(mobileDrafts.length, 2, '另一次主动新建才产生第二份草稿');
+    await mpage.screenshot({ path: join(OUT_DIR, 'mobile-task-draft.png') });
+
+    async function sourceScreens(page, mode) {
+      let health = 'degraded';
+      await page.route('**/api/manager-reports/overview*', async (route) => {
+        const response = await route.fetch({ maxRedirects: 0 });
+        const body = await response.json();
+        const market = body.data.managers.find((manager) => manager.dept === '市场部');
+        market.sourceHealth = { status: health, syncedAt: health === 'degraded'
+          ? '2026-12-19T08:00:00+08:00' : '2026-12-21T08:00:00+08:00' };
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto(`${BASE}/assessment/manager-reports`);
+      const card = page.locator(mode === 'mobile' ? '[data-testid="mgr-mobile-card-market"]' : '[data-testid="mgr-card-market"]');
+      await card.getByText('同步失败 · 最近成功同步', { exact: false }).waitFor();
+      assert.match(await card.innerText(), /已入库至/);
+      await card.screenshot({ path: join(OUT_DIR, `${mode}-report-source-failed.png`) });
+      health = 'fresh';
+      await page.getByRole('button', { name: '刷新' }).filter({ visible: true }).first().click();
+      await card.getByText('同步正常 · 最近成功同步', { exact: false }).waitFor();
+      assert.doesNotMatch(await card.innerText(), /同步失败/);
+      await card.screenshot({ path: join(OUT_DIR, `${mode}-report-source-recovered.png`) });
+    }
+    await sourceScreens(page, 'desktop');
+    await sourceScreens(mpage, 'mobile');
+    async function resyncFavorites(page, mode, bind) {
+      await page.goto(`${BASE}/assessment/marketing?tab=topics`);
+      if (bind) {
+        await page.getByRole('button', { name: '绑定我的抖音' }).click();
+        await page.getByText('已绑定', { exact: false }).first().waitFor();
+        await page.getByRole('button', { name: '关闭', exact: true }).last().click();
+        await page.getByTestId('douyin-sync-btn').click();
+        await page.getByTestId('douyin-sync-result').getByText('新增 2 条 · 待核 2 条', { exact: false }).waitFor();
+      }
+      await page.getByTestId('douyin-sync-btn').click();
+      await page.getByTestId('douyin-sync-result').getByText('新增 0 条 · 待核 2 条 · 已存在 2 条', { exact: false }).waitFor();
+      await page.getByTestId('douyin-sync-result').screenshot({ path: join(OUT_DIR, `${mode}-douyin-resync.png`) });
+      await page.getByRole('button', { name: '查看待核选题' }).first().click();
+      await page.getByRole('button', { name: '显示全部选题' }).waitFor();
+      assert.equal(await page.locator('.mkt-item-card').count(), 1);
+    }
+    await resyncFavorites(page, 'desktop', true);
+    await resyncFavorites(mpage, 'mobile', false);
     await mobile.close();
 
     assert.deepEqual(errors, [], `页面不应有控制台/运行时错误：${errors.join(' | ')}`);
-    console.log(JSON.stringify({ ok: true, topicCount, topicTitle, screenshots: OUT_DIR, checks: ['ai-breakdown', 'copy-hook3s', 'copy-oralScript', 'copy-storyboard', 'task-draft', 'regenerate', 'mobile-responsive'] }));
+    console.log(JSON.stringify({ ok: true, topicCount, topicTitle, screenshots: OUT_DIR, checks: ['ai-breakdown', 'copy-hook3s', 'copy-oralScript', 'copy-storyboard', 'task-draft', 'regenerate', 'mobile-responsive', 'desktop-and-mobile-draft-retry', 'desktop-and-mobile-source-recovery', 'desktop-and-mobile-douyin-resync'] }));
   } finally {
     await browser.close();
   }

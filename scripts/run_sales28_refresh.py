@@ -96,6 +96,7 @@ def _build_sync_summary(plan, receipt):
                 status = (sources.get(source) or {}).get('status')
                 if status:
                     summary[f'{source}_status'] = status
+                summary[f'{source}_health_published'] = (sources.get(source) or {}).get('health_published')
     return summary
 
 
@@ -154,7 +155,10 @@ def run_refresh(
             manager_sync_summary = _build_sync_summary(sync_plan, sync_receipt)
             failures = [f'{key}={manager_sync_summary.get(key)}'
                         for key in ('legacy_status', 'market_status')
-                        if str((manager_sync_summary or {}).get(key)).startswith('failed_')]
+                        if (str((manager_sync_summary or {}).get(key)).startswith('failed_')
+                            or (manager_sync_summary or {}).get(key) == 'not_configured')]
+            failures.extend(f'{key}=状态回执写入失败' for key in ('legacy', 'market')
+                            if (manager_sync_summary or {}).get(f'{key}_health_published') is False)
             if failures:
                 manager_sync_status = 'failed'
                 manager_sync_error = '分源同步失败：' + '，'.join(failures)

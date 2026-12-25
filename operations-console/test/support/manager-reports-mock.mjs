@@ -387,6 +387,9 @@ export function createManagerReportsMock(options = {}) {
         generatedAt: '2026-12-21T01:00:00.000Z',
         snapshot: failSnapshot ? null : bundle.snapshot,
         managerReports: failManagerReports ? null : bundle.managerReports,
+        managerReportSourceHealth: Object.fromEntries(['legacy', 'market'].map((source) => [source, {
+          status: 'ok', last_success_at: '2026-12-21T01:00:00.000Z', success_through_date: '2026-12-21'
+        }])),
         reportDeals: failReportDeals ? null : bundle.reportDeals,
         tasksPayload: failTasks ? null : bundle.tasksPayload,
         sourceStatus

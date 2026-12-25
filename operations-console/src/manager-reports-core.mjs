@@ -442,6 +442,7 @@ export function buildManagerReportsOverview({
   generatedAt = new Date().toISOString(),
   snapshot = null,
   managerReports = null,
+  managerReportSourceHealth = null,
   reportDeals = null,
   tasksPayload = null,
   sourceStatus = {}
@@ -873,6 +874,22 @@ export function buildManagerReportsOverview({
   }
 
   // 5. 组装三位经理卡片与 1 句确定性问话
+  function healthFor(source, deptReports) {
+    const health = managerReportSourceHealth?.[source];
+    const parsed = Date.parse(health?.last_success_at);
+    const syncedAt = Number.isFinite(parsed)
+      ? new Date(parsed).toISOString() : pickLatestSyncedAt(deptReports.map((item) => item.syncedAt));
+    const through = health?.success_through_date;
+    let status = 'unknown';
+    if (sourceStatus.managerReports === 'degraded' || /^failed_/.test(health?.status || '')) status = 'degraded';
+    else if (health?.status === 'not_configured') status = 'not_configured';
+    else if (health?.status === 'ok' && isValidIsoDate(through) && Number.isFinite(parsed)) {
+      const expectedDate = shiftIsoDate(shanghaiToday(Date.parse(generatedAt)), -1);
+      status = through >= expectedDate && shanghaiToday(parsed) >= expectedDate ? 'fresh' : 'stale';
+    }
+    return { status, syncedAt };
+  }
+
   const managers = DEPARTMENTS.map(({ dept, defaultManagerName, salesReconciled }) => {
     const deptReports = reports.filter((r) => r.dept === dept);
     const managerName = deptReports.length ? deptReports.at(-1).managerName : defaultManagerName;
@@ -1024,6 +1041,7 @@ export function buildManagerReportsOverview({
       dept,
       managerName,
       salesReconciled,
+      sourceHealth: healthFor(salesReconciled ? 'legacy' : 'market', deptReports),
       submission: {
         submittedYesterday: reportedDates.has(yesterday),
         reportedToday: reportedDates.has(resolvedDate),
@@ -1054,9 +1072,9 @@ export function buildManagerReportsOverview({
       syncedAt: snapshot?.meta?.synced_at ?? null
     },
     managerReports: {
-      status: sourceStatus.managerReports === 'degraded'
+      status: managers.some(({ sourceHealth }) => ['degraded', 'not_configured'].includes(sourceHealth.status))
         ? 'degraded'
-        : (reports.some((r) => r.reportDate >= yesterday) ? 'fresh' : 'stale'),
+        : (managers.every(({ sourceHealth }) => sourceHealth.status === 'fresh') ? 'fresh' : 'stale'),
       latestDate: reports.length ? reports.at(-1).reportDate : null,
       syncedAt: pickLatestSyncedAt(reports.map((r) => r.syncedAt))
     },

@@ -602,7 +602,7 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
     assert.equal(sync2.status, 200);
     assert.deepEqual(
       { imported: sync2.body.data.imported, existing: sync2.body.data.existing, pendingVerify: sync2.body.data.pendingVerify },
-      { imported: 0, existing: 2, pendingVerify: 0 }
+      { imported: 0, existing: 2, pendingVerify: 2 }
     );
     assert.equal(sync2.body.data.items.every((item) => item.action === 'existing'), true);
     const topicsAfter = (await marketing.request('/api/marketing/topics')).body.data.items;
@@ -627,8 +627,11 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
         RelatedUserInfo: { 'm.1': { BaseInfo: { OpenId: 'u2', Nickname: '经理作者' } } }
       }] } }
     };
-    const managerSync = await manager.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
-    assert.equal(managerSync.status, 200, JSON.stringify(managerSync.body));
+    const initialSyncs = await Promise.all([manager, manager].map(client =>
+      client.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} })));
+    assert.ok(initialSyncs.every((result) => result.status === 200));
+    assert.equal(initialSyncs.reduce((count, result) => count + result.body.data.imported, 0), 1);
+    const managerSync = initialSyncs.find((result) => result.body.data.imported === 1);
     assert.equal(managerSync.body.data.imported, 1);
     assert.equal(managerSync.body.data.pendingVerify, 1);
     assert.equal(managerSync.body.data.items[0].topicId ? true : false, true);
@@ -638,10 +641,30 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
     assert.equal(managerTopic.business_line, 'general');
     assert.equal(managerTopic.captured_by, 'demo_manager');
     assert.equal(managerTopic.low_fan_status, 'pending_verify');
+    const concurrent = await Promise.all([manager, manager].map(client =>
+      client.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} })));
+    assert.ok(concurrent.every((result) => result.status === 200 && result.body.data.pendingVerify === 1));
+
+    const manual = await marketing.request(`/api/marketing/topics/${managerTopic.id}`, {
+      method: 'PATCH', body: { business_line: 'yongxun', author_fans: 300, likes: 3500, evidence_note: '人工精确核验' }
+    });
+    assert.equal(manual.status, 200);
+    const hidden = await manager.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
+    assert.equal(hidden.status, 200);
+    assert.equal(hidden.body.data.items.length, 0);
+    const visibleResync = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
+    assert.equal(visibleResync.status, 200);
+    assert.equal(visibleResync.body.data.pendingVerify, 0);
+    const preserved = (await marketing.request('/api/marketing/topics')).body.data.items.find((topic) => topic.id === managerTopic.id);
+    assert.equal(preserved.author_fans, manual.body.data.topic.author_fans);
+    assert.equal(preserved.likes, manual.body.data.topic.likes);
+    assert.equal(preserved.evidence_note, manual.body.data.topic.evidence_note);
+    assert.equal(preserved.low_fan_status, manual.body.data.topic.low_fan_status);
+
     const managerOtherSlot = await manager.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'sample_market' } });
     assert.equal(managerOtherSlot.status, 403);
 
-    // 另一经理（泳训）也能看到 general 的同步选题
+    // 泳训经理可以查看已归到本部门的选题
     const managerM = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
     const otherTopics = (await managerM.request('/api/marketing/topics')).body.data.items;
     assert.equal(otherTopics.some((topic) => topic.platform_item_id === '7000000000000000001'), true);

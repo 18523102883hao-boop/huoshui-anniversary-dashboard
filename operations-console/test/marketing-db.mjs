@@ -283,6 +283,18 @@ try {
     check('db_empty_platform_item_not_unique', true);
     // update 不允许篡改 id/code；显式 null 可清空字段
     const updated = await one(`SELECT public.marketing_update('topics', 'mt_db_1', $1::jsonb) AS r`, [JSON.stringify({ id: 'hacked', author_fans: null, status: 'selected' })]);
+    const beforeCapture = updated.r;
+    const captureGuard = Object.fromEntries(['author_fans', 'evidence_note', 'business_line', 'updated_at', 'count_history']
+      .map((key) => [key, beforeCapture[key]]));
+    const capture = await one("SELECT public.marketing_update('topics', 'mt_db_1', $1::jsonb) AS r", [
+      JSON.stringify({ _capture_guard: captureGuard, count_history: [{ likes: 42 }] })
+    ]);
+    assert.ok(capture.r);
+    const staleCapture = await one("SELECT public.marketing_update('topics', 'mt_db_1', $1::jsonb) AS r", [
+      JSON.stringify({ _capture_guard: captureGuard, likes: 100 })
+    ]);
+    assert.equal(staleCapture.r, null);
+
     check('db_update_cannot_change_id', updated.r.id === 'mt_db_1' && updated.r.author_fans === null && updated.r.status === 'selected');
     // 宣传任务 pending_review 必须带成果说明与凭据；source_type 固定 marketing
     const baseTask = { id: '9f1c3e2a-7b4d-4c5e-8a6f-00000000aa01', title: '约束任务', status: 'open', department: 'huiji', created_at: '2026-12-23T01:00:00.000Z', updated_at: '2026-12-23T01:00:00.000Z' };

@@ -424,10 +424,37 @@ try {
   assert.deepEqual(marketRead[0].result.rows[0].work_types, ['直播', '对接类']);
   await db.exec('RESET ROLE');
 
+  await db.exec('SET ROLE assessment_manager_reports_writer');
+  const writeHealth = (status, at, through) => sql(
+    "SELECT public.assessment_set_manager_report_source_health('market', $1, $2, $3)", [status, at, through]
+  );
+  await writeHealth('ok', '2026-12-23T08:00:00+08:00', '2026-12-22');
+  await writeHealth('failed_read', '2026-12-24T08:00:00+08:00', '2026-12-23');
+  await db.exec('RESET ROLE; SET ROLE assessment_director_reader');
+  const readHealth = async () => (await sql(
+    "SELECT public.assessment_director_manager_reports('2026-12-23','2026-12-23') AS result"
+  ))[0].result;
+  const broken = await readHealth();
+  assert.equal(broken.source_health.market.status, 'failed_read');
+  assert.equal(broken.source_health.market.success_through_date, '2026-12-22');
+  assert.equal(broken.count, 1);
+  await db.exec('RESET ROLE; SET ROLE assessment_manager_reports_writer');
+  await writeHealth('ok', '2026-12-24T09:00:00+08:00', '2026-12-23');
+  await writeHealth('failed_write', '2026-12-24T08:30:00+08:00', '2026-12-23');
+  await db.exec('RESET ROLE; SET ROLE assessment_director_reader');
+  const recovered = await readHealth();
+  assert.equal(recovered.source_health.market.status, 'ok');
+  assert.equal(recovered.source_health.market.success_through_date, '2026-12-23');
+  assert.equal(recovered.count, 1);
+  await db.exec('RESET ROLE');
+
   // 市场部行加入后，anon / authenticated / manager_reader 仍不可读写
   for (const deniedRole of ['anon', 'authenticated', 'assessment_manager_reader']) {
     await db.exec(`SET ROLE ${deniedRole}`);
     await assert.rejects(sql('SELECT * FROM assessment_private.manager_daily_reports'), { code: '42501' });
+    await assert.rejects(sql('SELECT * FROM assessment_private.manager_report_source_health'), { code: '42501' });
+    await assert.rejects(sql("SELECT public.assessment_set_manager_report_source_health('market','ok',now(),CURRENT_DATE)"), { code: '42501' });
+
     await assert.rejects(
       sql("SELECT public.assessment_director_manager_reports('2026-12-23'::date, '2026-12-23'::date)"),
       { code: '42501' }

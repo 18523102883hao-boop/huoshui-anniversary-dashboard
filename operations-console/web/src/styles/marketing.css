@@ -197,7 +197,11 @@
 .mkt-douyin-result { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--s4-accent-soft, rgba(10, 88, 168, 0.06)); border: 1px solid rgba(10, 88, 168, 0.16); font-size: 13px; line-height: 1.55; color: var(--s4-text-sec, #374151); }
 .mkt-douyin-result strong { color: var(--s4-text, #111827); }
 .mkt-douyin-result-list { display: flex; flex-direction: column; gap: 3px; }
-.mkt-douyin-result-item { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkt-douyin-result-item { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 12.5px; overflow-wrap: anywhere; }
+.mkt-douyin-result-item .mkt-link-btn { flex-shrink: 0; scroll-margin-block: 72px 16px; }
+@media (max-width: 767px) {
+  .mkt-douyin-result-item .mkt-link-btn { min-height: 36px; }
+}
 .mkt-douyin-bind-body { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; padding: 4px 0; }
 .mkt-douyin-qr { position: relative; width: 220px; height: 220px; border-radius: 16px; overflow: hidden; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06); display: flex; align-items: center; justify-content: center; }
 .mkt-douyin-qr img { width: 100%; height: 100%; object-fit: contain; display: block; }

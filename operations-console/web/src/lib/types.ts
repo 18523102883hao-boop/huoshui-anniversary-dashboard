@@ -403,6 +403,7 @@ export interface ManagerTdlSlot {
 }
 
 export interface ManagerCardItem {
+  sourceHealth?: { status: 'fresh' | 'stale' | 'degraded' | 'not_configured' | 'unknown'; syncedAt: string | null };
   dept: string;
   managerName: string;
   salesReconciled: boolean;

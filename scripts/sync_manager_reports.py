@@ -825,6 +825,28 @@ def apply_via_rpc(records, env_file=None):
     return {'upserted': len(records), 'inserted': total_inserted, 'updated': total_updated}
 
 
+def publish_source_health(source, status, attempted_at, until_date, env_file=None):
+    """Publish only the attempt metadata, including successful reads with no rows."""
+    base_url, api_key, writer_token, _ = resolve_sync_credentials(env_file)
+    target = urlsplit(base_url)
+    if (
+        (target.scheme != 'https' and not (target.scheme == 'http' and target.hostname == '127.0.0.1'))
+        or target.username or target.password or target.query or target.fragment or not api_key or not writer_token
+    ):
+        raise RuntimeError('缺少经理日报状态写入配置')
+    req = Request(
+        base_url + '/rest/v1/rpc/assessment_set_manager_report_source_health',
+        data=json.dumps({
+            'p_source': source, 'p_status': status, 'p_attempted_at': attempted_at,
+            'p_through_date': until_date.isoformat() if until_date else None,
+        }).encode('utf-8'),
+        headers={'Content-Type': 'application/json', 'apikey': api_key, 'Authorization': 'Bearer ' + writer_token},
+        method='POST',
+    )
+    with urlopen(req, timeout=15) as response:
+        response.read()
+
+
 def _manager_display(item):
     if isinstance(item, dict):
         return item.get('manager_name') or '', item.get('dept') or ''
@@ -983,7 +1005,7 @@ def _apply_source(plan, env_file=None):
     status = plan['status']
     records = plan['records']
     receipt = _empty_receipt()
-    if records:
+    if records and not status.startswith('failed_'):
         try:
             receipt = _normalize_receipt(apply_via_rpc(records, env_file=env_file), len(records))
             status = 'applied'
@@ -1079,33 +1101,38 @@ def run_sync(
     if skip_market and market_only:
         raise ValueError('--skip-market 与 --market-only 互斥')
 
-    legacy_status = 'live'
+    attempted_at = datetime.now(SHANGHAI_TZ).isoformat()
+    legacy_status = 'failed_config'
+    legacy_map = {}
+    legacy_plan = transform_manager_rows([], {}, synced_at=synced_iso)
     embedded_market_rows = None
-    if market_only:
-        legacy_raw_rows = []
-        legacy_status = 'skipped'
-    elif input_json_path:
-        legacy_raw_rows, embedded_market_rows = _rows_from_offline_data(_load_offline_data(input_json_path))
-        legacy_status = 'offline'
-    elif market_input_json_path:
-        legacy_raw_rows = []
-        legacy_status = 'skipped_offline_input'
-    else:
-        try:
-            legacy_raw_rows = query_manager_rows(effective_docid, since_date=effective_since, until_date=effective_until)
-        except Exception as exc:
-            raise RuntimeError(f'原有经理日报源读取失败：{exc}') from None
-
     try:
         legacy_map = load_manager_map(manager_map_path)
+        legacy_status = 'failed_read'
+        if market_only:
+            legacy_raw_rows = []
+            success_status = 'skipped'
+        elif input_json_path:
+            legacy_raw_rows, embedded_market_rows = _rows_from_offline_data(_load_offline_data(input_json_path))
+            success_status = 'offline'
+        elif market_input_json_path:
+            legacy_raw_rows = []
+            success_status = 'skipped_offline_input'
+        else:
+            legacy_raw_rows = query_manager_rows(effective_docid, since_date=effective_since, until_date=effective_until)
+            success_status = 'live'
+        legacy_status = 'failed_transform'
         legacy_plan = transform_manager_rows(
             legacy_raw_rows, legacy_map,
             since_date=effective_since, until_date=effective_until, synced_at=synced_iso,
         )
-    except Exception as exc:
-        raise RuntimeError(f'原有经理日报源归一化失败：{exc}') from None
-    if apply and legacy_plan['unknown_managers'] and not allow_unknown:
-        raise RuntimeError('存在未知填报人 user.id，未执行写库（核对映射或显式加 --allow-unknown）')
+        if apply and legacy_plan['unknown_managers'] and not allow_unknown:
+            legacy_status = 'failed_validation'
+        else:
+            legacy_status = success_status
+    except Exception:
+        # A legacy error is recorded independently of the market source.
+        pass
     legacy_plan.update(source_docid=effective_docid, source_kind='legacy', status=legacy_status)
     legacy_receipt = _apply_source(legacy_plan, env_file=env_file) if apply else None
 
@@ -1128,7 +1155,7 @@ def run_sync(
                 market_status = 'not_configured'
             else:
                 if (not market_map or (not offline and not effective_market_docid)
-                        or set(market_map) & set(legacy_map)
+                        or set(market_map) & (set(legacy_map) | set(DEFAULT_MANAGER_MAP))
                         or any(info['dept'] != '市场部' for info in market_map.values())):
                     raise ValueError('市场日报源配置不完整')
                 market_status = 'failed_read'
@@ -1159,8 +1186,17 @@ def run_sync(
     }) if apply else None
     if receipt:
         for key, source_receipt in receipt['sources'].items():
-            if source_receipt['status'].startswith('failed_'):
-                source_plans[key]['status'] = source_receipt['status']
+            status = source_receipt['status']
+            if status.startswith('failed_'):
+                source_plans[key]['status'] = status
+            if not (input_json_path or market_input_json_path or status.startswith('skipped')):
+                try:
+                    publish_source_health(key, 'ok' if status in ('live', 'applied') else status,
+                                          attempted_at, effective_until or today, env_file)
+                except Exception:
+                    source_receipt['health_published'] = False
+                else:
+                    source_receipt['health_published'] = True
 
     combined_records = legacy_plan['records'] + market_plan['records']
     combined_records.sort(key=lambda row: (row['report_date'], row['manager_wecom_id']))
@@ -1265,6 +1301,8 @@ def main(argv=None):
         print('预览完成，未写库（手填金额不会写入 wecom_deals 或 report_deals）')
     failed = [f'{key}={item["status"]}' for key, item in plan['sources'].items()
               if item['status'].startswith('failed_')]
+    if receipt and any(item.get('health_published') is False for item in receipt['sources'].values()):
+        failed.append('状态回执写入失败')
     if failed:
         print('分源失败：' + '，'.join(failed), file=sys.stderr)
         return 1

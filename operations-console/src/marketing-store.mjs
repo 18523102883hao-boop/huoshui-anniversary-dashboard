@@ -25,13 +25,17 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
 
   function insert(collection, doc, prefix) {
     const id = doc.id || newId(prefix);
+    const conflict = db[collection].some((row) => row.id === id ||
+      (collection === 'topics' && doc.platform_item_id && row.platform === doc.platform && row.platform_item_id === doc.platform_item_id));
+    if (conflict) throw new StoreError('CONFLICT', '数据已存在', 409);
     const record = { ...clone(doc), id };
     db[collection].push(record);
     return clone(record);
   }
-  function update(collection, id, doc) {
+  function update(collection, id, doc, expected) {
     const index = db[collection].findIndex((item) => String(item.id) === String(id));
     if (index < 0) return null;
+    if (expected && Object.entries(expected).some(([key, value]) => JSON.stringify(db[collection][index][key] ?? null) !== JSON.stringify(value))) return null;
     const next = { ...db[collection][index], ...clone(doc), id: db[collection][index].id };
     db[collection][index] = next;
     return clone(next);
@@ -63,7 +67,7 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
       return found ? clone(found) : null;
     },
     createTopic: (doc) => insert('topics', doc, 'mt'),
-    updateTopic: (id, doc) => update('topics', id, doc),
+    updateTopic: (id, doc, expected) => update('topics', id, doc, expected),
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),

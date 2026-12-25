@@ -236,6 +236,9 @@ class TestSyncManagerReports(unittest.TestCase):
         env = mock.patch.dict(os.environ, {'MARKET_REPORT_MAP_JSON': json.dumps(MARKET_MAP)})
         env.start()
         self.addCleanup(env.stop)
+        publisher = mock.patch.object(mod, 'publish_source_health')
+        self.health_publisher = publisher.start()
+        self.addCleanup(publisher.stop)
 
     def _market_row(self, **overrides):
         row = {
@@ -438,15 +441,18 @@ class TestSyncManagerReports(unittest.TestCase):
         self.assertEqual(write.call_args.args[0][0]['manager_wecom_id'], MARKET_USER)
         legacy.assert_not_called()
 
-    def test_legacy_read_failure_is_explicit(self):
+    def test_legacy_read_failure_does_not_block_market(self):
         with (
             mock.patch.object(mod, 'query_manager_rows', side_effect=RuntimeError('CLI timeout')),
-            mock.patch.object(mod, 'query_market_rows') as q_market,
+            mock.patch.object(mod, 'query_market_rows', return_value=[self._market_row()]) as market,
+            mock.patch.object(mod, 'apply_via_rpc', return_value={'upserted': 1}),
         ):
-            with self.assertRaises(RuntimeError) as ctx2:
-                mod.run_sync(days=7, until_date=date(2026, 12, 24), apply=False)
-        self.assertIn('原有经理日报源读取失败', str(ctx2.exception))
-        q_market.assert_not_called()
+            plan, receipt = mod.run_sync(until_date=date(2026, 12, 24), apply=True, market_docid=MARKET_DOC)
+        self.assertEqual(plan['sources']['legacy']['status'], 'failed_read')
+        self.assertEqual(receipt['sources']['market']['status'], 'applied')
+        market.assert_called_once()
+        self.assertEqual([(call.args[0], call.args[1]) for call in self.health_publisher.call_args_list],
+                         [('legacy', 'failed_read'), ('market', 'ok')])
 
     def test_cli_offline_dual_source_summary_redacted(self):
         legacy_rows = [{

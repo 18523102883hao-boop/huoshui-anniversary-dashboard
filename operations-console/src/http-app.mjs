@@ -33,7 +33,7 @@ import {
   clipText, MARKETING_AI_BRIDGE_TIMEOUT_MS, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_BODY_MD_MAX,
   MARKETING_AI_DETAIL_MAX, MARKETING_AI_TEMPLATE_PREFIX, MARKETING_AI_FALLBACK_LABEL
 } from './marketing-ai-core.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
 import { parseScore, ScoreError, validateStatus } from './score-core.mjs';
 import { PROJECTS, getProject, isProjectHidden, projectGroups, unitLabel } from './projects.mjs';
@@ -2057,7 +2057,6 @@ export function createHandler({ store, initError = null, config = {} }) {
     const summaries = [];
     let imported = 0;
     let existingCount = 0;
-    let pendingVerify = 0;
     const seen = new Set();
     for (const raw of rawItems) {
       const itemId = truncateDouyinText(raw?.itemId ?? raw?.platform_item_id, 120);
@@ -2071,30 +2070,49 @@ export function createHandler({ store, initError = null, config = {} }) {
       const likes = sanitizeDouyinCount(raw?.likes);
       const collects = sanitizeDouyinCount(raw?.collects);
       const commentsCount = sanitizeDouyinCount(raw?.comments);
+      async function resyncExisting(first) {
+        let existing = first;
+        // The database compares the capture snapshot so resync cannot clobber a concurrent edit.
+        for (let attempt = 0; attempt < 4 && existing; attempt += 1) {
+          if (!canActorViewMarketingItem(actor, existing, 'business_line')) return;
+          const capturedByStaff = existing.author_fans != null || existing.evidence_note !== DOUYIN_EVIDENCE_NOTE;
+          const history = [...(existing.count_history || []), {
+            captured_at: capturedByStaff ? nowIso : existing.captured_at,
+            captured_by: capturedByStaff ? actor.id : existing.captured_by,
+            captured_by_name: capturedByStaff ? actor.name : existing.captured_by_name,
+            author_fans: capturedByStaff ? null : existing.author_fans,
+            likes: capturedByStaff ? likes : existing.likes,
+            collects: capturedByStaff ? collects : existing.collects,
+            comments_count: capturedByStaff ? commentsCount : existing.comments_count,
+            evidence_note: capturedByStaff ? DOUYIN_EVIDENCE_NOTE : existing.evidence_note
+          }];
+          const nextLikes = likes ?? existing.likes ?? null;
+          const nextPublishDate = existing.publish_date || publishDate;
+          const patch = capturedByStaff ? {} : {
+            likes: nextLikes, collects: collects ?? existing.collects, comments_count: commentsCount ?? existing.comments_count,
+            ...(existing.publish_date ? {} : { publish_date: publishDate }),
+            ...(existing.source_url ? {} : { source_url: sourceUrl }),
+            ...stripGateThresholds(evaluateLowFan({ authorFans: null, likes: nextLikes, publishDate: nextPublishDate }, scoring, nowMs))
+          };
+          const expected = Object.fromEntries(['author_fans', 'evidence_note', 'business_line', 'count_history', 'updated_at']
+            .map((key) => [key, existing[key] ?? null]));
+          const updated = await marketingStore.updateTopic(existing.id, {
+            ...patch, count_history: history.slice(-20), updated_at: nowIso
+          }, expected);
+          if (updated) {
+            if (!canActorViewMarketingItem(actor, updated, 'business_line')) return;
+            existingCount += 1;
+            summaries.push({ itemId, title: updated.title || title, action: 'existing', topicId: updated.id,
+              lowFanStatus: updated.low_fan_status, lowFanLabel: updated.low_fan_label });
+            return;
+          }
+          existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+        }
+        throw new StoreError('CONFLICT', '选题正被更新，请重新同步', 409);
+      }
       const existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
       if (existing) {
-        const history = [...(existing.count_history || [])];
-        history.push({
-          captured_at: existing.captured_at, captured_by: existing.captured_by, captured_by_name: existing.captured_by_name,
-          author_fans: existing.author_fans, likes: existing.likes, collects: existing.collects,
-          comments_count: existing.comments_count, evidence_note: existing.evidence_note
-        });
-        const nextLikes = likes ?? existing.likes ?? null;
-        const nextCollects = collects ?? existing.collects ?? null;
-        const nextComments = commentsCount ?? existing.comments_count ?? null;
-        const nextPublishDate = existing.publish_date || publishDate;
-        const gate = stripGateThresholds(evaluateLowFan({ authorFans: existing.author_fans ?? null, likes: nextLikes, publishDate: nextPublishDate }, scoring, nowMs));
-        const updated = await marketingStore.updateTopic(existing.id, {
-          likes: nextLikes, collects: nextCollects, comments_count: nextComments,
-          ...(existing.publish_date ? {} : { publish_date: publishDate }),
-          ...(existing.source_url ? {} : { source_url: sourceUrl }),
-          ...gate, count_history: history.slice(-20), updated_at: nowIso
-        });
-        existingCount += 1;
-        summaries.push({
-          itemId, title: existing.title || title, action: 'existing', topicId: existing.id,
-          lowFanStatus: updated?.low_fan_status || gate.low_fan_status, lowFanLabel: updated?.low_fan_label || gate.low_fan_label
-        });
+        await resyncExisting(existing);
         continue;
       }
       const input = {
@@ -2106,11 +2124,20 @@ export function createHandler({ store, initError = null, config = {} }) {
       const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
       const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
       const doc = { ...validated, ...gate, count_history: [], created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
-      const created = await marketingStore.createTopic(doc);
+      let created;
+      try {
+        created = await marketingStore.createTopic(doc);
+      } catch (error) {
+        if (error?.code !== 'CONFLICT') throw error;
+        const winner = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+        if (!winner) throw error;
+        await resyncExisting(winner);
+        continue;
+      }
       imported += 1;
-      if (gate.low_fan_status === 'pending_verify') pendingVerify += 1;
       summaries.push({ itemId, title: created?.title || title, action: 'imported', topicId: created?.id || '', lowFanStatus: gate.low_fan_status, lowFanLabel: gate.low_fan_label });
     }
+    const pendingVerify = summaries.filter((item) => item.lowFanStatus === 'pending_verify').length;
     return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, items: summaries };
   }
 
@@ -2223,6 +2250,20 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
     if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权为该选题生成宣传任务', 403);
     const input = payload && typeof payload === 'object' ? payload : {};
+    const requestId = input.request_id;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId))) {
+      throw badRequest('草稿请求标识无效', 'request_id');
+    }
+    // Derive a stable primary key shared by all BFF instances for a single user action.
+    const digest = requestId && createHash('sha256')
+      .update(JSON.stringify(['marketing-task-draft', actor.id, topic.id, requestId.toLowerCase()])).digest('hex');
+    const draftId = digest
+      ? `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
+      : randomUUID();
+    if (requestId) {
+      const saved = await marketingStore.getTask(draftId);
+      if (saved) return { task: await enrichMarketingTask(actor, saved) };
+    }
     const department = String(input.department ?? '').trim();
     if (!department) throw badRequest('请选择部门', 'department');
     if (!BUSINESS_LINES.includes(department)) throw badRequest('部门仅支持 huiji / yongxun / general', 'department');
@@ -2259,12 +2300,20 @@ export function createHandler({ store, initError = null, config = {} }) {
     await validateTaskReferences(fields);
     const nowIso = new Date(nowMs).toISOString();
     const doc = {
-      ...fields, id: randomUUID(), status: 'draft',
+      ...fields, id: draftId, status: 'draft',
       submit_note: '', evidence: '', submitted_by: null, submitted_by_name: '', submitted_at: null,
       review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
       created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
     };
-    return { task: await enrichMarketingTask(actor, await marketingStore.createTask(doc)) };
+    try {
+      return { task: await enrichMarketingTask(actor, await marketingStore.createTask(doc)) };
+    } catch (error) {
+      if (requestId && error?.code === 'CONFLICT') {
+        const saved = await marketingStore.getTask(draftId);
+        if (saved) return { task: await enrichMarketingTask(actor, saved) };
+      }
+      throw error;
+    }
   }
 
   /* --------------------------- 静态资源 --------------------------- */

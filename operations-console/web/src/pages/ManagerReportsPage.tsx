@@ -59,6 +59,13 @@ function shortDate(iso: string): string {
  * - 市场部日报仅做提交/TDL/内容展示，不参与销售业绩核账，空销售额字段不误报 0/NaN
  * - 严禁出现趋势图、总分/红黑榜、评论区/已读回执、首屏长文、自动对齐/自动扣分、筛选器/导出模板
  */
+function reportSourceNotice(health: ManagerCardItem['sourceHealth']) {
+  if (!health) return '同步状态待核';
+  const label = { fresh: '同步正常', stale: '同步数据陈旧', degraded: '同步失败',
+    not_configured: '同步源未接续', unknown: '同步状态待核' }[health.status];
+  return `${label} · 最近成功同步 ${health.syncedAt ? formatSyncTime(health.syncedAt) : '暂无记录'}`;
+}
+
 export default function ManagerReportsPage() {
   const toast = useToast();
   const [data, setData] = useState<ManagerReportsOverview | null>(null);
@@ -266,9 +273,10 @@ export default function ManagerReportsPage() {
             const missingLabel = mgr.submission.missingRecent5d.length > 0
               ? `近 5 日缺 ${mgr.submission.missingRecent5d.map(shortDate).join('/')}`
               : '近 5 日无缺交';
-            const submissionText = mgr.submission.latestReportDate
-              ? `${shortDate(mgr.submission.latestReportDate)} 已交 · ${missingLabel}`
-              : `暂未交报 · ${missingLabel}`;
+            const sourceFresh = mgr.sourceHealth?.status === 'fresh';
+            const submissionText = sourceFresh
+              ? (mgr.submission.latestReportDate ? `${shortDate(mgr.submission.latestReportDate)} 已交 · ${missingLabel}` : `暂未交报 · ${missingLabel}`)
+              : (mgr.submission.latestReportDate ? `已入库至 ${shortDate(mgr.submission.latestReportDate)}` : '尚无已入库日报');
             return (
               <article key={mgr.dept} className={`mgr-card ${theme}`} data-testid={`mgr-card-${theme}`}>
                 <div className="mgr-head">
@@ -276,11 +284,12 @@ export default function ManagerReportsPage() {
                     <span className={`mgr-dept-chip ${theme}`}>{mgr.dept}</span>
                     <span className="mgr-name">{mgr.managerName}</span>
                   </div>
-                  <span className={`mgr-sub-badge ${!mgr.submission.submittedYesterday || mgr.submission.missingRecent5d.length > 0 ? 'warn' : ''}`}>
+                  <span className={`mgr-sub-badge ${!sourceFresh || !mgr.submission.submittedYesterday || mgr.submission.missingRecent5d.length > 0 ? 'warn' : ''}`}>
                     {submissionText}
                   </span>
                 </div>
 
+                <p className={sourceFresh ? "mgr-m-muted" : "field-error"}>{reportSourceNotice(mgr.sourceHealth)}</p>
                 <div className="mgr-slot-list">
                   <div className="mgr-slot-k">近 3 天工作类型</div>
                   <div className="mgr-slot-v mgr-wt-pills">
@@ -364,7 +373,7 @@ export default function ManagerReportsPage() {
                   </div>
                 ) : null}
 
-                <div className="mgr-ask-box">
+                {sourceFresh ? <div className="mgr-ask-box">
                   <div className="mgr-ask-quote">{mgr.copyablePrompt}</div>
                   <button
                     type="button"
@@ -374,7 +383,7 @@ export default function ManagerReportsPage() {
                     <Copy size={13} />
                     复制问话
                   </button>
-                </div>
+                </div> : null}
               </article>
             );
           })}
@@ -385,9 +394,11 @@ export default function ManagerReportsPage() {
       <div className="mgr-mobile-only mgr-mobile-stack">
         {data.managers.map((mgr) => {
           const theme = deptTheme(mgr.dept);
-          const submitShort = mgr.submission.missingRecent5d.length > 0
-            ? `缺 ${mgr.submission.missingRecent5d.map(shortDate).join('/')}`
-            : (mgr.submission.latestReportDate ? `${shortDate(mgr.submission.latestReportDate)} 已交` : '待交');
+          const sourceFresh = mgr.sourceHealth?.status === 'fresh';
+          const submitShort = sourceFresh
+            ? (mgr.submission.missingRecent5d.length ? `缺 ${mgr.submission.missingRecent5d.map(shortDate).join('/')}`
+              : (mgr.submission.latestReportDate ? `${shortDate(mgr.submission.latestReportDate)} 已交` : '待交'))
+            : (mgr.submission.latestReportDate ? `已入库至 ${shortDate(mgr.submission.latestReportDate)}` : '尚无已入库日报');
           const primaryBanner = mgr.primaryBannerId
             ? data.reconciliation.redBanners.find((b) => b.id === mgr.primaryBannerId) || null
             : null;
@@ -397,6 +408,7 @@ export default function ManagerReportsPage() {
                 <span>{mgr.dept.replace('部', '')} · {mgr.managerName} <span className="mgr-m-muted">｜ {submitShort}</span></span>
                 <span className="mgr-m-muted mgr-m-plan-chip">计划：{mgr.anchoredPlan.summary.slice(0, 8)}</span>
               </div>
+              <p className={sourceFresh ? "mgr-m-muted" : "field-error"}>{reportSourceNotice(mgr.sourceHealth)}</p>
               <button
                 type="button"
                 className={`mgr-m-line2 ${mgr.topAlertTone}`}
@@ -406,10 +418,10 @@ export default function ManagerReportsPage() {
                   else setDrawer({ kind: 'tdl', manager: mgr });
                 }}
               >
-                <span>{mgr.topAlertText}</span>
+                <span>{sourceFresh || mgr.salesReconciled ? mgr.topAlertText : '查看已入库日报'}</span>
                 <span>›</span>
               </button>
-              <div className="mgr-m-line3">
+              {sourceFresh ? <div className="mgr-m-line3">
                 <div>{mgr.copyablePrompt}</div>
                 <button
                   type="button"
@@ -418,7 +430,7 @@ export default function ManagerReportsPage() {
                 >
                   一键复制问{mgr.managerName}
                 </button>
-              </div>
+              </div> : null}
             </article>
           );
         })}

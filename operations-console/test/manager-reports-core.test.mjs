@@ -177,3 +177,21 @@ test('核心聚合：跨日错位、模板目标差、定金剔除、日历锚�
   }
   assert.doesNotMatch(serialized, /\d{11}/, '响应体不得出现任何 11 位连续明文手机号');
 });
+
+test('市场源故障保留旧日报，配置缺失和恢复各自可见', () => {
+  const row = { dept: '市场部', manager_name: '示例市场经理', report_date: '2026-12-20',
+    today_work: '保留日报', synced_at: '2026-12-20T08:00:00+08:00' };
+  const build = (status, through) => buildManagerReportsOverview({
+    asOfDate: '2026-12-22', generatedAt: '2026-12-22T10:00:00+08:00', managerReports: [row],
+    managerReportSourceHealth: { market: { status, last_success_at: through + 'T08:00:00+08:00', success_through_date: through } }
+  });
+  for (const status of ['failed_read', 'not_configured']) {
+    const result = build(status, '2026-12-20');
+    const card = result.managers.find((item) => item.dept === '市场部');
+    assert.equal(card.sourceHealth.status, status === 'failed_read' ? 'degraded' : 'not_configured');
+    assert.equal(card.latestTodayWork, '保留日报');
+    assert.equal(result.freshness.sources.managerReports.status, 'degraded');
+  }
+  assert.equal(build('ok', '2026-12-20').managers.at(-1).sourceHealth.status, 'stale');
+  assert.equal(build('ok', '2026-12-21').managers.at(-1).sourceHealth.status, 'fresh');
+});

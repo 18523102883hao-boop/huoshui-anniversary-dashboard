@@ -765,10 +765,9 @@ function douyinErrorText(error: unknown, fallback: string): string {
   return errorText(error, fallback);
 }
 
-function DouyinFavoritesCard({ data, onChanged, toast }: {
-  data: MarketingBootstrap; onChanged: () => Promise<void> | void; toast: ToastFn;
+function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
+  onChanged: () => Promise<void> | void; onOpenTopic: (id: string) => void; toast: ToastFn;
 }) {
-  void data;
   const [status, setStatus] = useState<MarketingDouyinStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusError, setStatusError] = useState('');
@@ -957,12 +956,14 @@ function DouyinFavoritesCard({ data, onChanged, toast }: {
               <div className="mkt-douyin-result-list">
                 {lastResult.items.slice(0, 6).map((item) => (
                   <span key={item.itemId} className="mkt-douyin-result-item">
-                    {item.action === 'imported' ? '新增' : '已存在'} · {item.title} · {item.lowFanLabel}
+                    <span>{item.action === 'imported' ? '新增' : '已存在'} · {item.title} · {item.lowFanLabel}</span>
+                    {item.topicId && item.lowFanStatus === 'pending_verify'
+                      ? <button type="button" className="mkt-link-btn" onClick={() => onOpenTopic(item.topicId)}>查看待核选题</button> : null}
                   </span>
                 ))}
               </div>
             ) : null}
-            <span className="mkt-caption">已导入选题的粉丝数标为待核（不会判为已核实低粉高赞），可到选题库补充核对。</span>
+            <span className="mkt-caption">待核表示本次处理后仍需人工核对。已有人工核验保留。</span>
           </div>
         ) : null}
       </section>
@@ -970,7 +971,7 @@ function DouyinFavoritesCard({ data, onChanged, toast }: {
         <ModalDialog
           open
           title="绑定我的抖音"
-          description="请使用本人抖音 App 扫描下方二维码并确认授权；二维码仅显示在本页，不写入聊天或日志。"
+          description="请在另一台可信设备上打开本页，由本人用抖音 App 扫码授权。单部手机能否完成本次授权取决于抖音客户端支持。"
           onClose={closeBind}
           width={460}
           footer={<button type="button" className="btn btn-secondary" onClick={closeBind}>关闭</button>}
@@ -1018,8 +1019,8 @@ function DouyinFavoritesCard({ data, onChanged, toast }: {
 
 /* ------------------------------ 工作台 ------------------------------ */
 
-function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig, onChanged, toast }: {
-  data: MarketingBootstrap; onOpenTab: (tab: TabKey) => void; onNewTopic: () => void; onNewTask: () => void; onOpenConfig: () => void;
+function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onOpenConfig, onChanged, toast }: {
+  data: MarketingBootstrap; onOpenTab: (tab: TabKey) => void; onOpenTopic: (id: string) => void; onNewTopic: () => void; onNewTask: () => void; onOpenConfig: () => void;
   onChanged: () => Promise<void> | void; toast: ToastFn;
 }) {
   const { actor, overview, config, meta } = data;
@@ -1033,7 +1034,7 @@ function WorkbenchTab({ data, onOpenTab, onNewTopic, onNewTask, onOpenConfig, on
           <span>当前为{actor.departmentLabel}经理视角：仅显示本部门（{lineLabel(actor.department)}）与通用内容；可对可见的选题/模板/对标/宣传任务点评，不可修改公共库。</span>
         </div>
       ) : null}
-      <DouyinFavoritesCard data={data} onChanged={onChanged} toast={toast} />
+      <DouyinFavoritesCard onChanged={onChanged} onOpenTopic={onOpenTopic} toast={toast} />
       <div className="mkt-kpi-grid">
         <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('topics')}>
           <span>已核实低粉高赞</span>
@@ -1263,6 +1264,8 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
   const [draftBusy, setDraftBusy] = useState(false);
   const [draftError, setDraftError] = useState('');
   const startedRef = useRef(false);
+  const draftAttempt = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const draftInFlight = useRef(false);
 
   async function generate(fallback = false) {
     if (readOnly || loading) return;
@@ -1298,24 +1301,37 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
   }, []);
 
   async function submitDraft() {
-    if (draftBusy) return;
+    if (draftInFlight.current) return;
     if (!draftForm.channel_code) { setDraftError('请选择渠道码'); return; }
+    draftInFlight.current = true;
     setDraftBusy(true);
     setDraftError('');
+    const payload = {
+      department: draftForm.department,
+      ...(draftForm.due_date ? { due_date: draftForm.due_date } : {}),
+      channel_code: draftForm.channel_code,
+      ...(view ? { template_id: view.template.id } : {})
+    };
+    const fingerprint = JSON.stringify(payload);
+    const storageKey = `marketing-draft:${data.actor.id}:${topic.id}:${fingerprint}`;
     try {
-      await marketingApi.generateTaskDraft(topic.id, {
-        department: draftForm.department,
-        ...(draftForm.due_date ? { due_date: draftForm.due_date } : {}),
-        channel_code: draftForm.channel_code,
-        ...(view ? { template_id: view.template.id } : {})
-      });
+      let requestId = draftAttempt.current?.fingerprint === fingerprint ? draftAttempt.current.requestId : '';
+      try { requestId ||= sessionStorage.getItem(storageKey) || ''; } catch { /* session storage unavailable */ }
+      requestId ||= crypto.randomUUID();
+      draftAttempt.current = { fingerprint, requestId };
+      try { sessionStorage.setItem(storageKey, requestId); } catch { /* use the in-memory attempt */ }
+      await marketingApi.generateTaskDraft(topic.id, { ...payload, request_id: requestId });
+      try { sessionStorage.removeItem(storageKey); } catch { /* request already succeeded */ }
+      draftAttempt.current = null;
       toast('宣传任务草稿已生成（待审草稿，未自动下发）', 'success');
       await onChanged();
       onOpenTasks();
       onClose();
     } catch (requestError) {
-      setDraftError(errorText(requestError, '生成宣传任务草稿失败'));
+      const uncertain = requestError instanceof ApiError && (requestError.status === 0 || requestError.status >= 500);
+      setDraftError(uncertain ? '保存结果待确认，请保持当前表单重试。' : errorText(requestError, '生成宣传任务草稿失败'));
     } finally {
+      draftInFlight.current = false;
       setDraftBusy(false);
     }
   }
@@ -1374,7 +1390,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
               </button>
               {!readOnly ? (
                 <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="ai-fallback-btn" onClick={() => void generate(true)}>
-                  使用模板降级继续（非AI）
+                  使用本地模板继续（非AI）
                 </button>
               ) : null}
             </div>
@@ -1400,7 +1416,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
               {meta?.degraded ? (
                 <Badge tone="warn">{meta.degradedLabel || '模板降级（非AI）'}</Badge>
               ) : (
-                <Badge tone="ok">AI 生成{meta?.model ? ` · ${meta.model}` : ''}</Badge>
+                <Badge tone="ok">AI 通用框架{meta?.model ? ` · ${meta.model}` : ''}</Badge>
               )}
               {meta?.referenceTemplateName ? <Badge tone="neutral">参考模板：{meta.referenceTemplateName}</Badge> : null}
               {typeof meta?.elapsedMs === 'number' && meta.elapsedMs > 0 && !meta.degraded ? <Badge tone="neutral">耗时 {(meta.elapsedMs / 1000).toFixed(1)}s</Badge> : null}
@@ -1505,7 +1521,14 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
 
 /* ------------------------------ 选题库 Tab ------------------------------ */
 
-function TopicsTab({ data, onChanged, onOpenTasks, toast }: { data: MarketingBootstrap; onChanged: () => Promise<void> | void; onOpenTasks: () => void; toast: ToastFn }) {
+function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, toast }: {
+  data: MarketingBootstrap; onChanged: () => Promise<void> | void; onOpenTasks: () => void;
+  selectedTopic: string | null; onOpenTopic: (id: string | null) => void; toast: ToastFn;
+}) {
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selectedTopic) toolbarRef.current?.scrollIntoView({ block: 'center' });
+  }, [selectedTopic]);
   const [search, setSearch] = useState('');
   const [gate, setGate] = useState('all');
   const [line, setLine] = useState('all');
@@ -1514,6 +1537,7 @@ function TopicsTab({ data, onChanged, onOpenTasks, toast }: { data: MarketingBoo
   const [editing, setEditing] = useState<MarketingTopic | null>(null);
   const [aiTopic, setAiTopic] = useState<MarketingTopic | null>(null);
   const topics = data.topics.filter((topic) => {
+    if (selectedTopic) return topic.id === selectedTopic;
     if (gate !== 'all' && topic.low_fan_status !== gate) return false;
     if (line !== 'all' && topic.business_line !== line) return false;
     if (status !== 'all' && topic.status !== status) return false;
@@ -1523,9 +1547,10 @@ function TopicsTab({ data, onChanged, onOpenTasks, toast }: { data: MarketingBoo
 
   return (
     <div className="mkt-tab-body">
-      <DouyinFavoritesCard data={data} onChanged={onChanged} toast={toast} />
-      <div className="mkt-toolbar">
+      <DouyinFavoritesCard onChanged={onChanged} onOpenTopic={onOpenTopic} toast={toast} />
+      <div className="mkt-toolbar" ref={toolbarRef}>
         <div className="mkt-toolbar-left">
+          {selectedTopic ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => onOpenTopic(null)}>显示全部选题</button> : null}
           <input className="input mkt-search" placeholder="搜索标题 / 作者 / 备注" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select className="input mkt-filter" value={gate} onChange={(e) => setGate(e.target.value)} aria-label="低粉判定筛选">
             <option value="all">全部判定</option>
@@ -1948,6 +1973,7 @@ export default function MarketingPage() {
     const query = new URLSearchParams(window.location.search).get('tab');
     return TAB_DEFS.some((item) => item.key === query) ? query as TabKey : 'workbench';
   });
+  const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [topicForm, setTopicForm] = useState(false);
   const [taskForm, setTaskForm] = useState<{ presetTemplateId?: string } | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
@@ -2027,7 +2053,7 @@ export default function MarketingPage() {
             role="tab"
             aria-selected={tab === item.key}
             className={`mkt-tab${tab === item.key ? ' active' : ''}`}
-            onClick={() => setTab(item.key)}
+            onClick={() => { setSelectedTopic(null); setTab(item.key); }}
           >
             {item.icon}
             <span>{item.label}</span>
@@ -2040,6 +2066,7 @@ export default function MarketingPage() {
         <WorkbenchTab
           data={data}
           onOpenTab={setTab}
+          onOpenTopic={(id) => { setSelectedTopic(id); setTab('topics'); }}
           onNewTopic={() => setTopicForm(true)}
           onNewTask={() => setTaskForm({})}
           onOpenConfig={() => setConfigOpen(true)}
@@ -2047,7 +2074,7 @@ export default function MarketingPage() {
           toast={toast}
         />
       ) : null}
-      {tab === 'topics' ? <TopicsTab data={data} onChanged={onChanged} onOpenTasks={() => setTab('tasks')} toast={toast} /> : null}
+      {tab === 'topics' ? <TopicsTab data={data} selectedTopic={selectedTopic} onOpenTopic={setSelectedTopic} onChanged={onChanged} onOpenTasks={() => setTab('tasks')} toast={toast} /> : null}
       {tab === 'benchmarks' ? <BenchmarksTab data={data} onChanged={onChanged} toast={toast} /> : null}
       {tab === 'templates' ? <TemplatesTab data={data} onChanged={onChanged} toast={toast} onUseTemplate={(templateId) => setTaskForm({ presetTemplateId: templateId })} /> : null}
       {tab === 'tasks' ? <TasksTab data={data} onChanged={onChanged} toast={toast} /> : null}

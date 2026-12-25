@@ -610,6 +610,31 @@ test('一键生成宣传任务草稿：入参校验、字段限制、关联关�
     assert.equal(adminCreated.status, 400);
     assert.equal(adminCreated.body.field, 'topic_id');
 
+    const draftUrl = '/api/marketing/topics/mt_seed_1/generate-task-draft';
+    const intent = { department: 'yongxun', channel_code: 'XHS-ET01',
+      request_id: 'a7ed8a39-cc13-4efd-90d2-6f261dee5b03' };
+    const [first, second] = await Promise.all([marketing, marketing].map(client =>
+      client.request(draftUrl, { method: 'POST', body: intent })));
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.equal(first.body.data.task.id, second.body.data.task.id);
+    const replay = await marketing.request(draftUrl, { method: 'POST', body: intent });
+    assert.equal(replay.body.data.task.id, first.body.data.task.id);
+    const newDraft = await marketing.request(draftUrl, { method: 'POST',
+      body: { ...intent, request_id: 'c3094a43-1cf2-4969-bb63-2c3d367da005' } });
+    assert.notEqual(first.body.data.task.id, newDraft.body.data.task.id);
+
+    const draftPath = `/api/marketing/tasks/${first.body.data.task.id}`;
+    const yongxun = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
+    const huiji = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const published = await marketing.request(draftPath, { method: 'PATCH', body: { action: 'publish' } });
+    assert.equal(published.body.data.task.status, 'open');
+    assert.equal((await huiji.request(draftPath + '/submit', { method: 'POST', body: { submitNote: '越权尝试' } })).status, 403);
+    assert.equal((await yongxun.request(draftPath + '/submit', { method: 'POST', body: { submitNote: '已完成拍摄', evidence: '合成素材' } })).body.data.task.status, 'pending_review');
+    assert.equal((await admin.request(draftPath + '/review', { method: 'POST', body: { decision: 'approve' } })).body.data.task.status, 'done');
+    const postHandoffReplay = await marketing.request(draftUrl, { method: 'POST', body: intent });
+    assert.equal(postHandoffReplay.body.data.task.status, 'done');
+
     // 超长标题/超长模板内容：标题 <=160 且保留前缀，detail <=1000
     const longTitle = '超长选题标题'.repeat(30).slice(0, 160);
     const longTopicRes = await marketing.request('/api/marketing/topics', {
