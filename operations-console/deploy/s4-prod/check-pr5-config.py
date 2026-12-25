@@ -2,8 +2,9 @@
 """PR5 旧配置接续检查。仅解析指定文件，输出检查名称和结果。"""
 import argparse
 import json
+import os
 from pathlib import Path
-import re
+import subprocess
 import sys
 from urllib.parse import urlsplit
 
@@ -28,15 +29,6 @@ def main():
         print('配置文件不可读', file=sys.stderr)
         return 1
 
-    def mappings(module):
-        result = {}
-        for entry in module.get('DOUYIN_ACCOUNT_MAP', '').split(','):
-            parts = re.split(r'[=:]', entry, maxsplit=1)
-            if len(parts) == 2:
-                phone, slot = parts
-                result[re.sub(r'[^0-9]', '', phone)] = slot.strip().lower()
-        return result
-
     def valid_url(value, scheme, loopback=False):
         try:
             url = urlsplit(value)
@@ -47,9 +39,36 @@ def main():
         except ValueError:
             return False
 
-    allowed = {part.strip() for part in douyin.get('DOUYIN_ALLOWED_SLOTS', '').split(',') if part.strip()}
-    old_map, new_map = mappings(previous), mappings(bff)
-    match = all(new_map.get(actor) == slot for actor, slot in old_map.items())
+    parser_dir = HERE / 'local/douyin-config'
+    if not parser_dir.is_dir():
+        parser_dir = HERE.parents[1] / 'src'
+    try:
+        parsed = subprocess.run(
+            ['node', '--input-type=module', '-e', """
+                import { readFileSync } from 'node:fs';
+                import { inspectDouyinAccountMap, SLOT_PATTERN } from './douyin-core.mjs';
+                const { previous, candidate, slots, defaultSlot } = JSON.parse(readFileSync(0, 'utf8'));
+                const old = inspectDouyinAccountMap(previous);
+                const next = inspectDouyinAccountMap(candidate);
+                const allowed = new Set(slots.split(',').map(value => value.trim()).filter(Boolean));
+                const ok = old.entries.size > 0 && next.entries.size > 0
+                    && !old.invalid && !next.invalid && !old.conflicts && !next.conflicts
+                    && [...old.entries].every(([phone, slot]) => next.entries.get(phone) === slot)
+                    && [...next.entries.values()].every(slot => allowed.has(slot))
+                    && [...allowed].every(slot => SLOT_PATTERN.test(slot))
+                    && allowed.has(defaultSlot);
+                process.exitCode = ok ? 0 : 1;
+            """],
+            cwd=parser_dir, env={"PATH": os.environ.get("PATH", os.defpath)}, input=json.dumps({
+                'previous': previous.get('DOUYIN_ACCOUNT_MAP', ''),
+                'candidate': bff.get('DOUYIN_ACCOUNT_MAP', ''),
+                'slots': douyin.get('DOUYIN_ALLOWED_SLOTS', ''),
+                'defaultSlot': douyin.get('DOUYIN_DEFAULT_SLOT', ''),
+            }), text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        mapping_ready = parsed.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        mapping_ready = False
     token = bff.get('MARKETING_AI_BRIDGE_TOKEN', '')
     try:
         # Use the named file only. Inherited environment cannot make a missing setting pass.
@@ -61,10 +80,7 @@ def main():
     except (TypeError, ValueError):
         market_ready = False
     checks = {
-        'douyin_slots': bool(old_map and new_map and match and allowed and set(new_map.values()) <= allowed
-                            and douyin.get('DOUYIN_DEFAULT_SLOT') in allowed
-                            and valid_url(bff.get('DOUYIN_BRIDGE_URL', ''), 'http', loopback=True)
-                            and all(re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,31}', slot) for slot in allowed)),
+        'douyin_slots': mapping_ready and valid_url(bff.get('DOUYIN_BRIDGE_URL', ''), 'http', loopback=True),
         'market_reports': market_ready,
         'marketing_ai': (bff.get('MARKETING_AI_EGRESS_APPROVED') == ai.get('MARKETING_AI_EGRESS_APPROVED') == 'true'
                          and bool(token) and token == ai.get('MARKETING_AI_BRIDGE_TOKEN')

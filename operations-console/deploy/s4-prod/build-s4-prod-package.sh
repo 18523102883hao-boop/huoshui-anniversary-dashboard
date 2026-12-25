@@ -76,6 +76,10 @@ cp -p "$script_dir/install-local-runtime.sh" "$out/install-local-runtime.sh"
 cp -p "$script_dir/mint-advisor-bridge-token.mjs" "$out/mint-advisor-bridge-token.mjs"
 cp -p "$script_dir/RUNBOOK.md" "$out/RUNBOOK.md"
 cp -p "$script_dir/check-pr5-config.py" "$out/check-pr5-config.py"
+mkdir -p "$out/local/douyin-config"
+for source in douyin-core.mjs auth-core.mjs store-utils.mjs; do
+  cp -p "$ops_dir/src/$source" "$out/local/douyin-config/$source"
+done
 cp -p "$script_dir"/db/0*.sql "$out/db/"
 cp -p "$sync_sql_src" "$out/db/06-sync-least-privilege.sql"
 cp -p "$deals_sql_src" "$out/db/10-sync-deals-upsert.sql"

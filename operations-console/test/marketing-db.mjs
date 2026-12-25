@@ -116,7 +116,7 @@ function buildAuthSeed() {
   };
   return seed;
 }
-async function startServer() {
+async function startServer(marketingAiBridge = null) {
   const store = createMemoryStore(buildAuthSeed());
   const marketingStore = createMarketingPostgrestStore({
     baseUrl: 'https://example.supabase.co', apiKey: EXPECTED_API_KEY, token: EXPECTED_TOKEN,
@@ -128,7 +128,7 @@ async function startServer() {
       secret: 'test-marketing-persistence-secret', pepper: '',
       staticDir: join(ROOT, 'dist-web'), performanceDir: join(ROOT, 'performance'),
       marketingPhones: ['13800000006'], managerDepartments: '13800000004=huiji,13800000005=yongxun',
-      localPublicMount: true, sessionCacheTtlMs: 0, marketingStore, now: () => NOW_MS
+      localPublicMount: true, sessionCacheTtlMs: 0, marketingStore, marketingAiBridge, now: () => NOW_MS
     }
   });
   const server = createServer(handler);
@@ -190,6 +190,9 @@ try {
   const rollbackSql = await readFile(new URL('../deploy/marketing-rollback.sql', import.meta.url), 'utf8');
 
   /* ============================== 1. 迁移幂等 ============================== */
+  if (process.env.LEGACY_MARKETING_SQL) {
+    await db.exec(await readFile(process.env.LEGACY_MARKETING_SQL, 'utf8'));
+  }
   await db.exec(migrationSql);
   await db.exec(migrationSql);
   check('migration_idempotent_twice', true);
@@ -541,6 +544,50 @@ try {
     check('restart_export_includes_persisted', bundle.topics.some((item) => item.id === ids.pendingId) && bundle.scoring_config.thresholds.likesMin === 1000 && bundle.channels.length === 7);
   } finally {
     await srv2.close();
+  }
+
+  // Independent BFF handlers share only the existing database primary key.
+  let arrivals = 0;
+  let release;
+  const ready = new Promise((resolve) => { release = resolve; });
+  const timeout = setTimeout(release, 5000);
+  const bridge = { async generate() {
+    arrivals += 1;
+    if (arrivals === 2) release();
+    await ready;
+    return { result: { hook3s: ['合成开场'], structure: ['结构'], douyinScript: { oralScript: '口播' } } };
+  } };
+  const a = await startServer(bridge);
+  const b = await startServer(bridge);
+  try {
+    const marketing = await loginClient(a.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(b.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const path = '/api/marketing/topics/mt_seed_1/ai-breakdown';
+    const [first, second] = await Promise.all([marketing, admin].map(client => client.request(path, { method: 'POST', body: {} })));
+    check('ai_two_workers_reach_bridge', arrivals === 2);
+    check('ai_two_workers_return_same_saved_template', first.status === 200 && second.status === 200
+      && first.body.data.template.id === second.body.data.template.id);
+    const rows = await sql("SELECT * FROM marketing_private.marketing_templates WHERE source_asset = 'topic:mt_seed_1'");
+    check('ai_two_workers_insert_once', rows.length === 1);
+    const replay = await admin.request(path, { method: 'POST', body: {} });
+    check('ai_retry_reuses_saved_after_response_loss', replay.body.data.template.id === rows[0].id && arrivals === 2);
+
+    for (const id of ['ml_history_first', 'ml_history_second']) {
+      await withRole('marketing_bff', () => sql("SELECT public.marketing_create('templates', $1::jsonb)", [
+        JSON.stringify({ id, name: 'AI拆解·历史模板', source_asset: 'topic:mt_seed_2', body_md: id,
+          structure: rows[0].structure })
+      ]));
+    }
+    const redoPath = '/api/marketing/topics/mt_seed_2/ai-breakdown';
+    const redo = await marketing.request(redoPath, { method: 'POST', body: { regenerate: true } });
+    check('ai_explicit_regeneration_updates_legacy_selected_row', redo.status === 200
+      && redo.body.data.updated && redo.body.data.template.id === 'ml_history_first');
+    const history = await sql("SELECT id, body_md FROM marketing_private.marketing_templates WHERE source_asset = 'topic:mt_seed_2' ORDER BY seq");
+    check('ai_existing_duplicate_history_preserved', history.length === 2
+      && history[1].id === 'ml_history_second' && history[1].body_md === 'ml_history_second');
+  } finally {
+    clearTimeout(timeout);
+    await Promise.all([a.close(), b.close()]);
   }
 
   /* ============================== 6. 回滚幂等 + 不影响既有 assessment_* 对象 ============================== */

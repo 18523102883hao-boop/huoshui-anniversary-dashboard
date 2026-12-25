@@ -277,8 +277,9 @@ python3 check-pr5-config.py --previous-bff /private/previous-bff.env \
   --ai-bridge /private/candidate-ai-bridge.env --sync /private/candidate-report-sync.env
 ```
 
-- 抖音保留原 `DOUYIN_ACCOUNT_MAP` 与账户状态目录，在桥端用 `DOUYIN_ALLOWED_SLOTS` 和 `DOUYIN_DEFAULT_SLOT` 显式接续原槽。升级前对照每位员工的已有绑定状态。
+- 预检用 Node 与 BFF 共用解析器，任一旧或新映射有非法条目、规范化后冲突或漏接续即阻断。抖音保留原 `DOUYIN_ACCOUNT_MAP` 与账户状态目录，在桥端用 `DOUYIN_ALLOWED_SLOTS` 和 `DOUYIN_DEFAULT_SLOT` 显式接续原槽。升级前对照每位员工的已有绑定状态。
 - 私有迁移市场日报文档与人员映射到 `WECOM_MARKET_REPORT_DOC_ID`、`MARKET_REPORT_MAP_JSON`，先跑隔离预览。应用升级包 `db/11-manager-report-source-health.sql` 后，验证 writer 可写源级状态、director 可读、经理和匿名均不可读。确认故障、成功零条和恢复都能显示最近成功时间。回填历史窗口用 `--until` 和 `--market-only`，以回执验证幂等；`--skip-market` 仅用于有意暂停该源。
 - AI 要求书面上游授权。获批后在 BFF 和桥写相同的令牌、双端设置批准开关，桥显式设置 HTTPS 上游，BFF 使用回环地址。若未获批，员工仍可在错误提示选本地模板生成，外部模型只生成分类通用框架。
+- AI 首次拆解与普通重试读取同一模板，主动重做更新原记录。并发首存沿用模板主键约束，历史模板和引用保留，无额外 SQL 清理步骤；启用新行为前先确认接流量的 BFF 均已升级。
 - 本检查只核配置文件，运行态还需用授权隔离身份核对桥、旧店员映射、实际读取和持久化。在安装新 BFF 前应用升级包 `db/12-marketing-capture-guard.sql`，确保复采使用原子快照校验。Supabase 生产开关、监视分支/目录及外部监听需要发布所有者独立审计。
 - 若接续验收失败，使用本手册 L2 恢复旧 BFF，恢复私有配置、桥与本机日报运行包原版并验证旧入口。两项 SQL 更新向后兼容，不删除已写日报、草稿或状态表。审批前勿操作生产。

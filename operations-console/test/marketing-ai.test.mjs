@@ -379,7 +379,7 @@ test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin
     assert.equal(JSON.stringify(yongxunTpl.structure.breakdown).length > 0, true);
 
     // 重复生成：更新同一条记录，不产生重复、不改原模板
-    const regenerated = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    const regenerated = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { regenerate: true } });
     assert.equal(regenerated.status, 200);
     assert.equal(regenerated.body.data.updated, true);
     assert.equal(regenerated.body.data.template.id, tpl.id);
@@ -466,7 +466,7 @@ test('AI 通道不可用：默认返回可重试 503；fallback=true 使用确�
     assert.ok(tpl.structure.script.storyboard.length >= 4);
 
     // 确定性：再次降级生成更新同一记录，业务内容完全一致
-    const degradedAgain = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { fallback: true } });
+    const degradedAgain = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { fallback: true, regenerate: true } });
     assert.equal(degradedAgain.status, 200);
     assert.equal(degradedAgain.body.data.updated, true);
     assert.equal(degradedAgain.body.data.template.id, tpl.id);
@@ -507,6 +507,41 @@ test('未配置 AI 桥：拆解默认 503，允许降级时返回模板降级结
     assert.equal(fallback.status, 200);
     assert.equal(fallback.body.data.degraded, true);
     assert.equal(fallback.body.data.meta.mode, 'template_fallback');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('首次并发拆解共用模板，重试读取已提交结果，主动重做更新原模板', async () => {
+  let calls = 0;
+  let fail = true;
+  const srv = await startServer({ configOverrides: {
+    marketingAiBridge: { async generate() {
+      calls += 1;
+      if (fail) throw new Error('synthetic failure');
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return { result: { hook3s: ['开头'], structure: ['结构'], douyinScript: { oralScript: '口播' } } };
+    } }
+  } });
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const path = '/api/marketing/topics/mt_seed_1/ai-breakdown';
+    const generate = (actor, body = {}) => actor.request(path, { method: 'POST', body });
+    assert.equal((await generate(marketing)).status, 503);
+    fail = false;
+    const [a, b] = await Promise.all([generate(marketing), generate(admin)]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    assert.equal(a.body.data.template.id, b.body.data.template.id);
+    assert.equal(calls, 2);
+    const replay = await generate(marketing);
+    assert.equal(replay.body.data.template.id, a.body.data.template.id);
+    assert.equal(calls, 2);
+    const redo = await generate(admin, { regenerate: true });
+    assert.equal(redo.body.data.template.id, a.body.data.template.id);
+    assert.equal(redo.body.data.updated, true);
+    assert.equal(calls, 3);
   } finally {
     await srv.close();
   }

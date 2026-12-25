@@ -23,37 +23,34 @@ export function isValidDouyinSlot(slot) {
  * 支持 "13800000006=sample_market,13800000004=sample_sales" 字符串、数组或 { phone: slot } 对象。
  * 手机号统一 normalizePhone；slot 必须符合安全命名；非法项忽略（不抛错、不打印手机号）。
  */
-export function parseDouyinAccountMap(raw) {
+export function inspectDouyinAccountMap(raw) {
   const entries = new Map();
+  let invalid = 0;
+  let conflicts = 0;
   const put = (key, value) => {
     const phone = normalizePhone(key);
     const slot = String(value ?? '').trim().toLowerCase();
-    if (!phone || !/^\d{6,15}$/.test(phone)) return;
-    if (!isValidDouyinSlot(slot)) return;
+    if (!/^\d{6,15}$/.test(phone) || !isValidDouyinSlot(slot)) { invalid += 1; return; }
+    if (entries.has(phone) && entries.get(phone) !== slot) conflicts += 1;
     entries.set(phone, slot);
   };
-  if (raw instanceof Map) {
-    for (const [key, value] of raw) put(key, value);
-    return entries;
-  }
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      const text = String(item ?? '').trim();
+  if (raw instanceof Map || (raw && typeof raw === 'object' && !Array.isArray(raw))) {
+    for (const [key, value] of raw instanceof Map ? raw : Object.entries(raw)) put(key, value);
+  } else {
+    const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(',');
+    for (const part of parts) {
+      const text = String(part ?? '').trim();
+      if (!text) continue;
       const index = text.search(/[=:]/);
       if (index > 0) put(text.slice(0, index), text.slice(index + 1));
+      else invalid += 1;
     }
-    return entries;
   }
-  if (raw && typeof raw === 'object') {
-    for (const [key, value] of Object.entries(raw)) put(key, value);
-    return entries;
-  }
-  for (const part of String(raw ?? '').split(',')) {
-    const text = part.trim();
-    const index = text.search(/[=:]/);
-    if (index > 0) put(text.slice(0, index), text.slice(index + 1));
-  }
-  return entries;
+  return { entries, invalid, conflicts };
+}
+
+export function parseDouyinAccountMap(raw) {
+  return inspectDouyinAccountMap(raw).entries;
 }
 
 /** 当前 actor 手机号对应的抖音 slot；未配置返回空串 */

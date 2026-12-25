@@ -1267,13 +1267,15 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
   const draftAttempt = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const draftInFlight = useRef(false);
 
-  async function generate(fallback = false) {
+  const failedRegenerate = useRef(false);
+
+  async function generate(fallback = false, regenerate = false) {
     if (readOnly || loading) return;
     setLoading(true);
     setError('');
     setNotice('');
     try {
-      const result = await marketingApi.aiBreakdown(topic.id, fallback ? { fallback: true } : {});
+      const result = await marketingApi.aiBreakdown(topic.id, { ...(fallback ? { fallback: true } : {}), ...(regenerate ? { regenerate: true } : {}) });
       const nextView: AiTemplateView = {
         template: result.template,
         breakdown: result.breakdown,
@@ -1287,6 +1289,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
       toast(result.updated ? 'AI 拆解已更新' : (result.degraded ? '已生成模板降级结果（非AI）' : 'AI 拆解已生成'), result.degraded ? 'info' : 'success');
       await onChanged();
     } catch (requestError) {
+      failedRegenerate.current = regenerate;
       setError(errorText(requestError, 'AI 拆解失败，请稍后重试'));
     } finally {
       setLoading(false);
@@ -1350,7 +1353,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
       footer={<>
         <button type="button" className="btn btn-secondary" onClick={onClose}>关闭</button>
         {activeView && !readOnly && !loading ? (
-          <button type="button" className="btn btn-secondary" data-testid="ai-regenerate-btn" disabled={loading} onClick={() => void generate(false)}>
+          <button type="button" className="btn btn-secondary" data-testid="ai-regenerate-btn" disabled={loading} onClick={() => void generate(false, true)}>
             <RefreshCw size={14} />重新生成
           </button>
         ) : null}
@@ -1385,11 +1388,11 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
             <div className="mkt-ai-error-head"><AlertTriangle size={16} /><strong>AI 拆解未完成</strong></div>
             <p>{error}</p>
             <div className="mkt-ai-error-actions">
-              <button type="button" className="btn btn-primary mkt-btn-sm" data-testid="ai-retry-btn" onClick={() => void generate(false)}>
+              <button type="button" className="btn btn-primary mkt-btn-sm" data-testid="ai-retry-btn" onClick={() => void generate(false, failedRegenerate.current)}>
                 <RefreshCw size={13} />重试
               </button>
               {!readOnly ? (
-                <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="ai-fallback-btn" onClick={() => void generate(true)}>
+                <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="ai-fallback-btn" onClick={() => void generate(true, failedRegenerate.current)}>
                   使用本地模板继续（非AI）
                 </button>
               ) : null}
@@ -1401,7 +1404,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
           <div className="mkt-ai-warn" role="status" data-testid="ai-degraded-notice">
             <AlertTriangle size={14} /><span>{notice}</span>
             {!readOnly ? (
-              <button type="button" className="mkt-link-btn" disabled={loading} onClick={() => void generate(false)}>重试 AI 生成</button>
+              <button type="button" className="mkt-link-btn" disabled={loading} onClick={() => void generate(false, true)}>重试 AI 生成</button>
             ) : null}
           </div>
         ) : null}

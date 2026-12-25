@@ -100,9 +100,29 @@ async function main() {
     assert.equal(await page.locator('.mkt-douyin-card').count(), 1, '抖音收藏卡应保留');
     assert.equal(await page.locator('.mkt-tab').count(), 6, '营销中心 6 栏应保留');
 
-    // 1) 点击「AI 拆解」→ 出结果
-    await page.locator('[data-testid="ai-breakdown-btn"]').first().click();
-    await page.waitForSelector('[data-testid="ai-meta"]', { timeout: 15000 });
+    // 首次并发保存后模拟响应丢失，重试读取已写入的那份模板。
+    let savedBreakdown;
+    let lostResponse = false;
+    await page.route('**/ai-breakdown', async (route) => {
+      if (lostResponse) return route.continue();
+      lostResponse = true;
+      const [browserResponse, concurrentResponse] = await Promise.all([
+        route.fetch({ maxRedirects: 0 }),
+        context.request.post(route.request().url(), { data: {}, maxRedirects: 0 })
+      ]);
+      assert.equal(browserResponse.status(), 200);
+      assert.equal(concurrentResponse.status(), 200);
+      savedBreakdown = (await browserResponse.json()).data.template.id;
+      assert.equal((await concurrentResponse.json()).data.template.id, savedBreakdown);
+      await route.abort();
+    });
+    await page.getByTestId('ai-breakdown-btn').first().click();
+    await page.getByTestId('ai-error').waitFor({ timeout: 15000 });
+    await page.screenshot({ path: join(OUT_DIR, 'desktop-ai-breakdown-retry.png') });
+    const retryResponse = page.waitForResponse(response => response.url().endsWith('/ai-breakdown') && response.ok());
+    await page.getByTestId('ai-retry-btn').click();
+    assert.equal((await (await retryResponse).json()).data.template.id, savedBreakdown);
+    await page.waitForSelector('[data-testid="ai-meta"]');
     await page.waitForSelector('[data-testid="ai-section-hook3s"]');
     const modalText = await page.locator('.modal').innerText();
     for (const expected of ['黄金 3 秒钩子', '内容结构', '为什么有效', '可复制要点', '契合 28 度业务', '合规与隐私提醒', '抖音口播脚本', '抖音分镜表', '小红书改写', '朋友圈文案', 'AI 通用框架']) {
@@ -154,7 +174,13 @@ async function main() {
     await page.waitForSelector('[data-testid="ai-meta"]');
     await page.waitForSelector('[data-testid="ai-regenerate-btn"]');
     assert.equal(await page.locator('[data-testid="ai-loading"]').count(), 0, '已有记录应直接展示，不进入 loading');
-    await page.locator('[data-testid="ai-regenerate-btn"]').click();
+    const redoResponse = page.waitForResponse(response => response.url().endsWith('/ai-breakdown') && response.ok());
+    await page.getByTestId('ai-regenerate-btn').click();
+    const redo = await redoResponse;
+    assert.equal(redo.request().postDataJSON().regenerate, true);
+    const redoData = (await redo.json()).data;
+    assert.equal(redoData.template.id, savedBreakdown);
+    assert.equal(redoData.updated, true);
     await page.waitForSelector('[data-testid="ai-meta"]');
     await page.locator('.modal-footer button', { hasText: /^关闭$/ }).click();
     await page.waitForSelector('.modal', { state: 'detached' });
@@ -268,7 +294,7 @@ async function main() {
     await mobile.close();
 
     assert.deepEqual(errors, [], `页面不应有控制台/运行时错误：${errors.join(' | ')}`);
-    console.log(JSON.stringify({ ok: true, topicCount, topicTitle, screenshots: OUT_DIR, checks: ['ai-breakdown', 'copy-hook3s', 'copy-oralScript', 'copy-storyboard', 'task-draft', 'regenerate', 'mobile-responsive', 'desktop-and-mobile-draft-retry', 'desktop-and-mobile-source-recovery', 'desktop-and-mobile-douyin-resync'] }));
+    console.log(JSON.stringify({ ok: true, topicCount, topicTitle, screenshots: OUT_DIR, checks: ['ai-breakdown-concurrent-and-retry', 'copy-hook3s', 'copy-oralScript', 'copy-storyboard', 'task-draft', 'regenerate', 'mobile-responsive', 'desktop-and-mobile-draft-retry', 'desktop-and-mobile-source-recovery', 'desktop-and-mobile-douyin-resync'] }));
   } finally {
     await browser.close();
   }

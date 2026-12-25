@@ -2142,6 +2142,14 @@ export function createHandler({ store, initError = null, config = {} }) {
   }
 
   /* --------------------------- AI 拆解 → 口播/分镜脚本 → 宣传任务草稿 --------------------------- */
+  const pendingBreakdowns = new Map();
+  function breakdownResponse(template, { updated = false, warning = '' } = {}) {
+    const { breakdown, script, meta } = template.structure;
+    const degraded = meta?.degraded === true;
+    const notice = warning || (degraded ? `本次为${MARKETING_AI_FALLBACK_LABEL}结果，可稍后重新生成` : '');
+    return { template, breakdown, script, meta, updated, degraded, ...(notice ? { warning: notice } : {}) };
+  }
+
   function marketingAiUnavailableError() {
     return new StoreError('MARKETING_AI_UNAVAILABLE', 'AI 通道暂不可用，请稍后重试，或使用模板降级生成', 503);
   }
@@ -2156,12 +2164,36 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
     const input = payload && typeof payload === 'object' ? payload : {};
     const allowFallback = input.fallback === true;
+    const pending = pendingBreakdowns.get(topic.id);
+    if (pending) {
+      try {
+        return await pending.promise;
+      } catch (error) {
+        if (!allowFallback || pending.allowFallback) throw error;
+        if (pendingBreakdowns.get(topic.id) === pending) pendingBreakdowns.delete(topic.id);
+        return marketingTopicAiBreakdown(actor, id, input, nowMs);
+      }
+    }
 
+    const promise = persistMarketingBreakdown(actor, topic, {
+      allowFallback, regenerate: input.regenerate === true, nowMs
+    });
+    const attempt = { promise, allowFallback };
+    pendingBreakdowns.set(topic.id, attempt);
+    try {
+      return await promise;
+    } finally {
+      if (pendingBreakdowns.get(topic.id) === attempt) pendingBreakdowns.delete(topic.id);
+    }
+  }
+
+  async function persistMarketingBreakdown(actor, topic, { allowFallback, regenerate, nowMs }) {
     const templatesAll = await marketingStore.listTemplates();
+    const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
+    if (existingTemplate && !regenerate) return breakdownResponse(existingTemplate);
     const referencePool = templatesAll.filter((item) => item
       && [topic.business_line, 'general'].includes(item.business_line)
       && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX));
-    const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
     const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, templates: referencePool });
 
     let result = null;
@@ -2226,18 +2258,22 @@ export function createHandler({ store, initError = null, config = {} }) {
       status: 'active'
     }, { existing: existingTemplate || null, actor, nowMs });
 
-    let template;
-    let updated = false;
     if (existingTemplate) {
-      template = await marketingStore.updateTemplate(existingTemplate.id, validated);
-      updated = true;
-    } else {
-      template = await marketingStore.createTemplate({ ...validated, created_at: nowIso });
+      const template = await marketingStore.updateTemplate(existingTemplate.id, validated);
+      return breakdownResponse(template, { updated: true, warning });
     }
-    return {
-      template, breakdown: structure.breakdown, script: structure.script, meta: structure.meta,
-      updated, degraded, ...(warning ? { warning } : {})
-    };
+
+    // Existing template PK is the cross-process arbiter. Legacy IDs and duplicate rows stay intact.
+    const id = `ml_ai_${createHash('sha256').update(String(topic.id)).digest('hex')}`;
+    try {
+      const template = await marketingStore.createTemplate({ ...validated, id, created_at: nowIso });
+      return breakdownResponse(template, { warning });
+    } catch (error) {
+      if (error?.code !== 'CONFLICT') throw error;
+      const winner = await marketingStore.getTemplate(id);
+      if (!findAiTemplateForTopic([winner], topic.id)) throw error;
+      return breakdownResponse(winner);
+    }
   }
 
   /**
