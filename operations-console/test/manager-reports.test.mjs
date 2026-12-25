@@ -251,7 +251,13 @@ test('HTTP 8 重硬隔离：401 / 403 / 200 / 参数校验 / 严禁透传敏感�
     const json = JSON.parse(text);
     assert.equal(json.success, true);
     assert.equal(json.data.asOfDate, SYNTHETIC_DEFAULT_DATE);
-    assert.equal(json.data.managers.length, 2);
+    assert.equal(json.data.managers.length, 3);
+    const marketCard = json.data.managers.find((m) => m.dept === '市场部');
+    assert.ok(marketCard);
+    assert.equal(marketCard.managerName, '示例市场经理');
+    assert.equal(marketCard.salesReconciled, false);
+    assert.equal(marketCard.selfReportSummary, null);
+    assert.ok(marketCard.tdlFiveGrid.slots.length === 5);
     for (const forbidden of ['raw_record', 'actor_id', 'manager_wecom_id', '小吃铺', '海外独立站', 'SHOULD_NEVER_LEAK']) {
       assert.equal(text.includes(forbidden), false, forbidden);
     }

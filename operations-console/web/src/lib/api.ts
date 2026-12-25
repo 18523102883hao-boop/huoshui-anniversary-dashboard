@@ -14,7 +14,7 @@ export class ApiError extends Error {
 
 export const UNAUTHORIZED_EVENT = 'coachmate:unauthorized';
 
-function apiUrl(path: string): string {
+export function apiUrl(path: string): string {
   const base = new URL('/assessment/', window.location.origin);
   return new URL(path.replace(/^\//, ''), base).toString();
 }
@@ -44,7 +44,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
 import type {
   AdvisorAskContext, AdvisorAskResponse, AdvisorBriefKind, AdvisorJobView, AdvisorLatestResponse,
-  ManagerReportsOverview, TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
+  ManagerReportsOverview, MarketingBenchmark, MarketingBootstrap, MarketingComment, MarketingCommentListResponse,
+  MarketingAiBreakdownResponse, MarketingKnowledge, MarketingScoringConfig, MarketingTask, MarketingTaskDraftResponse, MarketingTemplate, MarketingTopic,
+  TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
   TvCreateDeviceResponse, TvDeviceItem, TvDevicesResponse, TvSnapshotLite, TvTestCelebrationResponse
 } from './types';
 import type { PerfSnapshot } from './s4-model';
@@ -111,4 +113,40 @@ export const advisorApi = {
   ask: (payload: { question: string; context: AdvisorAskContext; idempotencyKey: string }) =>
     api.post<AdvisorAskResponse>('/api/advisor/ask', payload),
   job: (jobId: string) => api.get<AdvisorJobView>(`/api/advisor/jobs/${encodeURIComponent(jobId)}`)
+};
+
+export const marketingApi = {
+  bootstrap: () => api.get<MarketingBootstrap>('/api/marketing/bootstrap'),
+  createTopic: (payload: Record<string, unknown>) => api.post<{ topic: MarketingTopic; deduped: boolean }>('/api/marketing/topics', payload),
+  updateTopic: (id: string, payload: Record<string, unknown>) => api.patch<{ topic: MarketingTopic }>(`/api/marketing/topics/${encodeURIComponent(id)}`, payload),
+  aiBreakdown: (topicId: string, payload: { fallback?: boolean; regenerate?: boolean } = {}) =>
+    api.post<MarketingAiBreakdownResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/ai-breakdown`, payload),
+  generateTaskDraft: (topicId: string, payload: { department: string; due_date?: string; channel_code: string; template_id?: string; request_id?: string }) =>
+    api.post<MarketingTaskDraftResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/generate-task-draft`, payload),
+  createBenchmark: (payload: Record<string, unknown>) => api.post<{ benchmark: MarketingBenchmark }>('/api/marketing/benchmarks', payload),
+  updateBenchmark: (id: string, payload: Record<string, unknown>) => api.patch<{ benchmark: MarketingBenchmark }>(`/api/marketing/benchmarks/${encodeURIComponent(id)}`, payload),
+  createTemplate: (payload: Record<string, unknown>) => api.post<{ template: MarketingTemplate }>('/api/marketing/templates', payload),
+  updateTemplate: (id: string, payload: Record<string, unknown>) => api.patch<{ template: MarketingTemplate }>(`/api/marketing/templates/${encodeURIComponent(id)}`, payload),
+  createKnowledge: (payload: Record<string, unknown>) => api.post<{ knowledge: MarketingKnowledge }>('/api/marketing/knowledge', payload),
+  updateKnowledge: (id: string, payload: Record<string, unknown>) => api.patch<{ knowledge: MarketingKnowledge }>(`/api/marketing/knowledge/${encodeURIComponent(id)}`, payload),
+  createTask: (payload: Record<string, unknown>) => api.post<{ task: MarketingTask }>('/api/marketing/tasks', payload),
+  updateTask: (id: string, payload: Record<string, unknown>) => api.patch<{ task: MarketingTask }>(`/api/marketing/tasks/${encodeURIComponent(id)}`, payload),
+  submitTask: (id: string, payload: { submitNote: string; evidence: string }) => api.post<{ ok: boolean; task: MarketingTask }>(`/api/marketing/tasks/${encodeURIComponent(id)}/submit`, payload),
+  reviewTask: (id: string, payload: { decision: 'approve' | 'reject'; reviewNote: string }) => api.post<{ ok: boolean; task: MarketingTask }>(`/api/marketing/tasks/${encodeURIComponent(id)}/review`, payload),
+  addComment: (payload: { target_type: string; target_id: string; body: string }) => api.post<{ comment: MarketingComment }>('/api/marketing/comments', payload),
+  listComments: (targetType: string, targetId: string) =>
+    api.get<MarketingCommentListResponse>(`/api/marketing/comments?target_type=${encodeURIComponent(targetType)}&target_id=${encodeURIComponent(targetId)}`),
+  updateScoringConfig: (payload: Record<string, unknown>) => api.patch<{ config: MarketingScoringConfig }>('/api/marketing/scoring-config', payload),
+  createChannel: (payload: Record<string, unknown>) => api.post<{ channel: import('./types').MarketingChannel }>('/api/marketing/channels', payload),
+  updateChannel: (code: string, payload: Record<string, unknown>) => api.patch<{ channel: import('./types').MarketingChannel }>(`/api/marketing/channels/${encodeURIComponent(code)}`, payload),
+  exportUrl: (resource: string, format: 'csv' | 'json') =>
+    apiUrl(`/api/marketing/export?resource=${encodeURIComponent(resource)}&format=${encodeURIComponent(format)}`)
+};
+
+/** 我的抖音收藏：仅操作当前登录人自己的 slot（服务端按 actor 手机号映射，不接受客户端指定他人 slot） */
+export const douyinApi = {
+  status: () => api.get<import('./types').MarketingDouyinStatus>('/api/marketing/douyin/status'),
+  bindBegin: () => api.post<import('./types').MarketingDouyinBindBegin>('/api/marketing/douyin/bind/begin', {}),
+  bindComplete: () => api.post<import('./types').MarketingDouyinBindComplete>('/api/marketing/douyin/bind/complete', {}),
+  syncFavorites: () => api.post<import('./types').MarketingDouyinSyncResult>('/api/marketing/douyin/favorites/sync', {})
 };

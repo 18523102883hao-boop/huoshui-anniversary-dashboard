@@ -43,7 +43,7 @@ export function ChangePasswordModal({ open, onClose, forced = false }: { open: b
     <ModalDialog
       open={open}
       title="修改登录密码"
-      description={forced ? '首次登录必须修改初始密码后才能进入业绩看板。' : '为保障账号安全，建议使用 8 位以上、同时包含字母与数字的密码。'}
+      description={forced ? '首次登录必须修改初始密码后才能进入管理中枢。' : '为保障账号安全，建议使用 8 位以上、同时包含字母与数字的密码。'}
       onClose={onClose}
       width={440}
       dismissible={!forced}

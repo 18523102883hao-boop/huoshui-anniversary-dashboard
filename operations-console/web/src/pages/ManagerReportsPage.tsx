@@ -43,7 +43,8 @@ function formatSyncTime(iso: string | null): string {
   }).format(new Date(ts));
 }
 
-function deptTheme(dept: string): 'swim' | 'sales' {
+function deptTheme(dept: string): 'swim' | 'sales' | 'market' {
+  if (dept.includes('市场')) return 'market';
   return dept.includes('泳训') ? 'swim' : 'sales';
 }
 
@@ -53,10 +54,18 @@ function shortDate(iso: string): string {
 
 /**
  * 总监专属「经理日报 & 管理动作」只读看盘页：
- * - 桌面 4 块：置顶核账红条（最多 3 条）/ 两位经理 5 格对照 / 一线异常归口 / 问经理 1 句话术 + 28 度追办
- * - 手机 390/360px：顶部总入口 + 竖排 2 张 3 行卡 + 红条列表（点击底部 Sheet 展开明细）
+ * - 桌面 4 块：置顶核账红条（最多 3 条）/ 三位经理（泳训/会籍/市场）5 格对照 / 一线异常归口 / 问经理 1 句话术 + 28 度追办
+ * - 手机 390/360px：顶部总入口 + 竖排 3 张 3 行卡 + 红条列表（点击底部 Sheet 展开明细）
+ * - 市场部日报仅做提交/TDL/内容展示，不参与销售业绩核账，空销售额字段不误报 0/NaN
  * - 严禁出现趋势图、总分/红黑榜、评论区/已读回执、首屏长文、自动对齐/自动扣分、筛选器/导出模板
  */
+function reportSourceNotice(health: ManagerCardItem['sourceHealth']) {
+  if (!health) return '同步状态待核';
+  const label = { fresh: '同步正常', stale: '同步数据陈旧', degraded: '同步失败',
+    not_configured: '同步源未接续', unknown: '同步状态待核' }[health.status];
+  return `${label} · 最近成功同步 ${health.syncedAt ? formatSyncTime(health.syncedAt) : '暂无记录'}`;
+}
+
 export default function ManagerReportsPage() {
   const toast = useToast();
   const [data, setData] = useState<ManagerReportsOverview | null>(null);
@@ -109,7 +118,7 @@ export default function ManagerReportsPage() {
   if (loading) {
     return (
       <section className="mgr-page">
-        <SkeletonCards count={2} />
+        <SkeletonCards count={3} />
         <div className="card" style={{ marginTop: 14 }}>
           <SkeletonRows rows={4} />
         </div>
@@ -252,10 +261,10 @@ export default function ManagerReportsPage() {
         )}
       </div>
 
-      {/* 桌面端 ② 两位经理 5 格对照 + ③ 一线异常归口 + ④a 问经理话术 */}
+      {/* 桌面端 ② 三位经理 5 格对照 + ③ 一线异常归口 + ④a 问经理话术 */}
       <div className="mgr-desktop-only">
         <div className="mgr-section-label">
-          <span>两位经理状态对照 · 一线异常归口（已排除经理本人） · 问经理 1 句话术</span>
+          <span>三位经理状态对照（泳训 / 会籍 / 市场）· 一线异常归口（已排除经理本人） · 问经理 1 句话术</span>
           <span>均按日历日期锚定，禁止无日期孤立“明日计划”</span>
         </div>
         <div className="mgr-grid">
@@ -264,9 +273,10 @@ export default function ManagerReportsPage() {
             const missingLabel = mgr.submission.missingRecent5d.length > 0
               ? `近 5 日缺 ${mgr.submission.missingRecent5d.map(shortDate).join('/')}`
               : '近 5 日无缺交';
-            const submissionText = mgr.submission.latestReportDate
-              ? `${shortDate(mgr.submission.latestReportDate)} 已交 · ${missingLabel}`
-              : `暂未交报 · ${missingLabel}`;
+            const sourceFresh = mgr.sourceHealth?.status === 'fresh';
+            const submissionText = sourceFresh
+              ? (mgr.submission.latestReportDate ? `${shortDate(mgr.submission.latestReportDate)} 已交 · ${missingLabel}` : `暂未交报 · ${missingLabel}`)
+              : (mgr.submission.latestReportDate ? `已入库至 ${shortDate(mgr.submission.latestReportDate)}` : '尚无已入库日报');
             return (
               <article key={mgr.dept} className={`mgr-card ${theme}`} data-testid={`mgr-card-${theme}`}>
                 <div className="mgr-head">
@@ -274,11 +284,12 @@ export default function ManagerReportsPage() {
                     <span className={`mgr-dept-chip ${theme}`}>{mgr.dept}</span>
                     <span className="mgr-name">{mgr.managerName}</span>
                   </div>
-                  <span className={`mgr-sub-badge ${!mgr.submission.submittedYesterday || mgr.submission.missingRecent5d.length > 0 ? 'warn' : ''}`}>
+                  <span className={`mgr-sub-badge ${!sourceFresh || !mgr.submission.submittedYesterday || mgr.submission.missingRecent5d.length > 0 ? 'warn' : ''}`}>
                     {submissionText}
                   </span>
                 </div>
 
+                <p className={sourceFresh ? "mgr-m-muted" : "field-error"}>{reportSourceNotice(mgr.sourceHealth)}</p>
                 <div className="mgr-slot-list">
                   <div className="mgr-slot-k">近 3 天工作类型</div>
                   <div className="mgr-slot-v mgr-wt-pills">
@@ -326,29 +337,35 @@ export default function ManagerReportsPage() {
                   </div>
                 </div>
 
-                <div className="mgr-alerts-strip">
-                  <button
-                    type="button"
-                    className={`mgr-alert-btn ${mgr.frontlineAlerts.missedYesterday.length > 0 ? 'warm' : ''}`}
-                    onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
-                  >
-                    一线昨日漏报 <strong className="tabular">{mgr.frontlineAlerts.missedYesterday.length} 人</strong> ›
-                  </button>
-                  <button
-                    type="button"
-                    className={`mgr-alert-btn ${mgr.frontlineAlerts.zeroDealStreak3d.length > 0 ? 'hot' : ''}`}
-                    onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
-                  >
-                    连续 0 单 ≥3 天 <strong className="tabular">{mgr.frontlineAlerts.zeroDealStreak3d.length} 人</strong> ›
-                  </button>
-                  <button
-                    type="button"
-                    className={`mgr-alert-btn ${mgr.frontlineAlerts.highActivityLowSales.length > 0 ? 'warm' : ''}`}
-                    onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
-                  >
-                    高过程低成交 <strong className="tabular">{mgr.frontlineAlerts.highActivityLowSales.length} 人</strong> ›
-                  </button>
-                </div>
+                {mgr.salesReconciled ? (
+                  <div className="mgr-alerts-strip">
+                    <button
+                      type="button"
+                      className={`mgr-alert-btn ${mgr.frontlineAlerts.missedYesterday.length > 0 ? 'warm' : ''}`}
+                      onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
+                    >
+                      一线昨日漏报 <strong className="tabular">{mgr.frontlineAlerts.missedYesterday.length} 人</strong> ›
+                    </button>
+                    <button
+                      type="button"
+                      className={`mgr-alert-btn ${mgr.frontlineAlerts.zeroDealStreak3d.length > 0 ? 'hot' : ''}`}
+                      onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
+                    >
+                      连续 0 单 ≥3 天 <strong className="tabular">{mgr.frontlineAlerts.zeroDealStreak3d.length} 人</strong> ›
+                    </button>
+                    <button
+                      type="button"
+                      className={`mgr-alert-btn ${mgr.frontlineAlerts.highActivityLowSales.length > 0 ? 'warm' : ''}`}
+                      onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}
+                    >
+                      高过程低成交 <strong className="tabular">{mgr.frontlineAlerts.highActivityLowSales.length} 人</strong> ›
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mgr-slot-v muted mgr-non-sales-note">
+                    市场部日报仅做提交 / TDL / 项目内容跟踪，不参与销售业绩与一线漏斗核账。
+                  </div>
+                )}
 
                 {mgr.selfReportSummary ? (
                   <div className="mgr-self-line tabular">
@@ -356,7 +373,7 @@ export default function ManagerReportsPage() {
                   </div>
                 ) : null}
 
-                <div className="mgr-ask-box">
+                {sourceFresh ? <div className="mgr-ask-box">
                   <div className="mgr-ask-quote">{mgr.copyablePrompt}</div>
                   <button
                     type="button"
@@ -366,7 +383,7 @@ export default function ManagerReportsPage() {
                     <Copy size={13} />
                     复制问话
                   </button>
-                </div>
+                </div> : null}
               </article>
             );
           })}
@@ -377,9 +394,11 @@ export default function ManagerReportsPage() {
       <div className="mgr-mobile-only mgr-mobile-stack">
         {data.managers.map((mgr) => {
           const theme = deptTheme(mgr.dept);
-          const submitShort = mgr.submission.missingRecent5d.length > 0
-            ? `缺 ${mgr.submission.missingRecent5d.map(shortDate).join('/')}`
-            : (mgr.submission.latestReportDate ? `${shortDate(mgr.submission.latestReportDate)} 已交` : '待交');
+          const sourceFresh = mgr.sourceHealth?.status === 'fresh';
+          const submitShort = sourceFresh
+            ? (mgr.submission.missingRecent5d.length ? `缺 ${mgr.submission.missingRecent5d.map(shortDate).join('/')}`
+              : (mgr.submission.latestReportDate ? `${shortDate(mgr.submission.latestReportDate)} 已交` : '待交'))
+            : (mgr.submission.latestReportDate ? `已入库至 ${shortDate(mgr.submission.latestReportDate)}` : '尚无已入库日报');
           const primaryBanner = mgr.primaryBannerId
             ? data.reconciliation.redBanners.find((b) => b.id === mgr.primaryBannerId) || null
             : null;
@@ -389,18 +408,20 @@ export default function ManagerReportsPage() {
                 <span>{mgr.dept.replace('部', '')} · {mgr.managerName} <span className="mgr-m-muted">｜ {submitShort}</span></span>
                 <span className="mgr-m-muted mgr-m-plan-chip">计划：{mgr.anchoredPlan.summary.slice(0, 8)}</span>
               </div>
+              <p className={sourceFresh ? "mgr-m-muted" : "field-error"}>{reportSourceNotice(mgr.sourceHealth)}</p>
               <button
                 type="button"
                 className={`mgr-m-line2 ${mgr.topAlertTone}`}
                 onClick={() => {
                   if (primaryBanner) setDrawer({ kind: 'banner', banner: primaryBanner });
-                  else setDrawer({ kind: 'alerts', manager: mgr });
+                  else if (mgr.salesReconciled) setDrawer({ kind: 'alerts', manager: mgr });
+                  else setDrawer({ kind: 'tdl', manager: mgr });
                 }}
               >
-                <span>{mgr.topAlertText}</span>
+                <span>{sourceFresh || mgr.salesReconciled ? mgr.topAlertText : '查看已入库日报'}</span>
                 <span>›</span>
               </button>
-              <div className="mgr-m-line3">
+              {sourceFresh ? <div className="mgr-m-line3">
                 <div>{mgr.copyablePrompt}</div>
                 <button
                   type="button"
@@ -409,7 +430,7 @@ export default function ManagerReportsPage() {
                 >
                   一键复制问{mgr.managerName}
                 </button>
-              </div>
+              </div> : null}
             </article>
           );
         })}

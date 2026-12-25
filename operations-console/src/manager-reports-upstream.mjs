@@ -121,8 +121,10 @@ export function createManagerReportsUpstream({
     }
 
     let managerReports = null;
+    let managerReportSourceHealth = null;
     if (managerReportsRes.status === 'fulfilled') {
       const value = managerReportsRes.value;
+      managerReportSourceHealth = value?.source_health;
       managerReports = Array.isArray(value?.rows) ? value.rows : (Array.isArray(value) ? value : []);
     } else {
       sourceStatus.managerReports = 'degraded';
@@ -152,6 +154,7 @@ export function createManagerReportsUpstream({
       generatedAt: new Date(now()).toISOString(),
       snapshot,
       managerReports,
+      managerReportSourceHealth,
       reportDeals,
       tasksPayload,
       sourceStatus

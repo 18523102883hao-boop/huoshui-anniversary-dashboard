@@ -12,8 +12,28 @@ import {
 import {
   isStudentOwnedByCoach, assertStudentOwnedByActor, sliceBatchForActor, canActorViewBatch,
   canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor, isAdminActor,
-  resolveWebRole, mustChangePasswordBeforeUse
+  resolveWebRole, mustChangePasswordBeforeUse, canUseMarketingCenter, canAccessSocialMediaConsole, canEditMarketingLibrary,
+  resolveManagerDepartment, parseManagerDepartments, departmentLabel, isMarketingActor
 } from './rbac-core.mjs';
+import { createMarketingStore } from './marketing-store.mjs';
+import {
+  evaluateLowFan, validateTopicPayload, validateBenchmarkPayload, validateTemplatePayload, validateKnowledgePayload,
+  validateChannelPayload, validateMarketingTaskPayload, validateMarketingTaskPatchPayload, validateMarketingCommentPayload,
+  validateScoringConfig, validateManagerSubmit, validateDirectorReview, canActorViewMarketingItem, sliceMarketingItems,
+  exportRowsFor, toCsv, EXPORT_COLUMNS, BUSINESS_LINES, BUSINESS_LINE_LABELS, PLATFORMS, PLATFORM_LABELS,
+  TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
+  SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES, isValidHttpUrl
+} from './marketing-core.mjs';
+import {
+  parseDouyinAccountMap, resolveActorDouyinSlot, createDouyinBridgeClient, DOUYIN_EVIDENCE_NOTE, DOUYIN_BRIDGE_TIMEOUT_MS
+} from './douyin-core.mjs';
+import {
+  createMarketingAiBridgeClient, buildBreakdownPrompt, normalizeBreakdownResult, generateTemplateFallback,
+  buildTemplateStructure, buildBreakdownBodyMd, buildTaskDraftDetail, findAiTemplateForTopic,
+  clipText, MARKETING_AI_BRIDGE_TIMEOUT_MS, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_BODY_MD_MAX,
+  MARKETING_AI_DETAIL_MAX, MARKETING_AI_TEMPLATE_PREFIX, MARKETING_AI_FALLBACK_LABEL
+} from './marketing-ai-core.mjs';
+import { createHash, randomUUID } from 'node:crypto';
 import { buildBatchDocument, buildStats, normalizeBusinessDate, normalizeProjectIds, visibleBatchProjectIds } from './batch-core.mjs';
 import { parseScore, ScoreError, validateStatus } from './score-core.mjs';
 import { PROJECTS, getProject, isProjectHidden, projectGroups, unitLabel } from './projects.mjs';
@@ -106,6 +126,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   const pepper = String(config.pepper || '');
   const adminPhones = new Set((config.adminPhones || []).map(normalizePhone).filter(Boolean));
   const managerPhones = new Set((config.managerPhones || []).map(normalizePhone).filter(Boolean));
+  const marketingPhones = new Set((config.marketingPhones || []).map(normalizePhone).filter(Boolean));
+  const managerDepartments = parseManagerDepartments(config.managerDepartments || []);
   const staticDir = String(config.staticDir || '');
   const performanceDir = String(config.performanceDir || '');
   const tvDir = String(config.tvDir || '');
@@ -131,7 +153,23 @@ export function createHandler({ store, initError = null, config = {} }) {
   const wecomMountPath = wecomSso?.mountPath ?? '/assessment';
   const limiter = createLoginLimiter({ limits: config.loginLimits || LOGIN_LIMITS });
   const nowFn = typeof config.now === 'function' ? config.now : () => Date.now();
+  const marketingStore = config.marketingStore && typeof config.marketingStore.listTopics === 'function'
+    ? config.marketingStore
+    : createMarketingStore({ now: nowFn });
   const tvPairLimiter = createLoginLimiter({ limits: config.tvPairLimits || TV_PAIR_LIMITS, now: nowFn });
+  // 抖音收藏同步：手机号→slot 映射仅来自环境变量；桥客户端默认 60s 超时（≥45s）
+  const douyinAccountMap = parseDouyinAccountMap(config.douyinAccountMap || []);
+  const douyinBridge = config.douyinBridge && typeof config.douyinBridge.status === 'function'
+    ? config.douyinBridge
+    : (String(config.douyinBridgeUrl || '').trim()
+      ? createDouyinBridgeClient({ baseUrl: config.douyinBridgeUrl, timeoutMs: config.douyinBridgeTimeoutMs || DOUYIN_BRIDGE_TIMEOUT_MS })
+      : null);
+  // 营销 AI 拆解：经本机 AI 桥（127.0.0.1:18883）调用既有模型通道；默认超时 120s（≥90s）
+  const marketingAiBridge = config.marketingAiBridge && typeof config.marketingAiBridge.generate === 'function'
+    ? config.marketingAiBridge
+    : (config.marketingAiEgressApproved === true && config.marketingAiBridgeUrl && config.marketingAiBridgeToken
+      ? createMarketingAiBridgeClient({ baseUrl: config.marketingAiBridgeUrl, token: config.marketingAiBridgeToken, timeoutMs: config.marketingAiBridgeTimeoutMs || MARKETING_AI_BRIDGE_TIMEOUT_MS })
+      : null);
   const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
   const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
 
@@ -181,7 +219,12 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
   }
   function resolveRoleFor(user, auth = null) {
-    return resolveWebRole({ user, auth, adminPhones, managerPhones });
+    return resolveWebRole({ user, auth, adminPhones, managerPhones, marketingPhones });
+  }
+
+  /** 计算角色所属部门：经理读取环境映射配置，其余角色为通用 */
+  function actorDepartmentFor(role, phone) {
+    return role === 'manager' ? resolveManagerDepartment(phone, managerDepartments) : 'general';
   }
 
   async function body(request) {
@@ -401,6 +444,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       throw new StoreError('AUTH_REQUIRED', '登录状态已失效，请重新登录', 401);
     }
     const role = resolveRoleFor(state, { webRole: state.webRole, phone: state.phone });
+    const department = actorDepartmentFor(role, state.phone);
     if (persistentReport) {
       const actor = { role, webRole: state.webRole, isAdmin: role === 'admin', isManager: role === 'manager', isDefaultPassword: state.isDefaultPassword === true };
       if (!canUseBusinessModules(actor) || mustChangePasswordBeforeUse(actor)) {
@@ -419,6 +463,9 @@ export function createHandler({ store, initError = null, config = {} }) {
       role,
       isAdmin: role === 'admin',
       isManager: role === 'manager',
+      isMarketing: role === 'marketing',
+      department,
+      departmentLabel: departmentLabel(department),
       webRole: String(state.webRole || ''),
       phone: normalizePhone(state.phone),
       phoneMask: maskPhone(state.phone),
@@ -472,6 +519,28 @@ export function createHandler({ store, initError = null, config = {} }) {
     const actor = await resolveActor(request, response, { fresh: true });
     if (!canUsePerformanceBoard(actor)) {
       throw new StoreError('FORBIDDEN', '当前账号无权访问任务盯办', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 营销增长中心：总监/经理/市场部同事可用，教练一律 403；市场部同事同样强制首改密码 */
+  async function resolveMarketingActor(request, response, options = {}) {
+    const actor = await resolveActor(request, response, { fresh: true, ...options });
+    if (!canUseMarketingCenter(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问营销增长中心', 403);
+    }
+    if (mustChangePasswordBeforeUse(actor)) {
+      throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    }
+    return actor;
+  }
+  /** 麦田发布台：为营销闭环允许市场部同事访问；教练仍 403 */
+  async function resolveSocialMediaActor(request, response, options = {}) {
+    const actor = await resolveActor(request, response, { fresh: true, ...options });
+    if (!canAccessSocialMediaConsole(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问麦田发布台', 403);
     }
     if (mustChangePasswordBeforeUse(actor)) {
       throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
@@ -684,6 +753,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   function publicUser(actor) {
     return {
       id: actor.id, name: actor.name, role: actor.role, isAdmin: actor.isAdmin, isManager: actor.role === 'manager',
+      isMarketing: actor.role === 'marketing', department: actor.department || 'general',
+      departmentLabel: actor.departmentLabel || departmentLabel(actor.department || 'general'),
       phoneMask: actor.phoneMask, isDefaultPassword: actor.isDefaultPassword,
       authScope: actor.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY ? WECOM_AUTH_SCOPE_REPORT_ONLY : 'full'
     };
@@ -743,8 +814,10 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const normalizedFoundPhone = normalizePhone(found.phone || phone);
     const role = resolveRoleFor({ ...found, phone: normalizedFoundPhone }, auth);
+    const department = actorDepartmentFor(role, normalizedFoundPhone);
     const actor = {
       id: found.id, name: found.name, role, isAdmin: role === 'admin', isManager: role === 'manager',
+      isMarketing: role === 'marketing', department, departmentLabel: departmentLabel(department),
       webRole: String(auth?.webRole || ''),
       phone: normalizedFoundPhone, phoneMask: maskPhone(normalizedFoundPhone),
       isDefaultPassword, tokenVersion
@@ -1469,6 +1542,816 @@ export function createHandler({ store, initError = null, config = {} }) {
     throw new StoreError('NOT_CONFIGURED', '业绩数据源尚未配置', 503);
   }
 
+  /* --------------------------- 营销增长中心（S7 · P1 MVP） --------------------------- */
+  function shanghaiTodayText(nowMs) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(nowMs));
+  }
+  function requireMarketingEditor(actor) {
+    if (!canEditMarketingLibrary(actor)) throw new StoreError('FORBIDDEN', '当前账号无权编辑营销公共库', 403);
+  }
+  function requireMarketingAdmin(actor) {
+    if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '仅总监可修改该配置', 403);
+  }
+  function marketingActorDto(actor) {
+    const roleLabel = actor.role === 'admin' ? '总监' : actor.role === 'manager' ? '经理' : actor.role === 'marketing' ? '市场部同事' : '教练';
+    const department = actor.department || 'general';
+    return {
+      id: actor.id, name: actor.name, role: actor.role, roleLabel,
+      isAdmin: isAdminActor(actor), isManager: actor.role === 'manager', isMarketing: actor.role === 'marketing',
+      department, departmentLabel: departmentLabel(department),
+      canEdit: canEditMarketingLibrary(actor), canManageConfig: isAdminActor(actor), canReview: isAdminActor(actor)
+    };
+  }
+  function marketingMeta() {
+    return {
+      weightLabel: WEIGHT_LABEL,
+      defaultThresholds: { ...DEFAULT_THRESHOLDS },
+      defaultWeights: { ...DEFAULT_WEIGHTS },
+      businessLines: BUSINESS_LINES.map((value) => ({ value, label: BUSINESS_LINE_LABELS[value] })),
+      platforms: PLATFORMS.map((value) => ({ value, label: PLATFORM_LABELS[value] })),
+      templatePlatforms: TEMPLATE_PLATFORMS.map((value) => ({ value, label: PLATFORM_LABELS[value] })),
+      templateFormats: [...TEMPLATE_FORMATS],
+      knowledgeCategories: [...KNOWLEDGE_CATEGORIES],
+      topicSourceTypes: [...TOPIC_SOURCE_TYPES],
+      topicStatuses: TOPIC_STATUSES.map((value) => ({ value, label: TOPIC_STATUS_LABELS[value] })),
+      benchmarkSources: [...BENCHMARK_SOURCES],
+      scoreDimensions: SCORE_DIMENSIONS.map((item) => ({ ...item }))
+    };
+  }
+  function stripGateThresholds(gate) {
+    const { thresholds, ...rest } = gate;
+    void thresholds;
+    return rest;
+  }
+  async function enrichMarketingTask(actor, task, lookups = null) {
+    const [topic, template, channel] = lookups
+      ? [
+          lookups.topics.get(String(task.topic_id || '')) || null,
+          lookups.templates.get(String(task.template_id || '')) || null,
+          lookups.channels.get(String(task.channel_code || '').toUpperCase()) || null
+        ]
+      : await Promise.all([
+          task.topic_id ? marketingStore.getTopic(task.topic_id) : null,
+          task.template_id ? marketingStore.getTemplate(task.template_id) : null,
+          task.channel_code ? marketingStore.getChannel(task.channel_code) : null
+        ]);
+    const visibleTopic = topic && canActorViewMarketingItem(actor, topic);
+    const visibleTemplate = template && canActorViewMarketingItem(actor, template);
+    const hiddenReference = (task.topic_id && !visibleTopic) || (task.template_id && !visibleTemplate);
+    const today = shanghaiTodayText(nowFn());
+    const isOverdue = task.status === 'open' && Boolean(task.due_date) && task.due_date < today;
+    return {
+      ...task,
+      department_label: departmentLabel(task.department),
+      ...(hiddenReference ? { title: '宣传任务', detail: '', source_title: '' } : {}),
+      topic_id: visibleTopic ? task.topic_id : null,
+      template_id: visibleTemplate ? task.template_id : null,
+      topic_title: visibleTopic ? topic.title : '',
+      template_name: visibleTemplate ? template.name : '',
+      channel_campaign: channel?.campaign || '',
+      is_overdue: isOverdue,
+      isOverdue
+    };
+  }
+  function taskCounts(tasks) {
+    return {
+      draft: tasks.filter((item) => item.status === 'draft').length,
+      open: tasks.filter((item) => item.status === 'open').length,
+      pendingReview: tasks.filter((item) => item.status === 'pending_review').length,
+      done: tasks.filter((item) => item.status === 'done').length,
+      canceled: tasks.filter((item) => item.status === 'canceled').length,
+      overdue: tasks.filter((item) => item.is_overdue).length,
+      total: tasks.length
+    };
+  }
+  function visibleMarketingComments(actor, comments) {
+    if (isAdminActor(actor) || actor.role === 'marketing') return comments;
+    return comments.filter((comment) => canActorViewMarketingItem(actor, comment, 'department'));
+  }
+  async function visibleMarketingTasks(actor) {
+    const tasks = sliceMarketingItems(actor, await marketingStore.listTasks(), 'department');
+    const [topics, templates, channels] = await Promise.all([
+      marketingStore.listTopics(), marketingStore.listTemplates(), marketingStore.listChannels()
+    ]);
+    const lookups = {
+      topics: new Map(topics.map((item) => [String(item.id), item])),
+      templates: new Map(templates.map((item) => [String(item.id), item])),
+      channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item]))
+    };
+    return Promise.all(tasks.map((task) => enrichMarketingTask(actor, task, lookups)));
+  }
+  function buildMarketingOverview(actor, data) {
+    const { topics, benchmarks, templates, tasks, knowledge, comments } = data;
+    const pendingVerifyTopics = topics.filter((topic) => topic.low_fan_status === 'pending_verify');
+    const recommended = [...topics]
+      .filter((topic) => topic.low_fan_status !== 'not_qualified')
+      .sort((a, b) => (Number(Boolean(b.low_fan_verified)) - Number(Boolean(a.low_fan_verified))) || (Number(b.score_total || 0) - Number(a.score_total || 0)))
+      .slice(0, 5);
+    return {
+      counts: {
+        topics: topics.length,
+        lowFanVerified: topics.filter((topic) => topic.low_fan_verified === true).length,
+        pendingVerify: pendingVerifyTopics.length,
+        preferred: topics.filter((topic) => topic.low_fan_verified === true && topic.is_preferred === true).length,
+        notQualified: topics.filter((topic) => topic.low_fan_status === 'not_qualified').length,
+        benchmarks: benchmarks.length,
+        templates: templates.length,
+        knowledge: knowledge.length,
+        comments: comments.length,
+        ...taskCounts(tasks)
+      },
+      recommended,
+      pendingVerifyTopics: pendingVerifyTopics.slice(0, 10),
+      pendingReviewTasks: tasks.filter((task) => task.status === 'pending_review'),
+      openTasks: tasks.filter((task) => task.status === 'open')
+    };
+  }
+  async function loadMarketingData() {
+    const [config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks] = await Promise.all([
+      marketingStore.getScoringConfig(), marketingStore.listTopics(), marketingStore.listBenchmarks(),
+      marketingStore.listTemplates(), marketingStore.listKnowledge(), marketingStore.listComments(),
+      marketingStore.listChannels(), marketingStore.listTasks()
+    ]);
+    return { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks };
+  }
+  function marketingLookups(allTopics, allTemplates, channels) {
+    return {
+      topics: new Map(allTopics.map((item) => [String(item.id), item])),
+      templates: new Map(allTemplates.map((item) => [String(item.id), item])),
+      channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item]))
+    };
+  }
+  async function buildMarketingBootstrap(actor) {
+    const { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks } = await loadMarketingData();
+    const lookups = marketingLookups(allTopics, allTemplates, channels);
+    const topics = sliceMarketingItems(actor, allTopics, 'business_line');
+    const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
+    const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
+    const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
+    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(actor, task, lookups)));
+    const comments = visibleMarketingComments(actor, allComments);
+    const data = { topics, benchmarks, templates, tasks, knowledge, comments, channels, config };
+    return {
+      actor: marketingActorDto(actor),
+      config,
+      meta: marketingMeta(),
+      ...data,
+      overview: buildMarketingOverview(actor, data),
+      taskCounts: taskCounts(tasks)
+    };
+  }
+  async function marketingExportData(actor) {
+    const { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks } = await loadMarketingData();
+    const lookups = marketingLookups(allTopics, allTemplates, channels);
+    const topics = sliceMarketingItems(actor, allTopics, 'business_line');
+    const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
+    const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
+    const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
+    const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(actor, task, lookups)));
+    const comments = visibleMarketingComments(actor, allComments);
+    return { topics, benchmarks, templates, tasks, knowledge, comments, channels, scoringConfig: config };
+  }
+  function sendDownload(response, { contentType, filename, text }) {
+    response.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    return response.end(text);
+  }
+  async function validateTaskReferences(fields) {
+    const audience = { role: 'manager', department: fields.department };
+    if (fields.topic_id) {
+      const topic = await marketingStore.getTopic(fields.topic_id);
+      if (!topic || !canActorViewMarketingItem(audience, topic)) throw badRequest('关联选题须对任务部门可见', 'topic_id');
+    }
+    if (fields.template_id) {
+      const template = await marketingStore.getTemplate(fields.template_id);
+      if (!template || !canActorViewMarketingItem(audience, template)) throw badRequest('关联模板须对任务部门可见', 'template_id');
+    }
+    if (fields.channel_code && !(await marketingStore.getChannel(fields.channel_code))) throw badRequest('渠道码不存在', 'channel_code');
+  }
+  async function marketingTopicCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const scoring = await marketingStore.getScoringConfig();
+    const nowIso = new Date(nowMs).toISOString();
+    const input = { ...(payload || {}) };
+    if (!input.captured_at) input.captured_at = nowIso;
+    const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
+    if (validated.platform_item_id) {
+      const existing = await marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      if (existing) {
+        if (!canActorViewMarketingItem(actor, existing, 'business_line')) throw new StoreError('FORBIDDEN', '无权更新该选题', 403);
+        const history = [...(existing.count_history || [])];
+        history.push({
+          captured_at: existing.captured_at, captured_by: existing.captured_by, captured_by_name: existing.captured_by_name,
+          author_fans: existing.author_fans, likes: existing.likes, collects: existing.collects,
+          comments_count: existing.comments_count, evidence_note: existing.evidence_note
+        });
+        const merged = validateTopicPayload(input, { existing, actor, nowMs, scoringConfig: scoring });
+        const gate = stripGateThresholds(evaluateLowFan({ authorFans: merged.author_fans, likes: merged.likes, publishDate: merged.publish_date }, scoring, nowMs));
+        const updated = await marketingStore.updateTopic(existing.id, {
+          ...merged, ...gate, count_history: history.slice(-20), updated_at: nowIso
+        });
+        return { topic: updated, deduped: true };
+      }
+    }
+    const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+    const doc = {
+      ...validated, ...gate, count_history: [],
+      created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+    };
+    return { topic: await marketingStore.createTopic(doc), deduped: false };
+  }
+  async function marketingTopicUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = await marketingStore.getTopic(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    const input = { ...(payload || {}) };
+    const countTouched = ['author_fans', 'likes', 'collects', 'comments_count'].some((key) => Object.prototype.hasOwnProperty.call(input, key));
+    if (countTouched && !input.captured_at) input.captured_at = new Date(nowMs).toISOString();
+    const scoring = await marketingStore.getScoringConfig();
+    const validated = validateTopicPayload(input, { existing, actor: countTouched ? actor : null, nowMs, scoringConfig: scoring });
+    if (validated.platform_item_id) {
+      const duplicate = await marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      if (duplicate && String(duplicate.id) !== String(existing.id)) {
+        throw new StoreError('CONFLICT', '已存在同一平台作品，请直接编辑原记录（同作品按平台 item id 去重）', 409, 'platform_item_id');
+      }
+    }
+    const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+    const updated = await marketingStore.updateTopic(existing.id, { ...validated, ...gate, updated_at: new Date(nowMs).toISOString() });
+    return { topic: updated };
+  }
+  async function marketingBenchmarkCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const nowIso = new Date(nowMs).toISOString();
+    const validated = validateBenchmarkPayload({ captured_at: nowIso, ...(payload || {}) }, { actor, nowMs });
+    const doc = { ...validated, created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
+    return { benchmark: await marketingStore.createBenchmark(doc) };
+  }
+  async function marketingBenchmarkUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = await marketingStore.getBenchmark(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '对标账号不存在', 404);
+    const validated = validateBenchmarkPayload(payload || {}, { existing, actor, nowMs });
+    return { benchmark: await marketingStore.updateBenchmark(existing.id, { ...validated, updated_at: new Date(nowMs).toISOString() }) };
+  }
+  async function marketingTemplateCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const nowIso = new Date(nowMs).toISOString();
+    const validated = validateTemplatePayload(payload || {}, { actor, nowMs });
+    return { template: await marketingStore.createTemplate({ ...validated, created_at: nowIso }) };
+  }
+  async function marketingTemplateUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = await marketingStore.getTemplate(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '内容模板不存在', 404);
+    const validated = validateTemplatePayload(payload || {}, { existing, actor, nowMs });
+    return { template: await marketingStore.updateTemplate(existing.id, validated) };
+  }
+  async function marketingKnowledgeCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const nowIso = new Date(nowMs).toISOString();
+    const validated = validateKnowledgePayload(payload || {}, { actor, nowMs });
+    return { knowledge: await marketingStore.createKnowledge({ ...validated, created_at: nowIso }) };
+  }
+  async function marketingKnowledgeUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = await marketingStore.getKnowledge(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '业务知识不存在', 404);
+    const validated = validateKnowledgePayload(payload || {}, { existing, actor, nowMs });
+    return { knowledge: await marketingStore.updateKnowledge(existing.id, validated) };
+  }
+  async function marketingChannelCreate(actor, payload) {
+    requireMarketingAdmin(actor);
+    const validated = validateChannelPayload(payload || {});
+    if (await marketingStore.getChannel(validated.code)) throw new StoreError('CONFLICT', '渠道码已存在', 409, 'code');
+    return { channel: await marketingStore.createChannel({ ...validated, created_by: actor.id, created_by_name: actor.name }) };
+  }
+  async function marketingChannelUpdate(actor, code, payload) {
+    requireMarketingAdmin(actor);
+    const existing = await marketingStore.getChannel(decodeURIComponent(code));
+    if (!existing) throw new StoreError('NOT_FOUND', '渠道码不存在', 404);
+    const validated = validateChannelPayload({ ...(payload || {}), code: existing.code }, { existing });
+    return { channel: await marketingStore.updateChannel(existing.code, validated) };
+  }
+  async function findMarketingCommentTarget(actor, targetType, targetId) {
+    const getters = {
+      topic: () => marketingStore.getTopic(targetId),
+      task: () => marketingStore.getTask(targetId),
+      template: () => marketingStore.getTemplate(targetId),
+      benchmark: () => marketingStore.getBenchmark(targetId)
+    };
+    const getter = getters[targetType];
+    const target = getter ? await getter() : null;
+    if (!target) throw new StoreError('NOT_FOUND', '点评对象不存在', 404);
+    const field = targetType === 'task' ? 'department' : 'business_line';
+    if (!canActorViewMarketingItem(actor, target, field)) throw new StoreError('FORBIDDEN', '无权查看或点评其他部门的对象', 403);
+    return { target, field };
+  }
+  async function marketingCommentCreate(actor, payload) {
+    const validated = validateMarketingCommentPayload(payload);
+    const { target, field } = await findMarketingCommentTarget(actor, validated.target_type, validated.target_id);
+    const department = isAdminActor(actor) || actor.role === 'marketing'
+      ? String(target[field] || 'general')
+      : String(actor.department || 'general');
+    const comment = await marketingStore.addComment({
+      ...validated, author_id: actor.id, author_name: actor.name, author_role: actor.role, department
+    });
+    return { comment };
+  }
+  async function marketingTaskCreate(actor, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const raw = payload && typeof payload === 'object' ? payload : {};
+    const status = String(raw.status ?? 'draft').trim() || 'draft';
+    if (status !== 'draft' && status !== 'open') throw badRequest('宣传任务初始状态仅支持草稿或直接下发', 'status');
+    const input = { ...raw };
+    if (!String(input.department ?? '').trim() && input.channel_code) {
+      const channel = await marketingStore.getChannel(input.channel_code);
+      if (channel) input.department = channel.department;
+    }
+    if (status === 'open' && !String(input.department ?? '').trim()) throw badRequest('下发宣传任务须指定部门', 'department');
+    const fields = validateMarketingTaskPayload(input, { actor });
+    await validateTaskReferences(fields);
+    const nowIso = new Date(nowMs).toISOString();
+    const doc = {
+      ...fields, id: randomUUID(), status,
+      submit_note: '', evidence: '', submitted_by: null, submitted_by_name: '', submitted_at: null,
+      review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
+      created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+    };
+    return { task: await enrichMarketingTask(actor, await marketingStore.createTask(doc)) };
+  }
+  async function marketingTaskUpdate(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const existing = await marketingStore.getTask(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
+    const { action, fields } = validateMarketingTaskPatchPayload(payload, { existing, actor });
+    const nowIso = new Date(nowMs).toISOString();
+    let patch;
+    if (action === 'update') {
+      if (!['draft', 'open'].includes(existing.status)) throw new StoreError('CONFLICT', '当前状态不可编辑，请先退回或重开', 409);
+      await validateTaskReferences(fields);
+      patch = { ...fields, updated_at: nowIso };
+    } else if (action === 'publish') {
+      if (existing.status !== 'draft') throw new StoreError('CONFLICT', '仅待审草稿可下发', 409);
+      await validateTaskReferences(fields);
+      patch = { ...fields, status: 'open', updated_at: nowIso };
+    } else if (action === 'discard_draft') {
+      if (existing.status !== 'draft') throw new StoreError('CONFLICT', '仅待审草稿可丢弃', 409);
+      patch = { status: 'discarded', updated_at: nowIso };
+    } else if (action === 'cancel') {
+      if (!['draft', 'open', 'pending_review'].includes(existing.status)) throw new StoreError('CONFLICT', '当前状态不可取消', 409);
+      patch = { status: 'canceled', updated_at: nowIso };
+    } else if (action === 'close' || action === 'reopen') {
+      if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '仅总监可关闭或重开宣传任务', 403);
+      if (action === 'close') {
+        if (!['open', 'pending_review'].includes(existing.status)) throw new StoreError('CONFLICT', '仅进行中或待验收任务可关闭', 409);
+        patch = { status: 'done', closed_at: nowIso, updated_at: nowIso };
+      } else {
+        if (!['canceled', 'done'].includes(existing.status)) throw new StoreError('CONFLICT', '仅已取消或已完成任务可重开', 409);
+        patch = { status: 'open', closed_at: null, updated_at: nowIso };
+      }
+    }
+    const updated = await marketingStore.updateTask(existing.id, patch);
+    return { ok: true, affectedIds: [existing.id], count: 1, task: await enrichMarketingTask(actor, updated) };
+  }
+  async function marketingTaskSubmit(actor, id, payload, nowMs) {
+    if (isAdminActor(actor)) throw new StoreError('FORBIDDEN', '总监请直接使用「确认关闭」或「直接关闭」操作任务', 403);
+    if (!(actor.role === 'manager' || actor.isManager === true)) {
+      throw new StoreError('FORBIDDEN', '宣传任务由部门经理提交验收，市场部同事请点评或改派', 403);
+    }
+    const existing = await marketingStore.getTask(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
+    if (!canActorViewMarketingItem(actor, existing, 'department')) throw new StoreError('FORBIDDEN', '无权提交其他部门的宣传任务', 403);
+    if (existing.status !== 'open') throw new StoreError('CONFLICT', '仅进行中的宣传任务可提交验收', 409);
+    const validated = validateManagerSubmit(payload);
+    const nowIso = new Date(nowMs).toISOString();
+    const updated = await marketingStore.updateTask(existing.id, {
+      status: 'pending_review', submit_note: validated.submitNote, evidence: validated.evidence,
+      submitted_by: actor.id, submitted_by_name: actor.name, submitted_at: nowIso, updated_at: nowIso
+    });
+    return { ok: true, id: existing.id, status: 'pending_review', task: await enrichMarketingTask(actor, updated) };
+  }
+  async function marketingTaskReview(actor, id, payload, nowMs) {
+    if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '只有总监可以验收宣传任务', 403);
+    const existing = await marketingStore.getTask(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '宣传任务不存在', 404);
+    if (existing.status !== 'pending_review') throw new StoreError('CONFLICT', '仅待验收的宣传任务可验收', 409);
+    const validated = validateDirectorReview(payload);
+    const nowIso = new Date(nowMs).toISOString();
+    const approve = validated.decision === 'approve';
+    const updated = await marketingStore.updateTask(existing.id, {
+      status: approve ? 'done' : 'open',
+      review_note: validated.reviewNote,
+      reviewed_by: actor.id, reviewed_by_name: actor.name, reviewed_at: nowIso,
+      ...(approve ? { closed_at: nowIso } : {}),
+      updated_at: nowIso
+    });
+    return { ok: true, id: existing.id, status: updated.status, task: await enrichMarketingTask(actor, updated) };
+  }
+  async function marketingExport(actor, url, response) {
+    const resource = String(url.searchParams.get('resource') || 'topics').toLowerCase();
+    const format = String(url.searchParams.get('format') || 'csv').toLowerCase();
+    if (!['csv', 'json'].includes(format)) throw badRequest('导出格式仅支持 csv 或 json', 'format');
+    const data = await marketingExportData(actor);
+    const stamp = shanghaiTodayText(nowFn()).replaceAll('-', '');
+    if (resource === 'all') {
+      if (format !== 'json') throw badRequest('导出全部数据请使用 format=json，或按资源分别导出 CSV', 'resource');
+      const bundle = {
+        exported_at: new Date(nowFn()).toISOString(),
+        exported_by: { id: actor.id, name: actor.name, role: actor.role, department: actor.department || 'general' },
+        scoring_config: data.scoringConfig,
+        topics: data.topics, benchmarks: data.benchmarks, templates: data.templates, tasks: data.tasks,
+        knowledge: data.knowledge, comments: data.comments, channels: data.channels
+      };
+      return sendDownload(response, {
+        contentType: 'application/json; charset=utf-8',
+        filename: `marketing-all-${stamp}.json`,
+        text: JSON.stringify(bundle, null, 2)
+      });
+    }
+    if (!EXPORT_COLUMNS[resource]) throw badRequest('不支持的导出资源', 'resource');
+    const rows = exportRowsFor(resource, data[resource]);
+    if (format === 'csv') {
+      return sendDownload(response, {
+        contentType: 'text/csv; charset=utf-8',
+        filename: `marketing-${resource}-${stamp}.csv`,
+        text: toCsv(resource, rows)
+      });
+    }
+    return sendDownload(response, {
+      contentType: 'application/json; charset=utf-8',
+      filename: `marketing-${resource}-${stamp}.json`,
+      text: JSON.stringify({
+        resource, exported_at: new Date(nowFn()).toISOString(),
+        exported_by: { id: actor.id, name: actor.name, role: actor.role, department: actor.department || 'general' },
+        count: rows.length, items: rows
+      }, null, 2)
+    });
+  }
+
+  /* --------------------------- 抖音收藏同步（S7 · 手动） --------------------------- */
+  function resolveDouyinSlotForActor(actor, payload = {}) {
+    const slot = resolveActorDouyinSlot(actor?.phone, douyinAccountMap);
+    if (!slot) throw new StoreError('DOUYIN_SLOT_NOT_MAPPED', '当前账号尚未配置抖音绑定名额，请联系管理员', 403);
+    if (payload && typeof payload === 'object' && payload.slot !== undefined && payload.slot !== null && String(payload.slot).trim() !== '') {
+      const requested = String(payload.slot).trim().toLowerCase();
+      if (requested !== slot) throw new StoreError('FORBIDDEN', '只能操作本人的抖音账号', 403);
+    }
+    return slot;
+  }
+  function requireDouyinBridge() {
+    if (!douyinBridge) throw new StoreError('DOUYIN_BRIDGE_UNAVAILABLE', '抖音桥暂不可用，请稍后再试', 503);
+    return douyinBridge;
+  }
+  async function marketingDouyinStatus(actor) {
+    const slot = resolveActorDouyinSlot(actor?.phone, douyinAccountMap);
+    if (!slot) {
+      return { mapped: false, slot: null, bridgeAvailable: Boolean(douyinBridge), bound: false, status: 'unmapped', expiresAt: null, reauthorizationRequired: false };
+    }
+    if (!douyinBridge) {
+      return { mapped: true, slot, bridgeAvailable: false, bound: false, status: 'unavailable', expiresAt: null, reauthorizationRequired: false };
+    }
+    try {
+      const result = await douyinBridge.status(slot);
+      const status = ['bound', 'unbound', 'expired'].includes(result?.status) ? result.status : (result?.bound === true ? 'bound' : 'unbound');
+      return {
+        mapped: true, slot, bridgeAvailable: true, bound: status === 'bound' && result?.bound !== false,
+        status: status === 'bound' && result?.bound === false ? 'unbound' : status,
+        credentialStatus: String(result?.credentialStatus || ''), expiresAt: result?.expiresAt || null,
+        reauthorizationRequired: result?.reauthorizationRequired === true
+      };
+    } catch (error) {
+      if (['DOUYIN_BRIDGE_UNAVAILABLE', 'DOUYIN_BRIDGE_TIMEOUT', 'DOUYIN_BRIDGE_ERROR', 'DOUYIN_CLI_ERROR'].includes(error?.code)) {
+        return { mapped: true, slot, bridgeAvailable: false, bound: false, status: 'unavailable', expiresAt: null, reauthorizationRequired: false };
+      }
+      throw error;
+    }
+  }
+  function truncateDouyinText(value, max) {
+    const text = String(value ?? '').trim();
+    return text.length > max ? text.slice(0, max) : text;
+  }
+  function sanitizeDouyinDate(value) {
+    const text = String(value ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '';
+    const [y, m, d] = text.split('-').map(Number);
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1 && probe.getUTCDate() === d ? text : '';
+  }
+  function sanitizeDouyinCount(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 0) return null;
+    return Math.floor(num);
+  }
+  async function marketingDouyinSync(actor, payload, nowMs) {
+    const slot = resolveDouyinSlotForActor(actor, payload);
+    const bridge = requireDouyinBridge();
+    const result = await bridge.syncFavorites(slot);
+    const rawItems = Array.isArray(result?.items) ? result.items : [];
+    const scoring = await marketingStore.getScoringConfig();
+    const nowIso = new Date(nowMs).toISOString();
+    const summaries = [];
+    let imported = 0;
+    let existingCount = 0;
+    const seen = new Set();
+    for (const raw of rawItems) {
+      const itemId = truncateDouyinText(raw?.itemId ?? raw?.platform_item_id, 120);
+      if (!itemId || seen.has(itemId)) continue;
+      seen.add(itemId);
+      const title = truncateDouyinText(raw?.title || raw?.desc || `抖音收藏 ${itemId}`, 160) || `抖音收藏 ${itemId}`;
+      const notes = truncateDouyinText(raw?.desc, 1000);
+      const authorName = truncateDouyinText(raw?.authorName, 80);
+      const sourceUrl = isValidHttpUrl(raw?.sourceUrl) ? String(raw.sourceUrl).trim().slice(0, 500) : `https://www.douyin.com/video/${itemId}`;
+      const publishDate = sanitizeDouyinDate(raw?.publishDate);
+      const likes = sanitizeDouyinCount(raw?.likes);
+      const collects = sanitizeDouyinCount(raw?.collects);
+      const commentsCount = sanitizeDouyinCount(raw?.comments);
+      async function resyncExisting(first) {
+        let existing = first;
+        // The database compares the capture snapshot so resync cannot clobber a concurrent edit.
+        for (let attempt = 0; attempt < 4 && existing; attempt += 1) {
+          if (!canActorViewMarketingItem(actor, existing, 'business_line')) return;
+          const capturedByStaff = existing.author_fans != null || existing.evidence_note !== DOUYIN_EVIDENCE_NOTE;
+          const history = [...(existing.count_history || []), {
+            captured_at: capturedByStaff ? nowIso : existing.captured_at,
+            captured_by: capturedByStaff ? actor.id : existing.captured_by,
+            captured_by_name: capturedByStaff ? actor.name : existing.captured_by_name,
+            author_fans: capturedByStaff ? null : existing.author_fans,
+            likes: capturedByStaff ? likes : existing.likes,
+            collects: capturedByStaff ? collects : existing.collects,
+            comments_count: capturedByStaff ? commentsCount : existing.comments_count,
+            evidence_note: capturedByStaff ? DOUYIN_EVIDENCE_NOTE : existing.evidence_note
+          }];
+          const nextLikes = likes ?? existing.likes ?? null;
+          const nextPublishDate = existing.publish_date || publishDate;
+          const patch = capturedByStaff ? {} : {
+            likes: nextLikes, collects: collects ?? existing.collects, comments_count: commentsCount ?? existing.comments_count,
+            ...(existing.publish_date ? {} : { publish_date: publishDate }),
+            ...(existing.source_url ? {} : { source_url: sourceUrl }),
+            ...stripGateThresholds(evaluateLowFan({ authorFans: null, likes: nextLikes, publishDate: nextPublishDate }, scoring, nowMs))
+          };
+          const expected = Object.fromEntries(['author_fans', 'evidence_note', 'business_line', 'count_history', 'updated_at']
+            .map((key) => [key, existing[key] ?? null]));
+          const updated = await marketingStore.updateTopic(existing.id, {
+            ...patch, count_history: history.slice(-20), updated_at: nowIso
+          }, expected);
+          if (updated) {
+            if (!canActorViewMarketingItem(actor, updated, 'business_line')) return;
+            existingCount += 1;
+            summaries.push({ itemId, title: updated.title || title, action: 'existing', topicId: updated.id,
+              lowFanStatus: updated.low_fan_status, lowFanLabel: updated.low_fan_label });
+            return;
+          }
+          existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+        }
+        throw new StoreError('CONFLICT', '选题正被更新，请重新同步', 409);
+      }
+      const existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+      if (existing) {
+        await resyncExisting(existing);
+        continue;
+      }
+      const input = {
+        title, notes, source_type: 'collection', platform: 'douyin', platform_item_id: itemId,
+        source_url: sourceUrl, author_name: authorName, author_fans: null,
+        likes, collects, comments_count: commentsCount, publish_date: publishDate,
+        captured_at: nowIso, evidence_note: DOUYIN_EVIDENCE_NOTE, business_line: 'general', status: 'idea'
+      };
+      const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
+      const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+      const doc = { ...validated, ...gate, count_history: [], created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
+      let created;
+      try {
+        created = await marketingStore.createTopic(doc);
+      } catch (error) {
+        if (error?.code !== 'CONFLICT') throw error;
+        const winner = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+        if (!winner) throw error;
+        await resyncExisting(winner);
+        continue;
+      }
+      imported += 1;
+      summaries.push({ itemId, title: created?.title || title, action: 'imported', topicId: created?.id || '', lowFanStatus: gate.low_fan_status, lowFanLabel: gate.low_fan_label });
+    }
+    const pendingVerify = summaries.filter((item) => item.lowFanStatus === 'pending_verify').length;
+    return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, items: summaries };
+  }
+
+  /* --------------------------- AI 拆解 → 口播/分镜脚本 → 宣传任务草稿 --------------------------- */
+  const pendingBreakdowns = new Map();
+  function breakdownResponse(template, { updated = false, warning = '' } = {}) {
+    const { breakdown, script, meta } = template.structure;
+    const degraded = meta?.degraded === true;
+    const notice = warning || (degraded ? `本次为${MARKETING_AI_FALLBACK_LABEL}结果，可稍后重新生成` : '');
+    return { template, breakdown, script, meta, updated, degraded, ...(notice ? { warning: notice } : {}) };
+  }
+
+  function marketingAiUnavailableError() {
+    return new StoreError('MARKETING_AI_UNAVAILABLE', 'AI 通道暂不可用，请稍后重试，或使用模板降级生成', 503);
+  }
+  /**
+   * AI 拆解选题：仅总监/市场部同事（经理/教练 403）；持久化为 source_asset=`topic:<id>` 的模板记录（不改原模板）。
+   * AI 通道失败：默认返回可重试 503/504；body.fallback===true 时使用本地确定性模板降级（标注「模板降级（非AI）」）。
+   */
+  async function marketingTopicAiBreakdown(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const topic = await marketingStore.getTopic(id);
+    if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
+    const input = payload && typeof payload === 'object' ? payload : {};
+    const allowFallback = input.fallback === true;
+    const pending = pendingBreakdowns.get(topic.id);
+    if (pending) {
+      try {
+        return await pending.promise;
+      } catch (error) {
+        if (!allowFallback || pending.allowFallback) throw error;
+        if (pendingBreakdowns.get(topic.id) === pending) pendingBreakdowns.delete(topic.id);
+        return marketingTopicAiBreakdown(actor, id, input, nowMs);
+      }
+    }
+
+    const promise = persistMarketingBreakdown(actor, topic, {
+      allowFallback, regenerate: input.regenerate === true, nowMs
+    });
+    const attempt = { promise, allowFallback };
+    pendingBreakdowns.set(topic.id, attempt);
+    try {
+      return await promise;
+    } finally {
+      if (pendingBreakdowns.get(topic.id) === attempt) pendingBreakdowns.delete(topic.id);
+    }
+  }
+
+  async function persistMarketingBreakdown(actor, topic, { allowFallback, regenerate, nowMs }) {
+    const templatesAll = await marketingStore.listTemplates();
+    const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
+    if (existingTemplate && !regenerate) return breakdownResponse(existingTemplate);
+    const referencePool = templatesAll.filter((item) => item
+      && [topic.business_line, 'general'].includes(item.business_line)
+      && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX));
+    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, templates: referencePool });
+
+    let result = null;
+    let provider = '';
+    let model = '';
+    let elapsedMs = null;
+    let degraded = false;
+    let warning = '';
+    let fallbackReason = '';
+    if (marketingAiBridge) {
+      try {
+        const data = await marketingAiBridge.generate({ system, prompt, requestId: randomUUID() });
+        result = normalizeBreakdownResult(data?.result ?? data);
+        provider = clipText(String(data?.provider || 'opencode-go'), 40);
+        model = clipText(String(data?.model || ''), 60);
+        elapsedMs = Number.isFinite(Number(data?.elapsedMs)) ? Math.round(Number(data.elapsedMs)) : null;
+      } catch (error) {
+        if (!allowFallback) {
+          if (error instanceof StoreError && error.code === 'MARKETING_AI_TIMEOUT') throw error;
+          if (error instanceof StoreError && error.code === 'MARKETING_AI_UNAVAILABLE') throw error;
+          throw marketingAiUnavailableError();
+        }
+        degraded = true;
+        fallbackReason = String(error?.code || error?.message || 'AI_UNAVAILABLE').slice(0, 60);
+      }
+    } else if (!allowFallback) {
+      throw marketingAiUnavailableError();
+    } else {
+      degraded = true;
+      fallbackReason = 'AI_BRIDGE_NOT_CONFIGURED';
+    }
+    if (degraded || !result) {
+      result = generateTemplateFallback({ topic, template: referenceTemplate });
+      degraded = true;
+      provider = 'local-template';
+      model = 'deterministic-fallback';
+      elapsedMs = 0;
+      warning = `AI 通道暂不可用，本次为${MARKETING_AI_FALLBACK_LABEL}结果，可稍后重新生成`;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const meta = {
+      mode: degraded ? 'template_fallback' : 'ai',
+      degraded,
+      ...(degraded ? { degradedLabel: MARKETING_AI_FALLBACK_LABEL, fallbackReason } : {}),
+      provider, model, elapsedMs,
+      topicId: topic.id, topicTitle: topic.title,
+      referenceTemplateId: referenceTemplate?.id || '', referenceTemplateName: referenceTemplate?.name || '',
+      generatedAt: nowIso, generatedBy: actor.id, generatedByName: actor.name || actor.id || ''
+    };
+    const structure = buildTemplateStructure(result, meta, MARKETING_AI_STRUCTURE_BUDGET);
+    if (JSON.stringify(structure).length > 12000) throw new Error('STRUCTURE_TOO_LARGE');
+    const bodyMd = buildBreakdownBodyMd({ topic, result, meta, maxChars: MARKETING_AI_BODY_MD_MAX });
+    const validated = validateTemplatePayload({
+      name: `${MARKETING_AI_TEMPLATE_PREFIX}${clipText(topic.title, 48)}`,
+      platform: 'douyin',
+      format: '分镜',
+      business_line: topic.business_line,
+      structure,
+      body_md: bodyMd,
+      source_asset: `topic:${topic.id}`,
+      status: 'active'
+    }, { existing: existingTemplate || null, actor, nowMs });
+
+    if (existingTemplate) {
+      const template = await marketingStore.updateTemplate(existingTemplate.id, validated);
+      return breakdownResponse(template, { updated: true, warning });
+    }
+
+    // Existing template PK is the cross-process arbiter. Legacy IDs and duplicate rows stay intact.
+    const id = `ml_ai_${createHash('sha256').update(String(topic.id)).digest('hex')}`;
+    try {
+      const template = await marketingStore.createTemplate({ ...validated, id, created_at: nowIso });
+      return breakdownResponse(template, { warning });
+    } catch (error) {
+      if (error?.code !== 'CONFLICT') throw error;
+      const winner = await marketingStore.getTemplate(id);
+      if (!findAiTemplateForTopic([winner], topic.id)) throw error;
+      return breakdownResponse(winner);
+    }
+  }
+
+  /**
+   * 一键生成宣传任务草稿：仅总监/市场部同事；不自动下发（status=draft）。
+   * 需该选题已生成 AI 拆解模板（source_asset=`topic:<id>`），否则 409 提示先生成。
+   */
+  async function marketingGenerateTaskDraft(actor, id, payload, nowMs) {
+    requireMarketingEditor(actor);
+    const topic = await marketingStore.getTopic(id);
+    if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权为该选题生成宣传任务', 403);
+    const input = payload && typeof payload === 'object' ? payload : {};
+    const requestId = input.request_id;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId))) {
+      throw badRequest('草稿请求标识无效', 'request_id');
+    }
+    // Derive a stable primary key shared by all BFF instances for a single user action.
+    const digest = requestId && createHash('sha256')
+      .update(JSON.stringify(['marketing-task-draft', actor.id, topic.id, requestId.toLowerCase()])).digest('hex');
+    const draftId = digest
+      ? `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
+      : randomUUID();
+    if (requestId) {
+      const saved = await marketingStore.getTask(draftId);
+      if (saved) return { task: await enrichMarketingTask(actor, saved) };
+    }
+    const department = String(input.department ?? '').trim();
+    if (!department) throw badRequest('请选择部门', 'department');
+    if (!BUSINESS_LINES.includes(department)) throw badRequest('部门仅支持 huiji / yongxun / general', 'department');
+
+    const templates = await marketingStore.listTemplates();
+    const generated = findAiTemplateForTopic(templates, topic.id);
+    if (!generated) throw new StoreError('TEMPLATE_REQUIRED', '该选题尚未生成 AI 拆解，请先生成 AI 拆解', 409, 'template_id');
+    const requestedTemplateId = String(input.template_id ?? input.templateId ?? '').trim();
+    if (requestedTemplateId && requestedTemplateId !== generated.id) {
+      throw badRequest('关联模板须为该选题的 AI 拆解模板', 'template_id');
+    }
+    const channelCode = String(input.channel_code ?? input.channelCode ?? '').trim().toUpperCase();
+    if (!channelCode) throw badRequest('请选择渠道码', 'channel_code');
+    const channel = await marketingStore.getChannel(channelCode);
+    if (!channel) throw badRequest('渠道码不存在', 'channel_code');
+
+    const structure = generated.structure && typeof generated.structure === 'object' ? generated.structure : {};
+    const breakdown = structure.breakdown && typeof structure.breakdown === 'object' ? structure.breakdown : {};
+    const script = structure.script && typeof structure.script === 'object' ? structure.script : {};
+    const meta = structure.meta && typeof structure.meta === 'object' ? structure.meta : {};
+    const detail = buildTaskDraftDetail({ topic, breakdown, script, meta, maxChars: MARKETING_AI_DETAIL_MAX });
+    const title = clipText(`拍摄宣传任务：${topic.title}`, 160);
+    const fields = validateMarketingTaskPayload({
+      title,
+      detail,
+      visibility: 'team',
+      due_date: input.due_date ?? input.dueDate ?? null,
+      department,
+      topic_id: topic.id,
+      template_id: generated.id,
+      channel_code: channel.code,
+      source_title: clipText(`AI 拆解选题：${topic.title}`, 200)
+    }, { actor });
+    await validateTaskReferences(fields);
+    const nowIso = new Date(nowMs).toISOString();
+    const doc = {
+      ...fields, id: draftId, status: 'draft',
+      submit_note: '', evidence: '', submitted_by: null, submitted_by_name: '', submitted_at: null,
+      review_note: '', reviewed_by: null, reviewed_by_name: '', reviewed_at: null, closed_at: null,
+      created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+    };
+    try {
+      return { task: await enrichMarketingTask(actor, await marketingStore.createTask(doc)) };
+    } catch (error) {
+      if (requestId && error?.code === 'CONFLICT') {
+        const saved = await marketingStore.getTask(draftId);
+        if (saved) return { task: await enrichMarketingTask(actor, saved) };
+      }
+      throw error;
+    }
+  }
+
   /* --------------------------- 静态资源 --------------------------- */
   /** 业绩看板四端受保护静态资源：先会话鉴权，再按角色白名单放行，最后设置严格 CSP 与同源嵌入响应头 */
   async function servePerformanceStatic(request, response, pathname) {
@@ -1548,9 +2431,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const route = pathname.replace(/\/$/, '');
     const directorOnlyShell = route === '/manager-reports' || route.startsWith('/manager-reports/');
-    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control';
+    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control' || route === '/marketing';
     if (directorOnlyShell) {
       await resolveDirectorActor(request, response);
+    } else if (route === '/social-media') {
+      await resolveSocialMediaActor(request, response);
+    } else if (route === '/marketing') {
+      await resolveMarketingActor(request, response);
     } else if (protectedShell) {
       await resolvePerformanceActor(request, response, { fresh: true });
     } else if (/^\/(overview|assessment|students|coaches)(\/|$)/.test(route)) {
@@ -1600,7 +2487,7 @@ export function createHandler({ store, initError = null, config = {} }) {
   /* ---------------------------- 路由 ---------------------------- */
   return async function handler(request, response) {
     const url = new URL(request.url || '/', 'http://localhost');
-    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
+    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|marketing|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
       ? (url.pathname.slice('/assessment'.length) || '/') : url.pathname;
     const method = request.method || 'GET';
     try {
@@ -1818,6 +2705,182 @@ export function createHandler({ store, initError = null, config = {} }) {
         const revoked = await requireTvUpstream().manageDevices('revoke', { id, revoked_by: actor.id });
         tvDeviceCache.clear(id);
         return ok(response, revoked);
+      }
+
+      // 营销增长中心（admin / manager / marketing；教练 403；行级切片全部在服务端完成）
+      if (path.startsWith('/api/marketing/')) {
+        if (path === '/api/marketing/douyin/status' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingDouyinStatus(actor));
+        }
+        if (path === '/api/marketing/douyin/bind/begin' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          const payload = await body(request);
+          const slot = resolveDouyinSlotForActor(actor, payload);
+          const bridge = requireDouyinBridge();
+          const result = await bridge.loginBegin(slot);
+          return ok(response, {
+            slot, status: 'pending',
+            qrImageDataUrl: String(result?.qrImageDataUrl || ''),
+            verificationUrl: String(result?.verificationUrl || ''),
+            expiresAt: result?.expiresAt || null,
+            retryAfterSeconds: Number(result?.retryAfterSeconds) || 2
+          });
+        }
+        if (path === '/api/marketing/douyin/bind/complete' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          const payload = await body(request);
+          const slot = resolveDouyinSlotForActor(actor, payload);
+          const bridge = requireDouyinBridge();
+          const result = await bridge.loginComplete(slot);
+          const status = ['pending', 'success', 'expired'].includes(result?.status) ? result.status : 'pending';
+          return ok(response, { slot, status, expiresAt: result?.expiresAt || null, message: String(result?.message || '') });
+        }
+        if (path === '/api/marketing/douyin/favorites/sync' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingDouyinSync(actor, await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/bootstrap' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await buildMarketingBootstrap(actor));
+        }
+        if (path === '/api/marketing/overview' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const bootstrap = await buildMarketingBootstrap(actor);
+          return ok(response, { actor: bootstrap.actor, config: bootstrap.config, overview: bootstrap.overview, taskCounts: bootstrap.taskCounts });
+        }
+        if (path === '/api/marketing/export' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return await marketingExport(actor, url, response);
+        }
+        if (path === '/api/marketing/scoring-config' && method === 'GET') {
+          await resolveMarketingActor(request, response);
+          return ok(response, { config: await marketingStore.getScoringConfig(), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/scoring-config' && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          requireMarketingAdmin(actor);
+          const current = await marketingStore.getScoringConfig();
+          const config = validateScoringConfig(await body(request), current, actor, nowFn());
+          const saved = await marketingStore.setScoringConfig(config);
+          return ok(response, { config: saved || config, meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/topics' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const [allTopics, config] = await Promise.all([marketingStore.listTopics(), marketingStore.getScoringConfig()]);
+          const items = sliceMarketingItems(actor, allTopics, 'business_line');
+          return ok(response, { items, total: items.length, config, meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/topics' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTopicCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTopicAiBreakdownMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)\/ai-breakdown$/);
+        if (marketingTopicAiBreakdownMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTopicAiBreakdown(actor, decodeURIComponent(marketingTopicAiBreakdownMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTopicTaskDraftMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)\/generate-task-draft$/);
+        if (marketingTopicTaskDraftMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingGenerateTaskDraft(actor, decodeURIComponent(marketingTopicTaskDraftMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTopicMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)$/);
+        if (marketingTopicMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTopicUpdate(actor, decodeURIComponent(marketingTopicMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/benchmarks' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listBenchmarks(), 'business_line') });
+        }
+        if (path === '/api/marketing/benchmarks' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingBenchmarkCreate(actor, await body(request), nowFn()));
+        }
+        const marketingBenchmarkMatch = path.match(/^\/api\/marketing\/benchmarks\/([^/]+)$/);
+        if (marketingBenchmarkMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingBenchmarkUpdate(actor, decodeURIComponent(marketingBenchmarkMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/templates' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listTemplates(), 'business_line'), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/templates' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTemplateCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTemplateMatch = path.match(/^\/api\/marketing\/templates\/([^/]+)$/);
+        if (marketingTemplateMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTemplateUpdate(actor, decodeURIComponent(marketingTemplateMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/knowledge' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listKnowledge(), 'business_line'), meta: marketingMeta() });
+        }
+        if (path === '/api/marketing/knowledge' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingKnowledgeCreate(actor, await body(request), nowFn()));
+        }
+        const marketingKnowledgeMatch = path.match(/^\/api\/marketing\/knowledge\/([^/]+)$/);
+        if (marketingKnowledgeMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingKnowledgeUpdate(actor, decodeURIComponent(marketingKnowledgeMatch[1]), await body(request), nowFn()));
+        }
+        if (path === '/api/marketing/channels' && method === 'GET') {
+          await resolveMarketingActor(request, response);
+          return ok(response, { items: await marketingStore.listChannels() });
+        }
+        if (path === '/api/marketing/channels' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingChannelCreate(actor, await body(request)));
+        }
+        const marketingChannelMatch = path.match(/^\/api\/marketing\/channels\/([^/]+)$/);
+        if (marketingChannelMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingChannelUpdate(actor, marketingChannelMatch[1], await body(request)));
+        }
+        if (path === '/api/marketing/comments' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const targetType = String(url.searchParams.get('target_type') || '').trim();
+          const targetId = String(url.searchParams.get('target_id') || '').trim();
+          if (targetId) {
+            if (!COMMENT_TARGET_TYPES.includes(targetType)) throw badRequest('点评对象类型无效', 'target_type');
+            await findMarketingCommentTarget(actor, targetType, targetId);
+          }
+          return ok(response, { items: visibleMarketingComments(actor, await marketingStore.listComments({ targetType, targetId })) });
+        }
+        if (path === '/api/marketing/comments' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingCommentCreate(actor, await body(request)));
+        }
+        if (path === '/api/marketing/tasks' && method === 'GET') {
+          const actor = await resolveMarketingActor(request, response);
+          const items = await visibleMarketingTasks(actor);
+          return ok(response, { items, counts: taskCounts(items), actor: marketingActorDto(actor) });
+        }
+        if (path === '/api/marketing/tasks' && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTaskCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTaskPatchMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)$/);
+        if (marketingTaskPatchMatch && method === 'PATCH') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTaskUpdate(actor, decodeURIComponent(marketingTaskPatchMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTaskSubmitMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)\/submit$/);
+        if (marketingTaskSubmitMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTaskSubmit(actor, decodeURIComponent(marketingTaskSubmitMatch[1]), await body(request), nowFn()));
+        }
+        const marketingTaskReviewMatch = path.match(/^\/api\/marketing\/tasks\/([^/]+)\/review$/);
+        if (marketingTaskReviewMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTaskReview(actor, decodeURIComponent(marketingTaskReviewMatch[1]), await body(request), nowFn()));
+        }
+        throw new StoreError('NOT_FOUND', '接口不存在', 404);
       }
 
       // 任务盯办：全部强制会话鉴权，教练一律 403，经理严格以服务端 actor.id 为准

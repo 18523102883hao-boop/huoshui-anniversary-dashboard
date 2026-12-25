@@ -241,6 +241,43 @@ BEGIN
 END
 $upsert$;
 
+-- 源级状态记录独立于日报正文，失败和零行成功也可记录。
+CREATE TABLE IF NOT EXISTS assessment_private.manager_report_source_health (
+  source text PRIMARY KEY CHECK (source IN ('legacy', 'market')),
+  status text NOT NULL CHECK (status IN (
+    'ok', 'not_configured', 'failed_config', 'failed_read', 'failed_transform', 'failed_validation', 'failed_write'
+  )),
+  attempted_at timestamptz NOT NULL,
+  last_success_at timestamptz,
+  success_through_date date
+);
+ALTER TABLE assessment_private.manager_report_source_health ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON assessment_private.manager_report_source_health FROM PUBLIC, anon, authenticated, service_role,
+  assessment_director_reader, assessment_manager_reader, assessment_manager_reports_writer;
+
+CREATE OR REPLACE FUNCTION public.assessment_set_manager_report_source_health(
+  p_source text, p_status text, p_attempted_at timestamptz, p_through_date date
+) RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog
+AS $health$
+  INSERT INTO assessment_private.manager_report_source_health AS h
+    (source, status, attempted_at, last_success_at, success_through_date)
+  VALUES (p_source, p_status, p_attempted_at,
+    CASE WHEN p_status = 'ok' THEN p_attempted_at END,
+    CASE WHEN p_status = 'ok' THEN p_through_date END)
+  ON CONFLICT (source) DO UPDATE SET
+    status = CASE WHEN h.attempted_at <= EXCLUDED.attempted_at THEN EXCLUDED.status ELSE h.status END,
+    attempted_at = greatest(h.attempted_at, EXCLUDED.attempted_at),
+    last_success_at = greatest(h.last_success_at, EXCLUDED.last_success_at),
+    success_through_date = greatest(h.success_through_date, EXCLUDED.success_through_date)
+  WHERE h.attempted_at <= EXCLUDED.attempted_at
+     OR h.last_success_at IS NULL OR h.last_success_at < EXCLUDED.last_success_at;
+$health$;
+REVOKE ALL ON FUNCTION public.assessment_set_manager_report_source_health(text, text, timestamptz, date)
+  FROM PUBLIC, anon, authenticated, service_role, assessment_director_reader, assessment_manager_reader, assessment_manager_reports_writer;
+GRANT EXECUTE ON FUNCTION public.assessment_set_manager_report_source_health(text, text, timestamptz, date)
+  TO service_role, assessment_manager_reports_writer;
+
 -- 2. 总监只读查询 RPC（仅授权给 assessment_director_reader 与 service_role）
 CREATE OR REPLACE FUNCTION public.assessment_director_manager_reports(
   p_from date DEFAULT NULL,
@@ -289,6 +326,10 @@ BEGIN
     'from', v_from,
     'to', v_to,
     'count', jsonb_array_length(v_rows),
+    'source_health', coalesce((
+      SELECT jsonb_object_agg(h.source, to_jsonb(h) - 'source')
+      FROM assessment_private.manager_report_source_health h
+    ), '{}'::jsonb),
     'rows', v_rows
   );
 END

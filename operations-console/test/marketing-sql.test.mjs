@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { MARKETING_RPC_NAMES } from '../src/marketing-postgrest-store.mjs';
+
+const migrationPath = new URL('../sql/20261223_marketing_pilot_schema.sql', import.meta.url);
+const rollbackPath = new URL('../deploy/marketing-rollback.sql', import.meta.url);
+const adapterPath = new URL('../src/marketing-postgrest-store.mjs', import.meta.url);
+
+const MARKETING_TABLES = [
+  'marketing_topics', 'marketing_benchmarks', 'marketing_templates', 'marketing_tasks', 'marketing_comments',
+  'marketing_channels', 'marketing_knowledge', 'marketing_scoring_config', 'marketing_hotspots', 'marketing_meta'
+];
+const PUBLIC_RPCS = [
+  'marketing_list', 'marketing_get', 'marketing_find_topic', 'marketing_create', 'marketing_update',
+  'marketing_delete', 'marketing_get_scoring_config', 'marketing_set_scoring_config', 'marketing_seed_if_empty'
+];
+
+function stripComments(sql) {
+  return sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+}
+
+test('营销持久化迁移：独立 schema 命名隔离、RLS 默认 deny、仅 marketing_bff 可执行 RPC、禁止匿名读写', async () => {
+  const raw = await readFile(migrationPath, 'utf8');
+  const sql = stripComments(raw);
+
+  // 命名与既有 assessment_* 体系隔离：不触碰任何 assessment_* 对象/表/角色
+  assert.equal(/assessment_/i.test(sql), false, '迁移代码不得引用或修改 assessment_* 体系');
+  assert.doesNotMatch(sql, /\b(?:staff|targets|worklogs|wecom_deals|wecom_sync_meta|deals|settings)\b/i, '不得触碰既有业务表');
+  assert.match(sql, /CREATE SCHEMA IF NOT EXISTS marketing_private;/);
+  assert.match(sql, /REVOKE ALL ON SCHEMA marketing_private FROM PUBLIC, anon, authenticated, service_role;/);
+  assert.match(sql, /CREATE ROLE marketing_bff NOLOGIN NOINHERIT/);
+  assert.match(sql, /GRANT marketing_bff TO authenticator;/);
+  assert.match(sql, /GRANT USAGE ON SCHEMA public TO marketing_bff;/);
+
+  // 表与 RLS 默认 deny
+  for (const table of MARKETING_TABLES) {
+    assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS marketing_private\\.${table}\\b`), `缺少表 ${table}`);
+    assert.match(sql, new RegExp(`ALTER TABLE marketing_private\\.${table} ENABLE ROW LEVEL SECURITY;`), `未启用 RLS: ${table}`);
+  }
+  assert.doesNotMatch(sql, /CREATE POLICY/i, '默认 deny：不得创建任何 RLS policy');
+  assert.doesNotMatch(sql, /FORCE ROW LEVEL SECURITY/i);
+  const tableRevoke = sql.match(/REVOKE ALL ON TABLE([\s\S]*?)FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/);
+  assert.ok(tableRevoke, '缺少表级 REVOKE');
+  for (const table of MARKETING_TABLES) {
+    assert.match(tableRevoke[1], new RegExp(`marketing_private\\.${table}`), `表级 REVOKE 缺少 ${table}`);
+  }
+  assert.doesNotMatch(sql, /GRANT\s+(?:SELECT|INSERT|UPDATE|DELETE|ALL)[^;]*\sON\s+(?:TABLE\s+)?marketing_private/i, '禁止向任何角色授予表级权限');
+
+  // GRANT 语句只允许：角色成员授予 authenticator、public schema USAGE、9 个 RPC 的 EXECUTE 给 marketing_bff
+  const grants = sql.match(/\bGRANT\s+[^;]+;/gi) || [];
+  assert.ok(grants.length >= 3);
+  for (const stmt of grants) {
+    const target = stmt.split(/\bTO\b/i)[1] || '';
+    assert.doesNotMatch(target, /\b(anon|authenticated|service_role|PUBLIC)\b/i, `存在越权 GRANT: ${stmt}`);
+    assert.match(stmt, /TO\s+(marketing_bff|authenticator)\s*;/i, `未知授权目标: ${stmt}`);
+  }
+
+  // 9 个对外 RPC：SECURITY DEFINER + 固定 search_path + 仅 marketing_bff 执行
+  const adapterRpcs = Object.values(MARKETING_RPC_NAMES).sort();
+  assert.deepEqual(adapterRpcs, [...PUBLIC_RPCS].sort(), '适配器 RPC 名与迁移必须一致');
+  for (const rpc of PUBLIC_RPCS) {
+    assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION public\\.${rpc}\\(`), `缺少 RPC ${rpc}`);
+  }
+  const fnBlocks = sql.split(/CREATE OR REPLACE FUNCTION /).slice(1);
+  const publicMarketingBlocks = fnBlocks.filter((block) => block.startsWith('public.marketing_'));
+  assert.equal(publicMarketingBlocks.length, PUBLIC_RPCS.length);
+  for (const block of publicMarketingBlocks) {
+    const name = block.slice('public.'.length, block.indexOf('('));
+    assert.match(block, /SECURITY DEFINER/i, `${name} 必须 SECURITY DEFINER`);
+    assert.match(block, /SET search_path = pg_catalog/i, `${name} 必须固定 search_path = pg_catalog`);
+  }
+  const revokeBlocks = [...sql.matchAll(/REVOKE ALL ON FUNCTION([\s\S]*?)FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/g)].map((m) => m[1]).join('\n');
+  const grantBlocks = [...sql.matchAll(/GRANT EXECUTE ON FUNCTION([\s\S]*?)TO marketing_bff;/g)].map((m) => m[1]).join('\n');
+  assert.ok(revokeBlocks, '缺少 RPC 级 REVOKE');
+  assert.ok(grantBlocks, '缺少 marketing_bff 的 RPC EXECUTE 授权');
+  for (const rpc of PUBLIC_RPCS) {
+    assert.match(revokeBlocks, new RegExp(`public\\.${rpc}\\(`), `RPC REVOKE 缺少 ${rpc}`);
+    assert.match(grantBlocks, new RegExp(`public\\.${rpc}\\(`), `RPC GRANT 缺少 ${rpc}`);
+  }
+  for (const helper of ['iso_ts', 'resource_table', 'resource_pk', 'resource_columns', 'resource_defaults']) {
+    assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION marketing_private\\.${helper}\\(`), `缺少私有辅助函数 ${helper}`);
+    assert.match(revokeBlocks, new RegExp(`marketing_private\\.${helper}\\(`), `私有函数未收回权限: ${helper}`);
+    assert.doesNotMatch(grantBlocks, new RegExp(`marketing_private\\.${helper}\\(`), `私有函数不得授予 marketing_bff: ${helper}`);
+  }
+
+  // 服务端强制口径的数据库第二道保险
+  assert.match(sql, /CONSTRAINT marketing_topics_low_fan_requires_verified_fans CHECK \(\s*low_fan_verified = false OR \(fans_status = 'verified' AND low_fan_status = 'low_fan_verified'\)\s*\)/);
+  assert.match(sql, /CONSTRAINT marketing_topics_counts_require_source CHECK/);
+  assert.match(sql, /CREATE UNIQUE INDEX IF NOT EXISTS marketing_topics_platform_item_uidx\s+ON marketing_private\.marketing_topics \(platform, platform_item_id\) WHERE platform_item_id <> '';/);
+  assert.match(sql, /CONSTRAINT marketing_tasks_pending_review_requires_proof CHECK/);
+  assert.match(sql, /source_type text NOT NULL DEFAULT 'marketing' CHECK \(source_type = 'marketing'\)/);
+  assert.match(sql, /CONSTRAINT marketing_scoring_config_shapes CHECK/);
+
+  // 幂等与 schema 缓存刷新
+  for (const marker of [
+    /CREATE OR REPLACE FUNCTION/g, /CREATE TABLE IF NOT EXISTS/g, /CREATE UNIQUE INDEX IF NOT EXISTS/g,
+    /ON CONFLICT \(id\) DO NOTHING/g, /ON CONFLICT \(key\) DO UPDATE/g
+  ]) assert.ok((sql.match(marker) || []).length >= 1, `缺少幂等标记 ${marker}`);
+  assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
+
+  // 迁移末尾自检（权限异常即回滚事务）
+  assert.match(sql, /DO \$verify_marketing_matrix\$/);
+  assert.match(sql, /NOT has_function_privilege\('marketing_bff', p\.oid, 'EXECUTE'\)/);
+  assert.match(sql, /has_table_privilege\('marketing_bff', c\.oid, 'SELECT'\)/);
+});
+
+test('营销持久化回滚脚本：幂等移除全部 marketing_* 对象、不触碰既有 assessment_* 对象', async () => {
+  const raw = await readFile(rollbackPath, 'utf8');
+  const sql = stripComments(raw);
+  assert.equal(/assessment_/i.test(sql), false, '回滚脚本不得触碰 assessment_* 体系');
+  for (const rpc of PUBLIC_RPCS) {
+    assert.match(sql, new RegExp(`DROP FUNCTION IF EXISTS public\\.${rpc}\\(`), `回滚缺少 ${rpc}`);
+  }
+  for (const helper of ['iso_ts', 'resource_table', 'resource_pk', 'resource_columns', 'resource_defaults']) {
+    assert.match(sql, new RegExp(`DROP FUNCTION IF EXISTS marketing_private\\.${helper}\\(`), `回滚缺少私有函数 ${helper}`);
+  }
+  for (const table of MARKETING_TABLES) {
+    assert.match(sql, new RegExp(`DROP TABLE IF EXISTS marketing_private\\.${table};`), `回滚缺少表 ${table}`);
+  }
+  assert.match(sql, /DROP SCHEMA IF EXISTS marketing_private;/);
+  assert.match(sql, /IF EXISTS \(SELECT FROM pg_roles WHERE rolname = 'marketing_bff'\)/);
+  assert.match(sql, /DROP ROLE marketing_bff;/);
+  assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
+});
+
+test('PostgREST 适配器安全契约：仅经 /rest/v1/rpc/ 最小权限 RPC，不直连表、不打印令牌', async () => {
+  const source = await readFile(adapterPath, 'utf8');
+  assert.match(source, /'\/rest\/v1\/rpc\/' \+ rpcName/);
+  assert.doesNotMatch(source, /\/rest\/v1\/(?!rpc)/, '适配器不得直连 PostgREST 表端点');
+  assert.doesNotMatch(source, /\/rest\/v1\/(?:marketing_|assessment_)/);
+  assert.match(source, /apikey: key, Authorization: 'Bearer ' \+ bearer/);
+  assert.match(source, /redirect: 'error'/);
+  assert.match(source, /AbortSignal\.timeout\(timeoutMs\)/);
+  assert.doesNotMatch(source, /console\.(?:log|error|warn|info)\(/, '适配器不得打印令牌或上游细节');
+  assert.doesNotMatch(source, /createUnavailable|process\.env/, '适配器不直接读取进程环境，由 server.mjs 统一装配');
+});

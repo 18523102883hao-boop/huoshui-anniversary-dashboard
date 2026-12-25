@@ -20,7 +20,11 @@ export function makeSessionV2({ user, tokenVersion = 1, isDefaultPassword = fals
   const persistent = persistentReport && scope === 'report_only';
   const role = scope === 'report_only'
     ? 'coach'
-    : (user.isAdmin === true || user.role === 'admin' ? 'admin' : (user.role === 'manager' || user.isManager === true ? 'manager' : 'coach'));
+    : (user.isAdmin === true || user.role === 'admin'
+      ? 'admin'
+      : (user.role === 'manager' || user.isManager === true
+        ? 'manager'
+        : (user.role === 'marketing' ? 'marketing' : 'coach')));
   const payload = {
     uid: String(user.id),
     role,

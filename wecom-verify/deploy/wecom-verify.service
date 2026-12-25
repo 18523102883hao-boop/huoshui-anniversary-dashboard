@@ -1,0 +1,34 @@
+[Unit]
+Description=WeCom OAuth Step-3 minimal verification probe (loopback 127.0.0.1 only)
+Documentation=file:/opt/wecom-verify/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 专用低权限账户（部署前创建一次）：
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin wecom-verify
+User=wecom-verify
+Group=wecom-verify
+WorkingDirectory=/opt/wecom-verify
+# 环境变量仅存于服务器 600 权限文件，不进仓库/日志/聊天
+EnvironmentFile=/etc/wecom-verify/wecom-verify.env
+ExecStart=/usr/bin/python3 /opt/wecom-verify/server.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+
+# 加固：只读文件系统、不可提权、仅本机回环网络（代码固定绑定 127.0.0.1）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -38,7 +38,8 @@ DEPARTMENTS = (
 )
 DEPT_BY_ROLE = {d['role']: d['dept'] for d in DEPARTMENTS}
 ROLE_BY_DEPT = {d['dept']: d['role'] for d in DEPARTMENTS}
-DEFAULT_MANAGER_NAMES = frozenset({'冯迪', '傅岩珂'})
+MARKET_DEPARTMENT = {'dept': '市场部', 'manager_name': '市场部经理'}
+DEFAULT_MANAGER_NAMES = frozenset(d['manager_name'] for d in DEPARTMENTS)
 
 # 2026-12 已锁部门目标档位（与 performance-core.mjs 及 20261218_sprint_target_140.sql 一致）
 MANAGER_LOCKED_BASELINE_202612 = Decimal('123100')  # 100% 单部门基准；全馆 246,200
@@ -59,6 +60,7 @@ NON_28DEG_KEYWORDS = (
 PROTECTED_28DEG_KEYWORDS = (
     '28度', '活水馆', '泳训', '会籍', '教练', '大屏', '小程序', '业绩', '游泳',
     '跑步机', '水灸', '体测', '工资', '薪酬', '日报', '冯迪', '傅岩珂', '阿珂',
+    '市场部',
 )
 
 # 过程漏斗风险阈值（纯确定性规则）
@@ -436,10 +438,13 @@ def _collect_manager_names(bundle):
             m_name = str(r.get('manager_name') or '').strip()
             if m_name:
                 names.add(m_name)
+    if not any(isinstance(row, dict) and row.get('dept') == MARKET_DEPARTMENT['dept']
+               and row.get('manager_name') for row in (bundle.get('manager_reports') or [])):
+        names.add(MARKET_DEPARTMENT['manager_name'])
     return names
 
 
-def classify_task_scope(task):
+def classify_task_scope(task, manager_names=()):
     """
     28 度任务确定性分类（28deg vs non_28deg）：
     当 visibility == 'director_only' 且 (title 或 sourceTitle 命中非 28 度关键词)
@@ -452,7 +457,7 @@ def classify_task_scope(task):
     source_title = str(task.get('sourceTitle') or task.get('source_title') or '')
     combined = title + '\n' + source_title
     has_non_28 = any(kw in combined for kw in NON_28DEG_KEYWORDS)
-    has_protected = any(kw in title for kw in PROTECTED_28DEG_KEYWORDS)
+    has_protected = any(kw in title for kw in (*PROTECTED_28DEG_KEYWORDS, *manager_names))
     if has_non_28 and not has_protected:
         return 'non_28deg'
     return '28deg'
@@ -915,7 +920,8 @@ def _build_section_2_manager_reconciliation(as_of_date, bundle, mtd_deals, dept_
         self_target = to_optional_decimal(r.get('self_monthly_target'))
         target_diff_140 = (self_target - locked_140) if (self_target is not None and locked_140 is not None) else None
 
-        has_diff = any(x is not None and x != 0 for x in (daily_diff, mtd_diff, target_diff_140))
+        sales_reconciled = dept in ROLE_BY_DEPT
+        has_diff = sales_reconciled and any(x is not None and x != 0 for x in (daily_diff, mtd_diff, target_diff_140))
         if has_diff:
             discrepancy_count += 1
 
@@ -923,38 +929,70 @@ def _build_section_2_manager_reconciliation(as_of_date, bundle, mtd_deals, dept_
             f'{d["staff_name"]} {fmt_money(d["amount"])}元({d["product"]})'
             for d in sorted(day_deals, key=lambda x: (-x['amount'], x['staff_name']))
         ]
-        reconciliation_items.append({
-            'report_date': r_date_str,
-            'dept': dept,
-            'manager_name': m_name,
-            'tomorrow_plan_target_date': plan_target_date,
-            'tomorrow_plan_is_today': plan_is_today,
-            'has_discrepancy': has_diff,
-            'daily_sales_check': {
+        if sales_reconciled:
+            daily_check = {
                 'manager_reported': money_str(self_daily),
                 'system_calculated': money_str(sys_daily),
                 'difference_manager_minus_system': money_str(daily_diff),
                 'matched': daily_diff == 0 if daily_diff is not None else None,
                 'system_deal_count': len(day_deals),
                 'system_deal_clues': clues,
-            },
-            'mtd_sales_check': {
+            }
+            mtd_check = {
                 'manager_reported': money_str(self_mtd),
                 'system_calculated_as_of_report_date': money_str(sys_mtd),
                 'difference_manager_minus_system': money_str(mtd_diff),
                 'matched': mtd_diff == 0 if mtd_diff is not None else None,
-            },
-            'monthly_target_check': {
+            }
+            target_check = {
                 'manager_reported': money_str(self_target),
                 'system_locked_100': money_str(locked_100),
                 'system_locked_130': money_str(locked_130),
                 'system_locked_140': money_str(locked_140),
                 'difference_vs_locked_140': money_str(target_diff_140),
                 'matched_locked_140': target_diff_140 == 0 if target_diff_140 is not None else None,
-            },
-        })
+            }
+        else:
+            # 市场部等非销售部门：只纳入日报提交/内容跟踪，不参与销售业绩双向核账，绝不把空销售额误报为 0 差额
+            daily_check = {
+                'manager_reported': money_str(self_daily),
+                'system_calculated': None,
+                'difference_manager_minus_system': None,
+                'matched': None,
+                'system_deal_count': 0,
+                'system_deal_clues': [],
+            }
+            mtd_check = {
+                'manager_reported': money_str(self_mtd),
+                'system_calculated_as_of_report_date': None,
+                'difference_manager_minus_system': None,
+                'matched': None,
+            }
+            target_check = {
+                'manager_reported': money_str(self_target),
+                'system_locked_100': None,
+                'system_locked_130': None,
+                'system_locked_140': None,
+                'difference_vs_locked_140': None,
+                'matched_locked_140': None,
+            }
+        item = {
+            'report_date': r_date_str,
+            'dept': dept,
+            'manager_name': m_name,
+            'tomorrow_plan_target_date': plan_target_date,
+            'tomorrow_plan_is_today': plan_is_today,
+            'sales_reconciled': sales_reconciled,
+            'has_discrepancy': has_diff,
+            'daily_sales_check': daily_check,
+            'mtd_sales_check': mtd_check,
+            'monthly_target_check': target_check,
+        }
+        if not sales_reconciled:
+            item['reconciliation_note'] = '非销售部门，不参与销售业绩双向核账'
+        reconciliation_items.append(item)
 
-    dept_by_manager = {d['manager_name']: d['dept'] for d in DEPARTMENTS}
+    dept_by_manager = {d['manager_name']: d['dept'] for d in (*DEPARTMENTS, MARKET_DEPARTMENT)}
     for r in sorted_reports:
         m_name = str(r.get('manager_name') or '').strip()
         if m_name and m_name not in dept_by_manager:
@@ -1008,7 +1046,9 @@ def _build_section_2_manager_reconciliation(as_of_date, bundle, mtd_deals, dept_
         'source': bundle.get('manager_reports_source', 'unknown'),
         'report_count': len(reconciliation_items),
         'discrepancy_count': discrepancy_count,
-        'note': '双向复核绝不自动覆盖任何一方；差额≠0 项需管理层与当事人核对原始凭证。',
+        'sales_reconciled_report_count': sum(1 for x in reconciliation_items if x.get('sales_reconciled', True)),
+        'non_sales_report_count': sum(1 for x in reconciliation_items if not x.get('sales_reconciled', True)),
+        'note': '双向复核绝不自动覆盖任何一方；差额≠0 项需管理层与当事人核对原始凭证。非销售部门（如市场部）仅纳入日报提交与内容跟踪，不参与销售业绩核账。',
         'manager_report_submission': manager_submission,
         'reconciliation_items': reconciliation_items,
         'managers': managers_summary,
@@ -1138,10 +1178,11 @@ def _build_section_4_tasks(as_of_date, bundle):
     raw_tasks = payload.get('tasks') or []
     tasks_28 = []
     excluded_non_28deg_count = 0
+    manager_names = _collect_manager_names(bundle)
     for task in raw_tasks:
         if not isinstance(task, dict):
             continue
-        if classify_task_scope(task) == 'non_28deg':
+        if classify_task_scope(task, manager_names) == 'non_28deg':
             excluded_non_28deg_count += 1
         else:
             tasks_28.append(task)
@@ -1306,11 +1347,16 @@ def _build_weekly_review(as_of_date, staff_rows, all_included_deals, worklogs, s
             for wt in (r.get('work_types') or []):
                 mgr_wt_by_name[m_name][str(wt)] += 1
 
-    dept_by_mgr = {d['manager_name']: d['dept'] for d in DEPARTMENTS}
+    dept_by_mgr = {d['manager_name']: d['dept'] for d in (*DEPARTMENTS, MARKET_DEPARTMENT)}
+    for r in (sec2.get('_raw_reports') or []):
+        m_name = str(r.get('manager_name') or '').strip()
+        if m_name and m_name not in dept_by_mgr:
+            dept_by_mgr[m_name] = str(r.get('dept') or '')
     for m_name in sorted(manager_names):
         dept = dept_by_mgr.get(m_name, '')
         submitted_cnt = len(mgr_dates_by_name.get(m_name, set()))
         rate_num, rate_disp = fmt_pct(Decimal(submitted_cnt), Decimal(7))
+        dept_sales_info = dept_summary.get(dept)
         mgr_coverage.append({
             'manager_name': m_name,
             'dept': dept,
@@ -1319,8 +1365,9 @@ def _build_weekly_review(as_of_date, staff_rows, all_included_deals, worklogs, s
             'coverage_pct': rate_num,
             'coverage_display': rate_disp,
             'work_type_distribution': dict(mgr_wt_by_name[m_name].most_common()),
-            'dept_7d_sales': dept_summary.get(dept, {}).get('sales', '0'),
-            'dept_7d_deal_count': dept_summary.get(dept, {}).get('deal_count', 0),
+            'sales_reconciled': dept_sales_info is not None,
+            'dept_7d_sales': dept_sales_info.get('sales') if dept_sales_info else None,
+            'dept_7d_deal_count': dept_sales_info.get('deal_count') if dept_sales_info else None,
         })
 
     # 7 日双向核账汇总
@@ -1620,7 +1667,11 @@ def render_markdown(facts):
     if m['status'] == 'pending_data':
         lines.append(f'- **状态**：待补数（{m["message"]}）')
     else:
-        lines.append(f'- **状态**：共核对 **{m["report_count"]}** 条经理日报，其中 **{m["discrepancy_count"]}** 条存在差额（{m["note"]}）')
+        non_sales_note = (
+            f'；其中非销售部门 {m["non_sales_report_count"]} 条仅纳入提交与内容跟踪，不参与销售业绩核账'
+            if m.get('non_sales_report_count') else ''
+        )
+        lines.append(f'- **状态**：共核对 **{m["report_count"]}** 条经理日报，其中 **{m["discrepancy_count"]}** 条存在差额（{m["note"]}{non_sales_note}）')
         if m.get('manager_report_submission'):
             sub_parts = [
                 f'{s["dept"]}·{s["manager_name"]}：昨日({s["yesterday_date"]}){"已提交" if s["submitted_yesterday"] else "未提交"}（最近提交：{s["latest_report_date"] or "无"}）'
@@ -1638,8 +1689,9 @@ def render_markdown(facts):
             d2 = f'{fmt_money(c2["manager_reported"])} / {fmt_money(c2["system_calculated_as_of_report_date"])} / {fmt_money(c2["difference_manager_minus_system"])}'
             d3 = f'{fmt_money(c3["manager_reported"])} / {fmt_money(c3["system_locked_140"])} / {fmt_money(c3["difference_vs_locked_140"])}'
             mark = ' **⚠**' if item['has_discrepancy'] else ''
+            sales_note = '（非销售部门，不参与销售核账）' if not item.get('sales_reconciled', True) else ''
             clue_text = f'{c1["system_deal_count"]}单：' + ('；'.join(c1['system_deal_clues']) if c1['system_deal_clues'] else '无')
-            lines.append(f'| {item["report_date"]} | {item["dept"]}·{item["manager_name"]}{mark} | {d1} | {d2} | {d3} | {clue_text} |')
+            lines.append(f'| {item["report_date"]} | {item["dept"]}·{item["manager_name"]}{mark}{sales_note} | {d1} | {d2} | {d3} | {clue_text} |')
 
         lines.extend(['', '### 经理近 3 天工作摘要与日期锚定计划', ''])
         for m_name, ms in m['managers'].items():
@@ -1704,7 +1756,12 @@ def render_markdown(facts):
             '- **7日一线 Top3**：' + ('、'.join(f'{x["name"]}({fmt_money(x["sales"])}元/{x["deal_count"]}单)' for x in wk['frontline_top3']) or '无'),
             '- **7日0单一线**：' + ('、'.join(x['name'] for x in wk['frontline_zero_deal']) or '无'),
             f'- **7日一线过程汇总**：电话 {fmt_money(wk["frontline_process_totals"]["电话"])} · 资源 {fmt_money(wk["frontline_process_totals"]["资源"])} · 到访 {fmt_money(wk["frontline_process_totals"]["到访"])} · 体验课 {fmt_money(wk["frontline_process_totals"]["体验课"])} · 成交 {wk["frontline_process_totals"]["deals"]}单/{fmt_money(wk["frontline_process_totals"]["sales"])}元',
-            '- **7日经理日报覆盖率**：' + '；'.join(f'{mc["dept"]}·{mc["manager_name"]} {mc["submitted_days"]}/7（{mc["coverage_display"]}，部门7日 {fmt_money(mc["dept_7d_sales"])}元）' for mc in wk['manager_coverage']),
+            '- **7日经理日报覆盖率**：' + '；'.join(
+                f'{mc["dept"]}·{mc["manager_name"]} {mc["submitted_days"]}/7（{mc["coverage_display"]}，'
+                + (f'部门7日 {fmt_money(mc["dept_7d_sales"])}元' if mc.get('dept_7d_sales') is not None else '非销售部门不参与销售核账')
+                + '）'
+                for mc in wk['manager_coverage']
+            ),
             f'- **7日核账汇总**：日差 {wk["reconciliation_summary"]["daily_diff_days"]} 天 · 月累差 {wk["reconciliation_summary"]["mtd_diff_days"]} 天 · 目标差 {wk["reconciliation_summary"]["target_diff_days"]} 天',
             f'- **7日28度任务闭环**：已完成 {wk["tasks_summary"]["done7d"]} · 逾期 {wk["tasks_summary"]["overdue"]} · 待验收 {wk["tasks_summary"]["pendingReview"]} · 高优草稿 {wk["tasks_summary"]["urgentDrafts"]}',
         ])

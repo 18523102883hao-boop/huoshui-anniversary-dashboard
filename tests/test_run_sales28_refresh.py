@@ -112,6 +112,29 @@ class TestRunSales28Refresh(unittest.TestCase):
             self.assertNotIn('super_secret_api_key_998877', all_text)
             self.assertNotIn('13900001122', all_text)
 
+    def test_partial_source_receipt_degrades_facts_and_skip_market_passes_through(self):
+        result = (
+            {'legacy': {'status': 'live'}, 'market': {'status': 'failed_write'}},
+            {'upserted': 1, 'sources': {
+                'legacy': {'status': 'applied', 'upserted': 1},
+                'market': {'status': 'failed_write', 'upserted': 0},
+            }},
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(refresh_mod.sync_mod, 'run_sync', return_value=result) as sync,
+            mock.patch.object(refresh_mod.facts_mod, 'fetch_live_bundle', return_value=base_fixture()),
+        ):
+            # The fake returns the previous partial result so we can verify that it survives the entry point.
+            facts, _, _ = refresh_mod.run_refresh(
+                as_of_date=date(2026, 12, 21), out_dir=tmp, skip_market=True
+            )
+        self.assertTrue(sync.call_args.kwargs['skip_market'])
+        self.assertEqual(facts['manager_sync_status'], 'failed')
+        self.assertFalse(facts['is_green'])
+        self.assertEqual(facts['manager_sync_summary']['legacy_upserted'], 1)
+        self.assertEqual(facts['manager_sync_summary']['market_status'], 'failed_write')
+
     def test_dry_run_writes_nothing_and_write_failure_returns_nonzero(self):
         with tempfile.TemporaryDirectory() as tmp:
             env_path = self._write_mock_env(tmp)

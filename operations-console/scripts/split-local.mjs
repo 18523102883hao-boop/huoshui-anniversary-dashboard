@@ -44,7 +44,12 @@ const surfaces = {
       managerReportsUpstream: createManagerReportsMock(),
       advisorMock,
       advisorBridgeSecret: 'local-mock-advisor-bridge-hmac-v1',
-      tvUpstream: tv, tvDir: join(operationsDir, 'tv')
+      tvUpstream: tv, tvDir: join(operationsDir, 'tv'),
+      // 合成演示：市场部同事账号与两位演示经理的部门映射（仅本地隔离预览）
+      marketingPhones: ['13800000006'],
+      managerDepartments: '13800000004=huiji,13800000005=yongxun',
+      douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
+      douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach')
     }
   })
 };

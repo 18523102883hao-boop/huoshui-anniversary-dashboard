@@ -354,6 +354,118 @@ try {
     await db.exec('RESET ROLE');
   }
 
+  // 15. 市场部日报：列约束不枚举部门，RPC 接受 dept='市场部' 且空销售额字段为 null，重复写入幂等
+  const marketRow = {
+    manager_wecom_id: 'synthetic_market_id_5',
+    manager_name: '示例市场经理',
+    dept: '市场部',
+    report_date: '2026-12-23',
+    self_daily_sales: null,
+    self_mtd_sales: null,
+    self_monthly_target: null,
+    today_work: '1.合成市场部今日工作\n2.复盘内容排期',
+    tomorrow_plan: '推进直播脚本与素材拍摄',
+    work_types: ['直播', '对接类'],
+    estimated_hours: null,
+    item_count: null,
+    saturation: null,
+    raw_record: {
+      source_kind: 'market_daily_report',
+      source_docid: 'synthetic_market_id_1',
+      sheet_id: 'sheet_example_market',
+      sheet_name: '日报',
+      source_name: '示例填报别名',
+      projects: null,
+      multi_select: ['直播', '对接类'],
+      attachments: []
+    },
+    synced_at: '2026-12-24T08:00:00+08:00'
+  };
+  await db.exec('SET ROLE assessment_manager_reports_writer');
+  const marketFirst = await sql(
+    'SELECT public.assessment_upsert_manager_daily_reports($1::jsonb) AS result',
+    [JSON.stringify([marketRow])]
+  );
+  assert.deepEqual(marketFirst[0].result, { upserted: 1, inserted: 1, updated: 0 });
+  const marketSecond = await sql(
+    'SELECT public.assessment_upsert_manager_daily_reports($1::jsonb) AS result',
+    [JSON.stringify([{ ...marketRow, today_work: '1.合成市场部今日工作（更正）' }])]
+  );
+  assert.deepEqual(marketSecond[0].result, { upserted: 1, inserted: 0, updated: 1 });
+  await db.exec('RESET ROLE');
+
+  const marketStored = await sql(`
+    SELECT manager_wecom_id, manager_name, dept, report_date,
+           self_daily_sales, self_mtd_sales, self_monthly_target,
+           today_work, tomorrow_plan, work_types, estimated_hours, item_count, saturation,
+           raw_record
+      FROM assessment_private.manager_daily_reports
+     WHERE dept = '市场部'
+  `);
+  assert.equal(marketStored.length, 1);
+  assert.equal(marketStored[0].manager_wecom_id, 'synthetic_market_id_5');
+  assert.equal(marketStored[0].manager_name, '示例市场经理');
+  assert.equal(marketStored[0].report_date.toISOString().slice(0, 10), '2026-12-23');
+  assert.equal(marketStored[0].self_daily_sales, null);
+  assert.equal(marketStored[0].self_mtd_sales, null);
+  assert.equal(marketStored[0].self_monthly_target, null);
+  assert.equal(marketStored[0].estimated_hours, null);
+  assert.equal(marketStored[0].item_count, null);
+  assert.deepEqual(marketStored[0].work_types, ['直播', '对接类']);
+  assert.equal(marketStored[0].raw_record.source_name, '示例填报别名');
+
+  await db.exec('SET ROLE assessment_director_reader');
+  const marketRead = await sql(
+    "SELECT public.assessment_director_manager_reports('2026-12-23'::date, '2026-12-23'::date) AS result"
+  );
+  assert.equal(marketRead[0].result.count, 1);
+  assert.equal(marketRead[0].result.rows[0].dept, '市场部');
+  assert.equal(marketRead[0].result.rows[0].self_daily_sales, null);
+  assert.deepEqual(marketRead[0].result.rows[0].work_types, ['直播', '对接类']);
+  await db.exec('RESET ROLE');
+
+  await db.exec('SET ROLE assessment_manager_reports_writer');
+  const writeHealth = (status, at, through) => sql(
+    "SELECT public.assessment_set_manager_report_source_health('market', $1, $2, $3)", [status, at, through]
+  );
+  await writeHealth('ok', '2026-12-23T08:00:00+08:00', '2026-12-22');
+  await writeHealth('failed_read', '2026-12-24T08:00:00+08:00', '2026-12-23');
+  await db.exec('RESET ROLE; SET ROLE assessment_director_reader');
+  const readHealth = async () => (await sql(
+    "SELECT public.assessment_director_manager_reports('2026-12-23','2026-12-23') AS result"
+  ))[0].result;
+  const broken = await readHealth();
+  assert.equal(broken.source_health.market.status, 'failed_read');
+  assert.equal(broken.source_health.market.success_through_date, '2026-12-22');
+  assert.equal(broken.count, 1);
+  await db.exec('RESET ROLE; SET ROLE assessment_manager_reports_writer');
+  await writeHealth('ok', '2026-12-24T09:00:00+08:00', '2026-12-23');
+  await writeHealth('failed_write', '2026-12-24T08:30:00+08:00', '2026-12-23');
+  await db.exec('RESET ROLE; SET ROLE assessment_director_reader');
+  const recovered = await readHealth();
+  assert.equal(recovered.source_health.market.status, 'ok');
+  assert.equal(recovered.source_health.market.success_through_date, '2026-12-23');
+  assert.equal(recovered.count, 1);
+  await db.exec('RESET ROLE');
+
+  // 市场部行加入后，anon / authenticated / manager_reader 仍不可读写
+  for (const deniedRole of ['anon', 'authenticated', 'assessment_manager_reader']) {
+    await db.exec(`SET ROLE ${deniedRole}`);
+    await assert.rejects(sql('SELECT * FROM assessment_private.manager_daily_reports'), { code: '42501' });
+    await assert.rejects(sql('SELECT * FROM assessment_private.manager_report_source_health'), { code: '42501' });
+    await assert.rejects(sql("SELECT public.assessment_set_manager_report_source_health('market','ok',now(),CURRENT_DATE)"), { code: '42501' });
+
+    await assert.rejects(
+      sql("SELECT public.assessment_director_manager_reports('2026-12-23'::date, '2026-12-23'::date)"),
+      { code: '42501' }
+    );
+    await assert.rejects(
+      sql('SELECT public.assessment_upsert_manager_daily_reports($1::jsonb)', [JSON.stringify([marketRow])]),
+      { code: '42501' }
+    );
+    await db.exec('RESET ROLE');
+  }
+
   console.log('sales28_local_automation_grants & manager_daily_reports PGlite verification passed');
 } finally {
   await db.close();

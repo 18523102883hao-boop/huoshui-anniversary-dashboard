@@ -1,0 +1,699 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  createMarketingAiBridgeClient, buildBreakdownPrompt, normalizeBreakdownResult, generateTemplateFallback,
+  buildTemplateStructure, fitStructureToBudget, buildBreakdownBodyMd, buildTaskDraftDetail, findAiTemplateForTopic,
+  selectReferenceTemplate, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_FALLBACK_LABEL, MARKETING_AI_TEMPLATE_PREFIX
+} from '../src/marketing-ai-core.mjs';
+import { createHandler } from '../src/http-app.mjs';
+import { createMemoryStore } from './support/memory-store.mjs';
+import { demoSeed, DEMO_ACCOUNTS } from './support/demo-seed.mjs';
+import { hashPassword } from '../src/auth-core.mjs';
+import { startMockMarketingAiBridge } from '../scripts/mock-marketing-ai-bridge.mjs';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const TEST_PASSWORD = 'MarketingTest2026';
+
+function buildSeed() {
+  const seed = demoSeed();
+  const hashed = hashPassword(TEST_PASSWORD, { pepper: '', salt: '00112233445566778899aabbccddeeff' });
+  seed.auth = {
+    demo_marketing: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_manager: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_manager_m: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false }
+  };
+  return seed;
+}
+
+async function startServer({ configOverrides = {} } = {}) {
+  const store = createMemoryStore(buildSeed());
+  const handler = createHandler({
+    store,
+    config: {
+      secret: 'test-marketing-ai-secret',
+      pepper: '',
+      staticDir: join(ROOT, 'dist-web'),
+      performanceDir: join(ROOT, 'performance'),
+      marketingPhones: ['13800000006'],
+      managerDepartments: '13800000004=huiji,13800000005=yongxun',
+      localPublicMount: true,
+      sessionCacheTtlMs: 0,
+      ...configOverrides
+    }
+  });
+  const server = createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return { base, store, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+async function loginClient(base, phone, password) {
+  const loginRes = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone, password })
+  });
+  const loginJson = await loginRes.json().catch(() => ({}));
+  assert.equal(loginRes.status, 200, `login ${phone}: ${JSON.stringify(loginJson)}`);
+  const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+  return {
+    cookie,
+    user: loginJson.data?.user,
+    async request(path, { method = 'GET', body } = {}) {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: { cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { json = null; }
+      return { status: res.status, headers: res.headers, body: json, text };
+    }
+  };
+}
+
+/* ============================== 单元测试：Prompt / 规范化 / 截断 / 降级 ============================== */
+
+test('外部提示词只使用受控枚举，排除选题、业务知识与模板的自由文本', () => {
+  const marker = 'RESTRICTED_CANARY';
+  const { system, prompt } = buildBreakdownPrompt({
+    topic: { title: marker, platform: 'douyin', business_line: 'yongxun',
+      author_name: marker, notes: marker, evidence_note: marker, source_url: marker },
+    knowledge: [{ title: marker, content: marker, status: 'active' }],
+    templates: [{ id: 't', name: marker, format: marker, structure: { text: marker }, body_md: marker, status: 'active' }]
+  });
+  assert.doesNotMatch(system + prompt, /RESTRICTED_CANARY/);
+  assert.match(prompt, /泳训/);
+});
+
+test('仅配置桥地址时，外部 AI 仍关闭', async () => {
+  const mockAi = await startMockMarketingAiBridge({ mode: 'success' });
+  const srv = await startServer({ configOverrides: { marketingAiBridgeUrl: mockAi.base } });
+  try {
+    const actor = await loginClient(srv.base, '13800000006', TEST_PASSWORD);
+    const res = await actor.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(res.status, 503);
+  } finally {
+    await srv.close();
+    await mockAi.close();
+  }
+});
+
+test('实际 AI 桥默认禁用外发，显式启用后仍先验证调用方', async () => {
+  for (const approved of ['false', 'true']) {
+    const probe = createServer();
+    await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    const child = spawn(process.execPath, [join(ROOT, 'deploy/marketing-ai-bridge/marketing-ai-bridge.mjs')], {
+      env: {
+        MARKETING_AI_BRIDGE_PORT: String(port),
+        MARKETING_AI_EGRESS_APPROVED: approved,
+        MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token',
+        MARKETING_AI_UPSTREAM_URL: 'https://example.invalid/never-called'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const exited = once(child, 'exit');
+    try {
+      const started = await Promise.race([once(child.stdout, 'data'), exited]);
+      assert.match(String(started[0]), /marketing_ai.started/);
+      const response = await fetch(`http://127.0.0.1:${port}/ai/breakdown`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+      });
+      assert.equal(response.status, approved === 'true' ? 401 : 503);
+      assert.equal((await response.json()).code, approved === 'true' ? 'UNAUTHORIZED' : 'AI_EGRESS_DISABLED');
+    } finally {
+      child.kill();
+      await exited;
+    }
+  }
+});
+
+test('AI 拆解 Prompt：受控分类、选择本地参考模板与模型输出规范化', () => {
+  const topic = {
+    id: 'mt_t1', title: '孩子第一次下水怕水，教练用这 3 步安抚', platform: 'douyin', platform_item_id: 'demo-1',
+    source_type: 'collection', source_url: 'https://example.com/demo/1', author_name: '示例作者', author_fans: 1200,
+    likes: 860, collects: 120, comments_count: 36, publish_date: '2026-12-20', business_line: 'yongxun',
+    status: 'selected', notes: '可改编为「家长最怕的3件事」口播 + 教练平视沟通分镜', evidence_note: '合成演示数据'
+  };
+  const knowledge = [
+    { id: 'k1', category: '四赛道', title: '赛道一 · 硬核泳训', content: '关键词：孩子怕水、换气、泳姿纠正。', business_line: 'general', status: 'active' },
+    { id: 'k2', category: '合规词', title: '发布前合规与隐私自查', content: '禁用绝对化/承诺性用语：最、第一、唯一、包学会、百分百等。', business_line: 'general', status: 'active' },
+    { id: 'k3', category: '产品', title: '已归档知识', content: '归档内容不应进入 prompt。', business_line: 'general', status: 'archived' }
+  ];
+  const templates = [
+    { id: 'ml_seed_douyin_oral', name: '抖音口播 · 30秒痛点开场', platform: 'douyin', format: '口播', business_line: 'general', status: 'active', structure: { gold3s: '痛点开场' }, body_md: '口播模板正文' },
+    { id: 'ml_seed_douyin_storyboard', name: '抖音分镜 · 15秒课堂场景', platform: 'douyin', format: '分镜', business_line: 'yongxun', status: 'active', structure: { storyboard: [{ shot: '1' }] }, body_md: '分镜模板正文' },
+    { id: 'ml_seed_xhs', name: '小红书图文', platform: 'xhs', format: '图文', business_line: 'yongxun', status: 'active', structure: {}, body_md: '图文' },
+    { id: 'ml_ai_old', name: 'AI拆解·旧记录', platform: 'douyin', format: '分镜', business_line: 'yongxun', status: 'active', source_asset: 'topic:x', structure: {}, body_md: '' }
+  ];
+  const reference = selectReferenceTemplate(topic, templates);
+  assert.equal(reference.id, 'ml_seed_douyin_storyboard', '同业务线 + 抖音 + 分镜的模板优先，且不把 AI 拆解记录当参考模板');
+
+  const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, knowledge, templates });
+  assert.equal(referenceTemplate.id, 'ml_seed_douyin_storyboard');
+  assert.match(system, /只输出一个 JSON 对象/);
+  assert.match(system, /hook3s/);
+  assert.match(system, /storyboard/);
+  assert.match(system, /包学会/);
+  assert.match(prompt, /平台：抖音；业务线：泳训部；形式：分镜/);
+
+  // 规范化：支持 fenced JSON 文本，夹紧字段上限并过滤空 storyboard
+  const long = '长'.repeat(2000);
+  const raw = '```json\n' + JSON.stringify({
+    hook3s: ['钩子一', '钩子二', '钩子三', '多余钩子'],
+    structure: ['段落一', '段落二'],
+    whyItWorks: ['原因一'],
+    copyablePoints: ['要点一'],
+    fit28du: long,
+    complianceNotes: ['合规提醒'],
+    douyinScript: {
+      title: long,
+      oralScript: long,
+      storyboard: [
+        { shot: '1', visual: '画面一', voiceover: '口播一', subtitle: '字幕一' },
+        { time: '3-8s', scene: '', line: '', subtitle: '' }
+      ],
+      cta: '评论区留「体验」'
+    },
+    xhsRewrite: long,
+    pyqCopy: long
+  }) + '\n```';
+  const normalized = normalizeBreakdownResult(raw);
+  assert.deepEqual(normalized.hook3s, ['钩子一', '钩子二', '钩子三']);
+  assert.equal(normalized.douyinScript.storyboard.length, 1);
+  assert.equal(normalized.fit28du.length <= 360, true);
+  assert.equal(normalized.douyinScript.oralScript.length <= 900, true);
+  assert.equal(normalized.xhsRewrite.length <= 700, true);
+  assert.equal(normalized.pyqCopy.length <= 420, true);
+  assert.throws(() => normalizeBreakdownResult({ hook3s: [], structure: [], douyinScript: {} }), /INVALID_AI_RESULT/);
+
+  // 模板 structure 总长严格 <= 12000；超限时自动压缩
+  const meta = { mode: 'ai', degraded: false, provider: 'mock-ai', model: 'mock-deepseek-flash', topicId: topic.id };
+  const structure = buildTemplateStructure(normalized, meta);
+  assert.ok(JSON.stringify(structure).length <= MARKETING_AI_STRUCTURE_BUDGET);
+  assert.ok(structure.breakdown && structure.script && structure.meta);
+  const huge = {
+    breakdown: { hook3s: Array.from({ length: 3 }, () => '钩'.repeat(500)), structure: Array.from({ length: 6 }, () => '段'.repeat(800)), whyItWorks: Array.from({ length: 6 }, () => '因'.repeat(800)), copyablePoints: Array.from({ length: 6 }, () => '点'.repeat(800)), fit28du: '合'.repeat(1500), complianceNotes: Array.from({ length: 6 }, () => '规'.repeat(800)), xhsRewrite: '红'.repeat(4000), pyqCopy: '圈'.repeat(4000) },
+    script: { title: '标'.repeat(200), oralScript: '口'.repeat(6000), storyboard: Array.from({ length: 6 }, () => ({ shot: '1', visual: '画'.repeat(500), voiceover: '音'.repeat(500), subtitle: '字'.repeat(500) })), cta: '引'.repeat(500) },
+    meta
+  };
+  const fitted = fitStructureToBudget(huge, MARKETING_AI_STRUCTURE_BUDGET);
+  const fittedLen = JSON.stringify(fitted).length;
+  assert.ok(fittedLen <= MARKETING_AI_STRUCTURE_BUDGET, `压缩后 ${fittedLen} 应 <= ${MARKETING_AI_STRUCTURE_BUDGET}`);
+  assert.ok(fittedLen <= 12000);
+  const bodyMd = buildBreakdownBodyMd({ topic, result: normalized, meta });
+  assert.ok(bodyMd.length <= 8000);
+  assert.match(bodyMd, /AI 拆解 · 孩子第一次下水怕水/);
+  assert.match(bodyMd, /## 二、抖音口播与分镜脚本/);
+  assert.match(bodyMd, /## 三、小红书改写/);
+
+  // 任务草稿说明：含拆解要点/口播/分镜摘要，严格 <= 1000 字（超长输入同样截断）
+  const detail = buildTaskDraftDetail({ topic, breakdown: normalized, script: structure.script, meta });
+  assert.ok(detail.length <= 1000);
+  assert.match(detail, /【拆解要点】/);
+  assert.match(detail, /【口播摘要】/);
+  assert.match(detail, /【分镜摘要】/);
+  const hugeDetail = buildTaskDraftDetail({ topic, breakdown: huge.breakdown, script: huge.script, meta });
+  assert.ok(hugeDetail.length <= 1000, `detail ${hugeDetail.length} 应 <= 1000`);
+});
+
+test('模板降级（非AI）：本地确定性输出，同输入两次完全一致且可直接构成合法模板结构', () => {
+  const topic = { id: 'mt_seed_1', title: '孩子第一次下水怕水，教练用这 3 步安抚', business_line: 'yongxun', notes: '可改编为口播 + 分镜', platform: 'douyin' };
+  const first = generateTemplateFallback({ topic });
+  const second = generateTemplateFallback({ topic });
+  assert.deepEqual(first, second, '降级模板必须确定性（无随机/时间）');
+  assert.equal(first.hook3s.length, 3);
+  assert.ok(first.douyinScript.storyboard.length >= 4);
+  assert.ok(first.douyinScript.oralScript.length > 20);
+  assert.ok(first.xhsRewrite.length > 20);
+  assert.ok(first.pyqCopy.length > 10);
+  // 口播/分镜/改写正文不含绝对化承诺用语（complianceNotes 为「禁用词」提醒，不在此列）
+  const { complianceNotes, ...copyFields } = first;
+  assert.ok(complianceNotes.length > 0);
+  const joined = JSON.stringify(copyFields);
+  for (const banned of ['包学会', '百分百', '零风险', '全网最低', '绝对安全']) {
+    assert.equal(joined.includes(banned), false, `降级文案不应包含「${banned}」`);
+  }
+  const meta = { mode: 'template_fallback', degraded: true, degradedLabel: MARKETING_AI_FALLBACK_LABEL, provider: 'local-template', model: 'deterministic-fallback', generatedAt: '2026-12-23T06:00:00.000Z' };
+  const structure = buildTemplateStructure(normalizeBreakdownResult(first), meta);
+  assert.ok(JSON.stringify(structure).length <= MARKETING_AI_STRUCTURE_BUDGET);
+  assert.equal(structure.meta.degradedLabel, '模板降级（非AI）');
+  const bodyMd = buildBreakdownBodyMd({ topic, result: first, meta });
+  assert.match(bodyMd, /模板降级（非AI）/);
+});
+
+test('AI 桥客户端：超时/不可用映射为可重试 StoreError（504 / 503），超时下限 ≥ 90s', async () => {
+  const timedOut = createMarketingAiBridgeClient({
+    baseUrl: 'http://127.0.0.1:1',
+    timeoutMs: 1000,
+    fetchImpl: async () => { const error = new Error('aborted'); error.name = 'AbortError'; throw error; }
+  });
+  assert.ok(timedOut.timeoutMs >= 90000, '超时配置下限应为 90s');
+  await assert.rejects(() => timedOut.generate({ prompt: 'x' }), (error) => error.code === 'MARKETING_AI_TIMEOUT' && error.status === 504);
+  const unavailable = createMarketingAiBridgeClient({
+    baseUrl: 'http://127.0.0.1:1',
+    fetchImpl: async () => { throw new Error('connect ECONNREFUSED'); }
+  });
+  await assert.rejects(() => unavailable.generate({ prompt: 'x' }), (error) => error.code === 'MARKETING_AI_UNAVAILABLE' && error.status === 503);
+  for (const baseUrl of ['', 'https://example.invalid', 'http://127.0.0.1:18883/path', 'http://user@127.0.0.1']) {
+    const unconfigured = createMarketingAiBridgeClient({ baseUrl,
+      fetchImpl: () => assert.fail('不可向非回环桥地址发请求') });
+    assert.equal(unconfigured.configured, false);
+    await assert.rejects(() => unconfigured.generate({ prompt: 'x' }), (error) => error.code === 'MARKETING_AI_UNAVAILABLE' && error.status === 503);
+  }
+});
+
+/* ============================== API / RBAC / 持久化集成测试 ============================== */
+
+test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin/marketing 允许、不可见/不存在 topic）、持久化字段与长度限制', async () => {
+  const mockAi = await startMockMarketingAiBridge({ mode: 'normal' });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
+  try {
+    // 未登录 401
+    for (const [method, path] of [
+      ['POST', '/api/marketing/topics/mt_seed_1/ai-breakdown'],
+      ['POST', '/api/marketing/topics/mt_seed_1/generate-task-draft']
+    ]) {
+      const res = await fetch(`${srv.base}${path}`, { method });
+      assert.equal(res.status, 401, `${method} ${path} 未登录应 401`);
+    }
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const huijiManager = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const yongxunManager = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
+    const coach = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone, DEMO_ACCOUNTS.coachA.password);
+
+    // 教练/经理一律 403（包括不存在/其他部门 topic）
+    for (const client of [coach, huijiManager, yongxunManager]) {
+      for (const [topicId, body] of [['mt_seed_1', {}], ['mt_seed_2', { fallback: true }], ['not_exist', {}]]) {
+        const res = await client.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body });
+        assert.equal(res.status, 403, `${client.user.role} 调用 AI 拆解 ${topicId} 应 403`);
+        const draftRes = await client.request(`/api/marketing/topics/${topicId}/generate-task-draft`, { method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' } });
+        assert.equal(draftRes.status, 403, `${client.user.role} 生成任务草稿 ${topicId} 应 403`);
+      }
+    }
+
+    // 不存在 topic：admin/marketing → 404
+    const missing = await marketing.request('/api/marketing/topics/not_exist/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(missing.status, 404);
+
+    const bootBefore = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(bootBefore.status, 200);
+    const seedTemplateBefore = structuredClone(bootBefore.body.data.templates.find((item) => item.id === 'ml_seed_douyin_storyboard'));
+    const templatesBefore = bootBefore.body.data.templates.length;
+    assert.equal(findAiTemplateForTopic(bootBefore.body.data.templates, 'mt_seed_1'), null);
+
+    // 未生成拆解时直接生成任务草稿 → 409 提示先生成
+    const noTemplateDraft = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
+      method: 'POST', body: { department: 'yongxun', due_date: '2026-12-30', channel_code: 'XHS-ET01' }
+    });
+    assert.equal(noTemplateDraft.status, 409);
+    assert.equal(noTemplateDraft.body.code, 'TEMPLATE_REQUIRED');
+
+    // market 为 mt_seed_1（yongxun）生成 AI 拆解
+    const generated = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(generated.status, 200, JSON.stringify(generated.body));
+    const data = generated.body.data;
+    assert.equal(data.degraded, false);
+    assert.equal(data.updated, false);
+    const tpl = data.template;
+    assert.equal(tpl.name.startsWith(`${MARKETING_AI_TEMPLATE_PREFIX}孩子第一次下水怕水`), true, tpl.name);
+    assert.ok(tpl.name.length <= 120);
+    assert.equal(tpl.platform, 'douyin');
+    assert.equal(tpl.format, '分镜');
+    assert.equal(tpl.business_line, 'yongxun');
+    assert.equal(tpl.source_asset, 'topic:mt_seed_1');
+    assert.equal(tpl.updated_by, '市场部示例');
+    assert.equal(tpl.status, 'active');
+    assert.ok(JSON.stringify(tpl.structure).length <= 12000, 'structure 总长必须严格 <= 12000');
+    assert.ok(tpl.body_md.length <= 8000, 'body_md 必须 <= 8000');
+    assert.match(tpl.body_md, /AI 拆解 · 孩子第一次下水怕水/);
+    assert.match(tpl.body_md, /口播稿/);
+    assert.match(tpl.body_md, /分镜表/);
+    // structure 含 breakdown + script + meta，且各字段齐全
+    assert.ok(Array.isArray(tpl.structure.breakdown.hook3s) && tpl.structure.breakdown.hook3s.length > 0);
+    assert.ok(Array.isArray(tpl.structure.breakdown.structure) && tpl.structure.breakdown.structure.length > 0);
+    assert.ok(Array.isArray(tpl.structure.breakdown.whyItWorks));
+    assert.ok(Array.isArray(tpl.structure.breakdown.copyablePoints));
+    assert.ok(typeof tpl.structure.breakdown.fit28du === 'string' && tpl.structure.breakdown.fit28du.length > 0);
+    assert.ok(Array.isArray(tpl.structure.breakdown.complianceNotes));
+    assert.ok(typeof tpl.structure.breakdown.xhsRewrite === 'string' && tpl.structure.breakdown.xhsRewrite.length > 0);
+    assert.ok(typeof tpl.structure.breakdown.pyqCopy === 'string' && tpl.structure.breakdown.pyqCopy.length > 0);
+    assert.ok(typeof tpl.structure.script.title === 'string');
+    assert.ok(typeof tpl.structure.script.oralScript === 'string' && tpl.structure.script.oralScript.length > 0);
+    assert.ok(Array.isArray(tpl.structure.script.storyboard) && tpl.structure.script.storyboard.length >= 3);
+    for (const shot of tpl.structure.script.storyboard) {
+      assert.deepEqual(Object.keys(shot).sort(), ['shot', 'subtitle', 'visual', 'voiceover']);
+    }
+    assert.ok(typeof tpl.structure.script.cta === 'string' && tpl.structure.script.cta.length > 0);
+    assert.equal(tpl.structure.meta.mode, 'ai');
+    assert.equal(tpl.structure.meta.degraded, false);
+    assert.equal(tpl.structure.meta.provider, 'mock-ai');
+    assert.equal(tpl.structure.meta.topicId, 'mt_seed_1');
+    assert.equal(tpl.structure.meta.generatedBy, 'demo_marketing');
+    assert.equal(tpl.structure.meta.referenceTemplateId, 'ml_seed_douyin_storyboard');
+    assert.equal(data.meta.generatedAt, tpl.structure.meta.generatedAt);
+    assert.deepEqual(data.breakdown, tpl.structure.breakdown);
+    assert.deepEqual(data.script, tpl.structure.script);
+
+    // 原模板不被修改；bootstrap 可回看该模板；经理按业务线切片可见
+    const bootAfter = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(bootAfter.body.data.templates.length, templatesBefore + 1);
+    const seedTemplateAfter = bootAfter.body.data.templates.find((item) => item.id === 'ml_seed_douyin_storyboard');
+    assert.deepEqual(seedTemplateAfter, seedTemplateBefore, '原有模板不得被修改');
+    assert.ok(findAiTemplateForTopic(bootAfter.body.data.templates, 'mt_seed_1'));
+
+    const huijiBoot = await huijiManager.request('/api/marketing/bootstrap');
+    assert.equal(findAiTemplateForTopic(huijiBoot.body.data.templates, 'mt_seed_1'), null, '会籍经理看不到泳训选题的 AI 模板');
+    const yongxunBoot = await yongxunManager.request('/api/marketing/bootstrap');
+    const yongxunTpl = findAiTemplateForTopic(yongxunBoot.body.data.templates, 'mt_seed_1');
+    assert.ok(yongxunTpl && yongxunTpl.id === tpl.id, '泳训经理可见本部门选题的 AI 拆解模板/结果');
+    assert.equal(JSON.stringify(yongxunTpl.structure.breakdown).length > 0, true);
+
+    // 重复生成：更新同一条记录，不产生重复、不改原模板
+    const regenerated = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { regenerate: true } });
+    assert.equal(regenerated.status, 200);
+    assert.equal(regenerated.body.data.updated, true);
+    assert.equal(regenerated.body.data.template.id, tpl.id);
+    const bootRegen = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(bootRegen.body.data.templates.length, templatesBefore + 1, '重复生成不应产生第二条记录');
+    assert.equal(bootRegen.body.data.templates.filter((item) => item.source_asset === 'topic:mt_seed_1').length, 1);
+    assert.deepEqual(bootRegen.body.data.templates.find((item) => item.id === 'ml_seed_douyin_storyboard'), seedTemplateBefore);
+
+    // admin 也可拆解；通用业务线经理（本部门+通用）可见
+    const adminGen = await admin.request('/api/marketing/topics/mt_seed_2/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(adminGen.status, 200, JSON.stringify(adminGen.body));
+    assert.equal(adminGen.body.data.template.business_line, 'general');
+    assert.equal(adminGen.body.data.template.updated_by, '杨馆长');
+    assert.ok(findAiTemplateForTopic(huijiBoot.body.data.templates, 'mt_seed_2') === null);
+    const huijiBoot2 = await huijiManager.request('/api/marketing/bootstrap');
+    assert.ok(findAiTemplateForTopic(huijiBoot2.body.data.templates, 'mt_seed_2'), '通用选题的 AI 拆解模板对经理可见');
+
+    // 生成了模板之后，不存在 topic 生成草稿仍 404
+    const missingDraft = await marketing.request('/api/marketing/topics/not_exist/generate-task-draft', { method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' } });
+    assert.equal(missingDraft.status, 404);
+  } finally {
+    await srv.close();
+    await mockAi.close();
+  }
+});
+
+test('AI 拆解超长输出：自动截断/压缩，structure 严格 <= 12000、body_md <= 8000 且保存成功', async () => {
+  const mockAi = await startMockMarketingAiBridge({ mode: 'oversized' });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const res = await marketing.request('/api/marketing/topics/mt_seed_2/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const tpl = res.body.data.template;
+    const len = JSON.stringify(tpl.structure).length;
+    assert.ok(len <= 12000 && len <= MARKETING_AI_STRUCTURE_BUDGET, `structure 长度 ${len} 必须 <= 11600/12000`);
+    assert.ok(tpl.body_md.length <= 8000);
+    assert.ok(tpl.structure.script.oralScript.length > 0);
+    assert.ok(tpl.structure.breakdown.hook3s.length > 0);
+    assert.ok(tpl.structure.script.storyboard.length >= 3);
+    const boot = await marketing.request('/api/marketing/bootstrap');
+    const saved = boot.body.data.templates.find((item) => item.id === tpl.id);
+    assert.ok(saved, '超长输出压缩后仍应保存成功');
+    assert.ok(JSON.stringify(saved.structure).length <= 12000);
+  } finally {
+    await srv.close();
+    await mockAi.close();
+  }
+});
+
+test('AI 通道不可用：默认返回可重试 503；fallback=true 使用确定性模板降级（标注模板降级/非AI）并持久化', async () => {
+  const mockFail = await startMockMarketingAiBridge({ mode: 'fail' });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockFail.base } });
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const before = await marketing.request('/api/marketing/bootstrap');
+    const countBefore = before.body.data.templates.length;
+
+    const failed = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(failed.status, 503);
+    assert.equal(failed.body.code, 'MARKETING_AI_UNAVAILABLE');
+    assert.match(failed.body.message, /重试|模板降级/);
+    const afterFail = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(afterFail.body.data.templates.length, countBefore, 'AI 失败且未选择降级时不应写入记录');
+
+    const degraded = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { fallback: true } });
+    assert.equal(degraded.status, 200, JSON.stringify(degraded.body));
+    const data = degraded.body.data;
+    assert.equal(data.degraded, true);
+    assert.equal(data.meta.mode, 'template_fallback');
+    assert.equal(data.meta.degraded, true);
+    assert.equal(data.meta.degradedLabel, '模板降级（非AI）');
+    assert.equal(data.meta.provider, 'local-template');
+    assert.match(data.warning, /模板降级（非AI）/);
+    const tpl = data.template;
+    assert.equal(tpl.source_asset, 'topic:mt_seed_1');
+    assert.equal(tpl.name.startsWith('AI拆解·'), true);
+    assert.equal(tpl.structure.meta.mode, 'template_fallback');
+    assert.equal(tpl.structure.meta.degradedLabel, '模板降级（非AI）');
+    assert.match(tpl.body_md, /模板降级（非AI）/);
+    assert.ok(JSON.stringify(tpl.structure).length <= 12000);
+    assert.ok(tpl.body_md.length <= 8000);
+    assert.ok(tpl.structure.breakdown.hook3s.length === 3);
+    assert.ok(tpl.structure.script.storyboard.length >= 4);
+
+    // 确定性：再次降级生成更新同一记录，业务内容完全一致
+    const degradedAgain = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { fallback: true, regenerate: true } });
+    assert.equal(degradedAgain.status, 200);
+    assert.equal(degradedAgain.body.data.updated, true);
+    assert.equal(degradedAgain.body.data.template.id, tpl.id);
+    assert.deepEqual(degradedAgain.body.data.breakdown, data.breakdown);
+    assert.deepEqual(degradedAgain.body.data.script, data.script);
+    const afterDeg = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(afterDeg.body.data.templates.length, countBefore + 1);
+
+    // 模型输出非法（invalid 模式）同样按 AI 不可用处理
+    const mockInvalid = await startMockMarketingAiBridge({ mode: 'invalid' });
+    const srvInvalid = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockInvalid.base } });
+    try {
+      const m2 = await loginClient(srvInvalid.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const invalidRes = await m2.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+      assert.equal(invalidRes.status, 503);
+      assert.equal(invalidRes.body.code, 'MARKETING_AI_UNAVAILABLE');
+      const fallbackRes = await m2.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { fallback: true } });
+      assert.equal(fallbackRes.status, 200);
+      assert.equal(fallbackRes.body.data.degraded, true);
+    } finally {
+      await srvInvalid.close();
+      await mockInvalid.close();
+    }
+  } finally {
+    await srv.close();
+    await mockFail.close();
+  }
+});
+
+test('未配置 AI 桥：拆解默认 503，允许降级时返回模板降级结果；任务草稿仍可基于降级模板生成', async () => {
+  const srv = await startServer();
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const noBridge = await marketing.request('/api/marketing/topics/mt_seed_3/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(noBridge.status, 503);
+    assert.equal(noBridge.body.code, 'MARKETING_AI_UNAVAILABLE');
+    const fallback = await marketing.request('/api/marketing/topics/mt_seed_3/ai-breakdown', { method: 'POST', body: { fallback: true } });
+    assert.equal(fallback.status, 200);
+    assert.equal(fallback.body.data.degraded, true);
+    assert.equal(fallback.body.data.meta.mode, 'template_fallback');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('首次并发拆解共用模板，重试读取已提交结果，主动重做更新原模板', async () => {
+  let calls = 0;
+  let fail = true;
+  const srv = await startServer({ configOverrides: {
+    marketingAiBridge: { async generate() {
+      calls += 1;
+      if (fail) throw new Error('synthetic failure');
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return { result: { hook3s: ['开头'], structure: ['结构'], douyinScript: { oralScript: '口播' } } };
+    } }
+  } });
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const path = '/api/marketing/topics/mt_seed_1/ai-breakdown';
+    const generate = (actor, body = {}) => actor.request(path, { method: 'POST', body });
+    assert.equal((await generate(marketing)).status, 503);
+    fail = false;
+    const [a, b] = await Promise.all([generate(marketing), generate(admin)]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    assert.equal(a.body.data.template.id, b.body.data.template.id);
+    assert.equal(calls, 2);
+    const replay = await generate(marketing);
+    assert.equal(replay.body.data.template.id, a.body.data.template.id);
+    assert.equal(calls, 2);
+    const redo = await generate(admin, { regenerate: true });
+    assert.equal(redo.body.data.template.id, a.body.data.template.id);
+    assert.equal(redo.body.data.updated, true);
+    assert.equal(calls, 3);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('一键生成宣传任务草稿：入参校验、字段限制、关联关系、status=draft 不自动下发、created_by 服务端注入', async () => {
+  const mockAi = await startMockMarketingAiBridge({ mode: 'normal' });
+  const srv = await startServer({ configOverrides: { marketingAiEgressApproved: true, marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+
+    // 无模板 → 409
+    const noTpl = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
+      method: 'POST', body: { department: 'yongxun', due_date: '2026-12-30', channel_code: 'XHS-ET01' }
+    });
+    assert.equal(noTpl.status, 409);
+    assert.equal(noTpl.body.code, 'TEMPLATE_REQUIRED');
+    assert.match(noTpl.body.message, /AI 拆解/);
+
+    // 先生成模板
+    const breakdown = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(breakdown.status, 200);
+    const generatedTemplate = breakdown.body.data.template;
+
+    const bootBefore = await marketing.request('/api/marketing/bootstrap');
+    const openBefore = bootBefore.body.data.taskCounts.open;
+    const draftBefore = bootBefore.body.data.taskCounts.draft;
+
+    // 入参校验
+    for (const [body, expectedStatus, field] of [
+      [{ channel_code: 'XHS-ET01' }, 400, 'department'],
+      [{ department: 'invalid', channel_code: 'XHS-ET01' }, 400, 'department'],
+      [{ department: 'yongxun' }, 400, 'channel_code'],
+      [{ department: 'yongxun', channel_code: 'NO-SUCH' }, 400, 'channel_code'],
+      [{ department: 'yongxun', channel_code: 'XHS-ET01', due_date: '2026/12/30' }, 400, 'dueDate'],
+      [{ department: 'yongxun', channel_code: 'XHS-ET01', template_id: 'ml_seed_douyin_oral' }, 400, 'template_id']
+    ]) {
+      const res = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', { method: 'POST', body });
+      assert.equal(res.status, expectedStatus, `${JSON.stringify(body)} → ${res.status} ${JSON.stringify(res.body)}`);
+      if (res.body?.field) assert.equal(res.body.field, field, JSON.stringify(body));
+      else assert.ok(field === 'department' || field === 'channel_code', '应返回字段定位');
+    }
+
+    // 正常生成（指定渠道码/部门/截止日/模板）
+    const created = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
+      method: 'POST',
+      body: { department: 'yongxun', due_date: '2026-12-30', channel_code: 'xhs-et01', template_id: generatedTemplate.id, created_by: 'spoofed', status: 'open' }
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const task = created.body.data.task;
+    assert.equal(task.status, 'draft', '必须为草稿，不得自动下发');
+    assert.equal(task.source_type, 'marketing');
+    assert.equal(task.visibility, 'team');
+    assert.equal(task.title, '拍摄宣传任务：孩子第一次下水怕水，教练用这 3 步安抚');
+    assert.ok(task.detail.length <= 1000, `detail ${task.detail.length} 应 <= 1000`);
+    assert.match(task.detail, /【拆解要点】/);
+    assert.match(task.detail, /【口播摘要】/);
+    assert.match(task.detail, /【分镜摘要】/);
+    assert.match(task.detail, /【CTA】/);
+    assert.equal(task.department, 'yongxun');
+    assert.equal(task.department_label, '泳训部');
+    assert.equal(task.topic_id, 'mt_seed_1');
+    assert.equal(task.template_id, generatedTemplate.id);
+    assert.equal(task.channel_code, 'XHS-ET01');
+    assert.equal(task.due_date, '2026-12-30');
+    assert.equal(task.created_by, 'demo_marketing', 'created_by 由服务端注入，忽略伪造字段');
+    assert.equal(task.created_by_name, '市场部示例');
+    assert.equal(task.topic_title, '孩子第一次下水怕水，教练用这 3 步安抚');
+    assert.equal(task.template_name, generatedTemplate.name);
+    assert.equal(task.channel_campaign, '小红书 · 儿童泳训');
+    assert.equal(task.assignee_user_id, '');
+    assert.equal(task.submit_note, '');
+    assert.equal(task.review_note, '');
+
+    // 出现在宣传任务列表/草稿计数，不增加进行中数量
+    const bootAfter = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(bootAfter.body.data.taskCounts.draft, draftBefore + 1);
+    assert.equal(bootAfter.body.data.taskCounts.open, openBefore, '不得自动下发为进行中');
+    const listed = bootAfter.body.data.tasks.find((item) => item.id === task.id);
+    assert.ok(listed, '草稿应出现在宣传任务列表');
+    assert.equal(listed.status, 'draft');
+    const tasksApi = await marketing.request('/api/marketing/tasks');
+    assert.equal(tasksApi.status, 200);
+    assert.ok(tasksApi.body.data.items.some((item) => item.id === task.id && item.status === 'draft'));
+    assert.equal(tasksApi.body.data.counts.open, openBefore);
+
+    // 省略 template_id 时默认使用该选题已生成的模板
+    const defaultTpl = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
+      method: 'POST', body: { department: 'yongxun', channel_code: 'XHS-ET01' }
+    });
+    assert.equal(defaultTpl.status, 200, JSON.stringify(defaultTpl.body));
+    assert.equal(defaultTpl.body.data.task.template_id, generatedTemplate.id);
+    assert.equal(defaultTpl.body.data.task.department, 'yongxun');
+    assert.equal(defaultTpl.body.data.task.due_date, null);
+
+    // 总监也不能把泳训选题下发给会籍
+    const adminCreated = await admin.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
+      method: 'POST', body: { department: 'huiji', channel_code: 'DY-HJ01' }
+    });
+    assert.equal(adminCreated.status, 400);
+    assert.equal(adminCreated.body.field, 'topic_id');
+
+    const draftUrl = '/api/marketing/topics/mt_seed_1/generate-task-draft';
+    const intent = { department: 'yongxun', channel_code: 'XHS-ET01',
+      request_id: 'a7ed8a39-cc13-4efd-90d2-6f261dee5b03' };
+    const [first, second] = await Promise.all([marketing, marketing].map(client =>
+      client.request(draftUrl, { method: 'POST', body: intent })));
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.equal(first.body.data.task.id, second.body.data.task.id);
+    const replay = await marketing.request(draftUrl, { method: 'POST', body: intent });
+    assert.equal(replay.body.data.task.id, first.body.data.task.id);
+    const newDraft = await marketing.request(draftUrl, { method: 'POST',
+      body: { ...intent, request_id: 'c3094a43-1cf2-4969-bb63-2c3d367da005' } });
+    assert.notEqual(first.body.data.task.id, newDraft.body.data.task.id);
+
+    const draftPath = `/api/marketing/tasks/${first.body.data.task.id}`;
+    const yongxun = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
+    const huiji = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const published = await marketing.request(draftPath, { method: 'PATCH', body: { action: 'publish' } });
+    assert.equal(published.body.data.task.status, 'open');
+    assert.equal((await huiji.request(draftPath + '/submit', { method: 'POST', body: { submitNote: '越权尝试' } })).status, 403);
+    assert.equal((await yongxun.request(draftPath + '/submit', { method: 'POST', body: { submitNote: '已完成拍摄', evidence: '合成素材' } })).body.data.task.status, 'pending_review');
+    assert.equal((await admin.request(draftPath + '/review', { method: 'POST', body: { decision: 'approve' } })).body.data.task.status, 'done');
+    const postHandoffReplay = await marketing.request(draftUrl, { method: 'POST', body: intent });
+    assert.equal(postHandoffReplay.body.data.task.status, 'done');
+
+    // 超长标题/超长模板内容：标题 <=160 且保留前缀，detail <=1000
+    const longTitle = '超长选题标题'.repeat(30).slice(0, 160);
+    const longTopicRes = await marketing.request('/api/marketing/topics', {
+      method: 'POST',
+      body: { title: longTitle, source_type: 'manual', platform: 'douyin', business_line: 'general', notes: '长'.repeat(2000) }
+    });
+    assert.equal(longTopicRes.status, 200, JSON.stringify(longTopicRes.body));
+    const longTopic = longTopicRes.body.data.topic;
+    assert.equal(longTopic.title.length, 160);
+    const longBreakdown = await marketing.request(`/api/marketing/topics/${longTopic.id}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+    assert.equal(longBreakdown.status, 200, JSON.stringify(longBreakdown.body));
+    const longTpl = longBreakdown.body.data.template;
+    assert.ok(longTpl.name.length <= 120, `模板名 ${longTpl.name.length} 应 <= 120`);
+    const longDraft = await marketing.request(`/api/marketing/topics/${longTopic.id}/generate-task-draft`, {
+      method: 'POST', body: { department: 'general', due_date: '2026-12-31', channel_code: 'PYQ-01', template_id: longTpl.id }
+    });
+    assert.equal(longDraft.status, 200, JSON.stringify(longDraft.body));
+    const longTask = longDraft.body.data.task;
+    assert.ok(longTask.title.length <= 160, `标题 ${longTask.title.length} 应 <= 160`);
+    assert.equal(longTask.title.startsWith('拍摄宣传任务：'), true);
+    assert.ok(longTask.detail.length <= 1000, `说明 ${longTask.detail.length} 应 <= 1000`);
+    assert.ok(JSON.stringify(longTpl.structure).length <= 12000);
+  } finally {
+    await srv.close();
+    await mockAi.close();
+  }
+});

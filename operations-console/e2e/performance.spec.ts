@@ -308,7 +308,7 @@ test('教练直达及匿名资源请求在服务端拒绝', async ({ page }) => 
   for (const route of ['/performance', '/tasks', '/social-media', '/performance/boss.html', '/performance/boss-mgr/index.html', '/api/performance/snapshot', '/api/tasks']) {
     expect((await page.request.get(PUBLIC + route)).status()).toBe(403);
   }
-  await expect(page.locator('.sidebar-nav').getByText(/业绩看板|任务盯办|社媒管理/)).toHaveCount(0);
+  await expect(page.locator('.sidebar-nav').getByText(/业绩看板|任务盯办|营销增长|社媒管理/)).toHaveCount(0);
   expect((await page.request.get(PUBLIC + '/api/assessment/bootstrap')).status()).toBe(200);
 });
 

@@ -33,6 +33,16 @@ const handler = createHandler({
     pepper: '',
     adminPhones: String(process.env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
     managerPhones: String(process.env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+    // 合成演示：市场部同事账号 13800000006；两位演示经理默认按部门映射（可用环境变量覆盖）
+    marketingPhones: String(process.env.WEB_MARKETING_PHONES || '13800000006').split(',').map((item) => item.trim()).filter(Boolean),
+    managerDepartments: String(process.env.WEB_MANAGER_DEPARTMENTS || '13800000004=huiji,13800000005=yongxun'),
+    // 合成抖音映射（仅本地隔离冒烟；真实手机号只写入生产 root-only env）；DOUYIN_BRIDGE_URL 可指向本地 mock 桥
+    douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
+    douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach'),
+    // 营销 AI 拆解：本地隔离冒烟时指向 Mock AI 桥（如 http://127.0.0.1:18883），绝不连接线上或真实模型
+    marketingAiEgressApproved: process.env.MARKETING_AI_EGRESS_APPROVED === 'true',
+    marketingAiBridgeToken: String(process.env.MARKETING_AI_BRIDGE_TOKEN || ''),
+    marketingAiBridgeUrl: String(process.env.MARKETING_AI_BRIDGE_URL || ''),
     staticDir: join(root, 'dist-web'),
     performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
     reportDir: join(root, 'report'),

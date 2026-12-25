@@ -7,6 +7,7 @@ Sales 28 自包含经营事实包刷新脚本。
 （如 /Users/Zhuanz/.local/share/huoshui-sync/）脱离仓库直接运行：
 1. 优先从同目录导入 sync_manager_reports 与 build_sales28_daily_facts；
 2. 除非 --skip-sync 或 --dry-run，先执行经理日报同步（--days <days> --apply）；
+   原有经理日报先写入，私有配置启用时再同步市场部日报；
    若企微同步失败（如 850003 授权过期、超时等），不崩溃退出，而是脱敏记录
    manager_sync_status="failed" 与 manager_sync_error，强制 is_green=false 并继续生成降级事实包；
 3. 原子写入（同目录 .tmp + os.replace）latest-daily-facts.{md,json} 或 latest-weekly-facts.{md,json}；
@@ -68,6 +69,37 @@ def _collect_known_secrets(env_file=None):
     return tuple(dict.fromkeys(secrets))
 
 
+def _build_sync_summary(plan, receipt):
+    """从 run_sync 返回提取脱敏的源级计数/写入回执，供事实包与自动化输出观察。"""
+    if not isinstance(plan, dict):
+        return None
+    legacy = plan.get('legacy') if isinstance(plan.get('legacy'), dict) else plan
+    market = plan.get('market') if isinstance(plan.get('market'), dict) else {}
+    summary = {
+        'legacy_raw_count': legacy.get('raw_count'),
+        'legacy_record_count': legacy.get('record_count'),
+        'market_raw_count': market.get('raw_count', plan.get('market_raw_count')),
+        'market_record_count': market.get('record_count', plan.get('market_record_count')),
+        'market_ignored_non_target': market.get('ignored_non_target', plan.get('market_ignored_non_target')),
+        'legacy_status': legacy.get('status'),
+        'market_status': market.get('status'),
+    }
+    if isinstance(receipt, dict):
+        summary['upserted'] = receipt.get('upserted')
+        summary['inserted'] = receipt.get('inserted')
+        summary['updated'] = receipt.get('updated')
+        sources = receipt.get('sources')
+        if isinstance(sources, dict):
+            summary['legacy_upserted'] = (sources.get('legacy') or {}).get('upserted')
+            summary['market_upserted'] = (sources.get('market') or {}).get('upserted')
+            for source in ('legacy', 'market'):
+                status = (sources.get(source) or {}).get('status')
+                if status:
+                    summary[f'{source}_status'] = status
+                summary[f'{source}_health_published'] = (sources.get(source) or {}).get('health_published')
+    return summary
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('daily', 'weekly'), default='daily', help='刷新模式：daily 或 weekly')
@@ -79,6 +111,9 @@ def build_parser():
                         help='输出目录（默认 /Users/Zhuanz/.orca/bots/sales-28/memory）')
     parser.add_argument('--env-file', type=Path, default=DEFAULT_ENV_FILE,
                         help='本地凭据 env 文件路径（默认 ~/.orca/bots/hermes/.secrets/task-ingester.env）')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--skip-market', action='store_true', help='仅同步原有经理日报源')
+    source.add_argument('--market-only', action='store_true', help='仅同步或重试市场日报源')
     parser.add_argument('--skip-sync', action='store_true', help='跳过第 1 步经理日报同步')
     parser.add_argument('--dry-run', action='store_true', help='仅预览不执行同步写库且不写入目标目录')
     return parser
@@ -92,23 +127,41 @@ def run_refresh(
     out_dir=DEFAULT_OUT_DIR,
     env_file=DEFAULT_ENV_FILE,
     skip_sync=False,
+    skip_market=False,
+    market_only=False,
     dry_run=False,
 ):
     effective_date = as_of_date or datetime.now(SHANGHAI_TZ).date()
     secrets = _collect_known_secrets(env_file=env_file)
 
-    # 第 1 步：经理日报同步（失败降级不崩溃）
+    # 第 1 步：分源同步经理日报，保留已完成源的回执。
     manager_sync_status = 'skipped' if skip_sync else ('dry_run' if dry_run else 'ok')
     manager_sync_error = None
+    manager_sync_summary = None
     if not skip_sync and not dry_run:
         try:
-            sync_mod.run_sync(
+            sync_result = sync_mod.run_sync(
                 days=days,
                 until_date=effective_date,
                 apply=True,
                 env_file=env_file,
+                skip_market=skip_market,
+                market_only=market_only,
             )
-            manager_sync_status = 'ok'
+            if isinstance(sync_result, tuple) and len(sync_result) == 2:
+                sync_plan, sync_receipt = sync_result
+            else:
+                sync_plan, sync_receipt = sync_result, None
+            manager_sync_summary = _build_sync_summary(sync_plan, sync_receipt)
+            failures = [f'{key}={manager_sync_summary.get(key)}'
+                        for key in ('legacy_status', 'market_status')
+                        if (str((manager_sync_summary or {}).get(key)).startswith('failed_')
+                            or (manager_sync_summary or {}).get(key) == 'not_configured')]
+            failures.extend(f'{key}=状态回执写入失败' for key in ('legacy', 'market')
+                            if (manager_sync_summary or {}).get(f'{key}_health_published') is False)
+            if failures:
+                manager_sync_status = 'failed'
+                manager_sync_error = '分源同步失败：' + '，'.join(failures)
         except Exception as exc:  # noqa: BLE001 - 需捕获任意企微/网络故障以生成降级告警包
             manager_sync_status = 'failed'
             manager_sync_error = facts_mod.redact_secrets(
@@ -146,6 +199,8 @@ def run_refresh(
         manager_sync_status=manager_sync_status,
         manager_sync_error=manager_sync_error,
     )
+    if manager_sync_summary is not None:
+        facts['manager_sync_summary'] = manager_sync_summary
     md_text = facts_mod.redact_secrets(facts_mod.render_markdown(facts), secrets)
     json_text = facts_mod.redact_secrets(json.dumps(facts, ensure_ascii=False, indent=2) + '\n', secrets)
 
@@ -173,6 +228,8 @@ def main(argv=None):
             out_dir=args.out_dir,
             env_file=args.env_file,
             skip_sync=args.skip_sync,
+            skip_market=args.skip_market,
+            market_only=args.market_only,
             dry_run=args.dry_run,
         )
     except OSError as exc:
@@ -186,6 +243,19 @@ def main(argv=None):
         f'overall_status={facts["overall_status"]} is_green={facts["is_green"]}'
     )
     print(facts_mod.redact_secrets(summary, secrets))
+    sync_summary = facts.get('manager_sync_summary')
+    if isinstance(sync_summary, dict):
+        receipt_text = (
+            f'；写入回执 upserted={sync_summary.get("upserted")}'
+            f'（原有源 {sync_summary.get("legacy_upserted")}, 市场部源 {sync_summary.get("market_upserted")}）'
+            if sync_summary.get('upserted') is not None else ''
+        )
+        print(facts_mod.redact_secrets(
+            f'经理日报同步汇总：原有源 读取 {sync_summary.get("legacy_raw_count")} 行/归一化 {sync_summary.get("legacy_record_count")} 条；'
+            f'市场部源 读取 {sync_summary.get("market_raw_count")} 行/归一化 {sync_summary.get("market_record_count")} 条/'
+            f'忽略非目标 {sync_summary.get("market_ignored_non_target")} 行{receipt_text}',
+            secrets,
+        ))
     if args.dry_run:
         print('（dry-run 模式，未执行写库且未写入目标目录）')
     else:
