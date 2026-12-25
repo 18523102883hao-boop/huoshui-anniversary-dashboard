@@ -63,6 +63,8 @@ export function resolveActorDouyinSlot(phone, accountMap) {
 
 /** 桥业务错误码 → BFF HTTP 状态与对用户友好的提示（不含任何上游细节） */
 const BRIDGE_ERROR_MAP = Object.freeze({
+  DOUYIN_SCOPE_REQUIRED: { status: 409, message: '抖音授权缺少读取收藏权限，请重新授权' },
+  DOUYIN_AUTH_REFRESH_FAILED: { status: 503, message: '抖音授权暂未续期成功，请稍后重试同步' },
   DOUYIN_NOT_BOUND: { status: 409, message: '尚未绑定抖音账号，请先扫码绑定' },
   DOUYIN_AUTH_EXPIRED: { status: 409, message: '抖音授权已过期，请重新扫码绑定' },
   DOUYIN_LOGIN_EXPIRED: { status: 409, message: '二维码已过期，请重新生成' },

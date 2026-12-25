@@ -814,6 +814,26 @@ export interface MarketingAiBreakdown {
   pyqCopy: string;
 }
 
+export interface MarketingSourceMaterial {
+  mode: 'audio_asr' | 'meta_caption' | 'manual' | 'title_only';
+  transcript: string;
+  transcriptTruncated?: boolean;
+  officialCaption: string;
+  durationSeconds: number | null;
+  elapsedMs?: number | null;
+}
+
+export interface MarketingShootSpec {
+  durationSeconds: number | null;
+  persona: string;
+  setting: string;
+  coverText: string;
+  hashtags: string[];
+  props: string[];
+  avoidFilming: string[];
+  permissions: string[];
+}
+
 export interface MarketingAiBreakdownMeta {
   mode: 'ai' | 'template_fallback' | string;
   degraded: boolean;
@@ -823,6 +843,7 @@ export interface MarketingAiBreakdownMeta {
   elapsedMs?: number | null;
   topicId?: string;
   topicTitle?: string;
+  targetBusinessLine?: MarketingBusinessLine;
   referenceTemplateId?: string;
   referenceTemplateName?: string;
   generatedAt?: string;
@@ -835,6 +856,9 @@ export interface MarketingAiBreakdownResponse {
   breakdown: MarketingAiBreakdown;
   script: MarketingAiDouyinScript;
   meta: MarketingAiBreakdownMeta;
+  sourceMaterial?: MarketingSourceMaterial;
+  shootSpec?: MarketingShootSpec;
+  complianceChecklist?: string[];
   updated: boolean;
   degraded: boolean;
   warning?: string;
@@ -971,6 +995,8 @@ export interface MarketingDouyinStatus {
   bound: boolean;
   status: 'bound' | 'unbound' | 'expired' | 'unavailable' | 'unmapped';
   credentialStatus?: string;
+  autoRenewable?: boolean;
+  scopeInsufficient?: boolean;
   expiresAt: string | null;
   reauthorizationRequired?: boolean;
 }
@@ -1006,5 +1032,6 @@ export interface MarketingDouyinSyncResult {
   pendingVerify: number;
   total: number;
   fetchedAt: string;
+  expiresAt?: string | null;
   items: MarketingDouyinSyncItem[];
 }

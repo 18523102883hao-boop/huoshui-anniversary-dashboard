@@ -47,12 +47,12 @@ async function waitFor(url, timeoutMs = 15000) {
 async function main() {
   spawnChild('mock-ai', ['scripts/mock-marketing-ai-bridge.mjs', String(AI_PORT), 'normal']);
   spawnChild('mock-douyin', ['scripts/mock-douyin-bridge.mjs', String(DOUYIN_PORT)]);
-  spawnChild('mock-server', ['scripts/mock-server.mjs', String(PORT)], { DOUYIN_BRIDGE_URL: DOUYIN_BASE, MARKETING_AI_BRIDGE_URL: AI_BASE, MARKETING_AI_EGRESS_APPROVED: 'true', MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token' });
+  spawnChild('mock-server', ['scripts/mock-server.mjs', String(PORT)], { DOUYIN_BRIDGE_URL: DOUYIN_BASE, MARKETING_AI_BRIDGE_URL: AI_BASE, MARKETING_AI_BRIDGE_TOKEN: 'synthetic-bridge-token' });
   await waitFor(`${AI_BASE}/healthz`);
   await waitFor(`${DOUYIN_BASE}/healthz`);
   await waitFor(`${BASE}/api/health`);
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.LOCAL_CHROME });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await context.route('**/*', (route) => new URL(route.request().url()).origin === BASE ? route.continue() : route.abort());
@@ -93,6 +93,14 @@ async function main() {
     await page.waitForSelector('.app-main');
 
     await page.goto(`${BASE}/assessment/marketing?tab=topics`);
+    await page.getByTestId('douyin-bind-btn').click();
+    await page.getByTestId('douyin-qr-image').waitFor();
+    const openAuthorization = page.getByRole('link', { name: '在本机直接打开授权' });
+    assert.equal(await openAuthorization.getAttribute('href'), 'https://example.com/mock-douyin-scan');
+    await page.getByTestId('douyin-copy-authorization').click();
+    await page.waitForFunction(() => navigator.clipboard.readText().then(text => text.endsWith('/mock-douyin-scan')));
+    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).last().click();
+
     await page.waitForSelector('[data-testid="ai-breakdown-btn"]');
     const topicCount = await page.locator('.mkt-item-card').count();
     assert.ok(topicCount >= 3, `选题库应有演示选题，实际 ${topicCount}`);
@@ -125,7 +133,7 @@ async function main() {
     await page.waitForSelector('[data-testid="ai-meta"]');
     await page.waitForSelector('[data-testid="ai-section-hook3s"]');
     const modalText = await page.locator('.modal').innerText();
-    for (const expected of ['黄金 3 秒钩子', '内容结构', '为什么有效', '可复制要点', '契合 28 度业务', '合规与隐私提醒', '抖音口播脚本', '抖音分镜表', '小红书改写', '朋友圈文案', 'AI 通用框架']) {
+    for (const expected of ['黄金 3 秒钩子', '内容结构', '为什么有效', '可复制要点', '契合 28 度业务', '合规与隐私提醒', '抖音口播脚本', '抖音分镜表', '小红书改写', '朋友圈文案', 'AI 可拍脚本']) {
       assert.ok(modalText.includes(expected), `AI 拆解弹窗应包含「${expected}」`);
     }
     await page.waitForTimeout(450);
@@ -181,6 +189,16 @@ async function main() {
     const redoData = (await redo.json()).data;
     assert.equal(redoData.template.id, savedBreakdown);
     assert.equal(redoData.updated, true);
+    await page.locator('.mkt-ai-source summary').click();
+    await page.getByLabel('口播原文').fill('这是一条由编辑手工校对的合成口播。');
+    await page.getByLabel('改写目标赛道').selectOption('huiji');
+    const manualResponse = page.waitForResponse(response => response.url().endsWith('/ai-breakdown') && response.ok());
+    await page.getByRole('button', { name: '按当前素材和赛道生成' }).click();
+    const manual = (await (await manualResponse).json()).data;
+    assert.equal(manual.sourceMaterial.mode, 'manual');
+    assert.equal(manual.meta.targetBusinessLine, 'huiji');
+    await page.getByTestId('ai-copy-full-shoot').click();
+    await page.waitForFunction(() => navigator.clipboard.readText().then(text => text.includes('分镜表')));
     await page.waitForSelector('[data-testid="ai-meta"]');
     await page.locator('.modal-footer button', { hasText: /^关闭$/ }).click();
     await page.waitForSelector('.modal', { state: 'detached' });
@@ -235,6 +253,9 @@ async function main() {
     assert.ok(overflowList <= 1, `移动端选题库横向溢出 ${overflowList}px`);
     await mpage.locator('[data-testid="ai-breakdown-btn"]').first().click();
     await mpage.waitForSelector('[data-testid="ai-meta"]');
+    await mpage.locator('.mkt-ai-source summary').click();
+    await mpage.getByLabel('口播原文').waitFor();
+
     await mpage.locator('[data-testid="ai-draft-open-btn"]').click();
     await mpage.waitForSelector('[data-testid="ai-draft-form"]');
     await mpage.waitForTimeout(450);

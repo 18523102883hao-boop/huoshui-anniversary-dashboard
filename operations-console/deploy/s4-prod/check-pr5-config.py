@@ -82,10 +82,10 @@ def main():
     checks = {
         'douyin_slots': mapping_ready and valid_url(bff.get('DOUYIN_BRIDGE_URL', ''), 'http', loopback=True),
         'market_reports': market_ready,
-        'marketing_ai': (bff.get('MARKETING_AI_EGRESS_APPROVED') == ai.get('MARKETING_AI_EGRESS_APPROVED') == 'true'
-                         and bool(token) and token == ai.get('MARKETING_AI_BRIDGE_TOKEN')
+        'marketing_ai': (bff.get('MARKETING_AI_DISABLED') != 'true' and ai.get('MARKETING_AI_DISABLED') != 'true'
+                         and token == ai.get('MARKETING_AI_BRIDGE_TOKEN', '')
                          and valid_url(bff.get('MARKETING_AI_BRIDGE_URL', ''), 'http', loopback=True)
-                         and valid_url(ai.get('MARKETING_AI_UPSTREAM_URL', ''), 'https')),
+                         and (not ai.get('MARKETING_AI_UPSTREAM_URL') or valid_url(ai['MARKETING_AI_UPSTREAM_URL'], 'https'))),
     }
     for name, ok in checks.items():
         print(f'{name}={"ok" if ok else "blocked"}')

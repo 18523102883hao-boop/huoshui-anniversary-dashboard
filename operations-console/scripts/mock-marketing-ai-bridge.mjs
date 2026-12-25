@@ -101,6 +101,11 @@ export function createMockMarketingAiHandler({ mode = 'normal', silent = true, d
   return async function handle(request, response) {
     const url = new URL(request.url, 'http://127.0.0.1');
     const method = String(request.method || 'GET').toUpperCase();
+    if (url.pathname === '/video/extract-transcript' && method === 'POST') {
+      return send(response, 200, { ok: true, data: {
+        mode: 'audio_asr', transcript: '合成测试口播，教练在浅水区示范扶池边。', durationSeconds: 52, elapsedMs: 40
+      } });
+    }
     if (url.pathname === '/healthz' && method === 'GET') {
       return send(response, 200, { ok: true, service: 'mock-marketing-ai-bridge', status: 'ok', mode, provider: 'mock-ai', model: 'mock-deepseek-flash' });
     }

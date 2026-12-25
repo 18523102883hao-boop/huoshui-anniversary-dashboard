@@ -119,7 +119,7 @@ export const marketingApi = {
   bootstrap: () => api.get<MarketingBootstrap>('/api/marketing/bootstrap'),
   createTopic: (payload: Record<string, unknown>) => api.post<{ topic: MarketingTopic; deduped: boolean }>('/api/marketing/topics', payload),
   updateTopic: (id: string, payload: Record<string, unknown>) => api.patch<{ topic: MarketingTopic }>(`/api/marketing/topics/${encodeURIComponent(id)}`, payload),
-  aiBreakdown: (topicId: string, payload: { fallback?: boolean; regenerate?: boolean } = {}) =>
+  aiBreakdown: (topicId: string, payload: { fallback?: boolean; regenerate?: boolean; manualTranscript?: string; targetBusinessLine?: import('./types').MarketingBusinessLine } = {}) =>
     api.post<MarketingAiBreakdownResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/ai-breakdown`, payload),
   generateTaskDraft: (topicId: string, payload: { department: string; due_date?: string; channel_code: string; template_id?: string; request_id?: string }) =>
     api.post<MarketingTaskDraftResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/generate-task-draft`, payload),
