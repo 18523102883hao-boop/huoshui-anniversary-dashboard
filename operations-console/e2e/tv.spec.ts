@@ -45,8 +45,8 @@ async function assertAllPanelsInsideViewport(
   }
 }
 
-test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换肤/测试喜报/撤销）', () => {
-  test('配对授权 → 1080p 经典/新版皮肤 → 隔离测试喜报 → 撤销自动回落配对页', async ({ page }, info) => {
+test.describe('办公室实时电视大屏全链路验收（1080p + 配对/新版/测试喜报/撤销）', () => {
+  test('配对授权 → 1080p 固定新版 → 隔离测试喜报 → 撤销自动回落配对页', async ({ page }, info) => {
     const { baseURL, launchOptions } = info.project.use;
 
     // 1. 独立 1920×1080 电视上下文（未配对）访问 /tv 自动落到配对页
@@ -71,6 +71,12 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
         this.dispatchEvent(new Event('playing'));
         return Promise.resolve();
       };
+    });
+    await tvContext.addInitScript(() => {
+      localStorage.setItem('huoshui-dashboard-skin-15m', JSON.stringify({
+        skin: 'legacy',
+        nextRotation: Date.now() + 15 * 60 * 1000
+      }));
     });
     const tvPage = await tvContext.newPage();
     const tvErrors: string[] = [];
@@ -97,7 +103,7 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
       expect(pairCode).toMatch(/^\d{6}$/);
       await saveShot(page, '35-tv-control-panel.png', true);
 
-      // 3. 1080p 电视上下文输入配对码进入 /tv，验证默认经典皮肤、业绩目标 344,680 / 部门 172,340、会籍「到访」与无客户姓名泄露
+      // 3. 1080p 电视上下文输入配对码进入 /tv，验证固定新版、业绩目标 344,680 / 部门 172,340、会籍「到访」与无客户姓名泄露
       await tvPage.locator('#pairCode').fill(pairCode);
       await tvPage.locator('#pairSubmit').click();
       await expect(tvPage).toHaveURL(/\/tv\/?$/);
@@ -118,15 +124,28 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
       expect(bodyText).not.toContain('160,020');
       expect(bodyText).not.toContain('373,000');
       expect(bodyText).not.toContain('客户 ');
-      await expect(tvPage.locator('body')).toHaveAttribute('data-skin', 'legacy');
-      await saveShot(tvPage, '32-tv-classic-1080p.png');
-
-      // 4. 点击切换皮肤并验证 modern 皮肤正常展示，截图 33
-      await tvPage.locator('#skinToggle').click();
-      await expect(tvPage.locator('body')).toHaveAttribute('data-skin', 'modern');
-      await expect(tvPage.locator('.ref-hero')).toBeVisible();
-      await expect(tvPage.locator('.ref-deal-head')).toContainText('属性');
-      await expect(tvPage.locator('.ref-deal-head')).not.toContainText('客户');
+      const assertModern = async () => {
+        await expect(tvPage.locator('body')).toHaveAttribute('data-skin', 'modern');
+        await expect(tvPage.locator('#skinToggle')).toHaveCount(0);
+        await expect(tvPage.locator('.ref-hero')).toBeVisible();
+        await expect(tvPage.locator('.ref-deal-head')).toContainText('属性');
+        await expect(tvPage.locator('.ref-deal-head')).not.toContainText('客户');
+      };
+      await assertModern();
+      const started = Date.now();
+      for (const minutes of [16, 31]) {
+        const nextSnapshot = tvPage.waitForResponse(response =>
+          response.url().includes('/api/tv/snapshot') && response.ok()
+        );
+        await tvPage.clock.setFixedTime(started + minutes * 60_000);
+        await nextSnapshot;
+        await assertModern();
+        await saveShot(tvPage, `tv-modern-${minutes}min-1080p.png`);
+      }
+      await tvPage.clock.setFixedTime(Date.now());
+      await tvPage.reload();
+      await assertModern();
+      await expect(tvPage.locator('#totalSales')).toHaveText('29,280.9');
       await saveShot(tvPage, '33-tv-modern-1080p.png');
 
       // 5. 总监从 /tv-control 发射测试喜报，验证 #pop.show 弹窗出现「测试单 · 不计入统计」且总业绩金额不变，截图 34
@@ -272,7 +291,7 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
       await expect(tvPage.locator('#deptHero')).toContainText('泳训部');
       await expect(tvPage.locator('#rankListM .rk').first()).toBeVisible();
       await expect(tvPage.locator('#rankListS .rk').first()).toBeVisible();
-      await expect(tvPage.locator('#ticker .tk2').first()).toBeVisible();
+      await expect(tvPage.locator('#ticker .ref-deal-row').first()).toBeVisible();
       await expect(tvPage.locator('#tvDiagBadge')).toBeHidden();
 
       // 空闲、手势解锁均不能触发播放；不再提供独立静音设置按钮。
@@ -282,55 +301,60 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/换�
       expect(await playAttempts()).toBe(0);
 
       // 4. 逐一验收 4 种目标视口：零溢出 + 全部关键板块完整在视口内 + 落盘截图
-      const classicSelectors = [
+      const modernSelectors = [
         'header',
         '.kpi.big',
         '.kpis .kpi:nth-child(2)',
         '#deptHero',
         '#mixWrap',
         '#ticker',
-        '.rank-panel',
+        '.ref-rank-membership',
+        '.ref-rank-swim',
         '#wlBrief',
-        '.trend-panel',
-        '#trend',
+        '.ref-work-rank',
         '#tvControls'
       ];
       const viewports: Array<{ width: number; height: number; shot: string }> = [
-        { width: 960, height: 480, shot: 'tv-960x480-classic.png' },
-        { width: 960, height: 540, shot: 'tv-960x540-classic.png' },
-        { width: 1280, height: 720, shot: 'tv-1280x720-classic.png' },
-        { width: 1920, height: 1080, shot: 'tv-1920x1080-classic.png' },
-        { width: 3840, height: 2160, shot: 'tv-3840x2160-classic.png' }
+        { width: 960, height: 480, shot: 'tv-960x480-modern.png' },
+        { width: 960, height: 540, shot: 'tv-960x540-modern.png' },
+        { width: 1280, height: 720, shot: 'tv-1280x720-modern.png' },
+        { width: 1920, height: 1080, shot: 'tv-1920x1080-modern.png' },
+        { width: 3840, height: 2160, shot: 'tv-3840x2160-modern.png' }
       ];
 
       for (const vp of viewports) {
         await tvPage.setViewportSize({ width: vp.width, height: vp.height });
         await tvPage.waitForTimeout(250);
-        await assertAllPanelsInsideViewport(tvPage, vp.width, vp.height, ['#stage', ...classicSelectors]);
+        await assertAllPanelsInsideViewport(tvPage, vp.width, vp.height, ['#stage', ...modernSelectors]);
         await expect(tvPage.locator('body')).toHaveAttribute('data-render-mode', 'native');
         await saveShot(tvPage, vp.shot, false, TV_FIX_SHOT_DIR);
       }
 
-      // 额外检查 960×480 新版皮肤同样完整无裁切
       await tvPage.setViewportSize({ width: 960, height: 480 });
-      await tvPage.locator('#skinToggle').click();
       await expect(tvPage.locator('body')).toHaveAttribute('data-skin', 'modern');
-      await tvPage.waitForTimeout(300);
-      await assertAllPanelsInsideViewport(tvPage, 960, 480, [
-        'header',
-        '.ref-hero',
-        '#deptHero',
-        '#mixWrap',
-        '#ticker',
-        '.ref-rank-membership',
-        '.ref-rank-swim',
-        '#tvControls'
-      ]);
-      await saveShot(tvPage, 'tv-960x480-modern.png', false, TV_FIX_SHOT_DIR);
+      await expect(tvPage.locator('#skinToggle')).toHaveCount(0);
 
-      // 切回经典皮肤
-      await tvPage.locator('#skinToggle').click();
-      await expect(tvPage.locator('body')).toHaveAttribute('data-skin', 'legacy');
+      // 以超出容器高度的会籍榜确认新版保留榜内滚动。
+      const rankScroll = await tvPage.evaluate(async () => {
+        const tv = window as any;
+        const original = tv.RANK_ALL;
+        const list = document.getElementById('rankListM')!;
+        try {
+          const staff = original.find((row: { role: string }) => row.role === 'sales');
+          tv.RANK_ALL = Array.from({ length: 40 }, (_, index) => ({
+            ...staff, name: `滚动回归 ${index + 1}`
+          }));
+          tv.renderRank();
+          const before = getComputedStyle(list).transform;
+          await new Promise(resolve => setTimeout(resolve, 250));
+          return { name: getComputedStyle(list).animationName, before, after: getComputedStyle(list).transform };
+        } finally {
+          tv.RANK_ALL = original;
+          tv.renderRank();
+        }
+      });
+      expect(rankScroll.name).toBe('marquee');
+      expect(rankScroll.after).not.toBe(rankScroll.before);
 
       // 5. 断言自动轮询持续多次触发 + 瞬断 502 时显示诊断角标并在下一轮自动恢复隐藏
       expected502Error = true;
