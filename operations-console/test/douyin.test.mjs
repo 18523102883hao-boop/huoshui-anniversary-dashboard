@@ -178,8 +178,8 @@ test('桥：healthz / status / 非法 slot / 未绑定与过期明确错误码',
 
     state.statusBySlot.primary = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T10:00:00+08:00', reauthorization_required: false };
     const expired = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=primary') });
-    assert.equal(expired.body.data.status, 'expired');
-    assert.equal(expired.body.data.bound, false);
+    assert.equal(expired.body.data.status, 'bound');
+    assert.equal(expired.body.data.autoRenewable, true);
 
     state.statusBySlot.sample_market = { logged_in: false, credential_status: 'missing', reauthorization_required: true };
     const unbound = await bridge.route({ method: 'GET', pathname: '/accounts/status', searchParams: new URLSearchParams('slot=sample_market') });
@@ -189,10 +189,10 @@ test('桥：healthz / status / 非法 slot / 未绑定与过期明确错误码',
     const r1 = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'sample_market' } });
     assert.equal(r1.status, 409);
     assert.equal(r1.body.code, 'DOUYIN_NOT_BOUND');
-    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00' };
+    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00', missing_scopes: ['user.video.engagement.records'] };
     const r2 = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'sample_market' } });
     assert.equal(r2.status, 409);
-    assert.equal(r2.body.code, 'DOUYIN_AUTH_EXPIRED');
+    assert.equal(r2.body.code, 'DOUYIN_SCOPE_REQUIRED');
 
     // begin 返回 PNG data URL / verificationUrl / expiresAt，且日志不含二维码或 verification_url
     const begin = await bridge.route({ method: 'POST', pathname: '/accounts/login/begin', body: { slot: 'sample_market' } });
@@ -256,16 +256,38 @@ test('桥：favorites 同步成功时标准化输出，且不输出 token/凭据
   assert.equal(favCall.slot, 'primary');
   assert.equal(runner.calls.some((call) => call.args[0] === 'auth' && call.args[1] === 'status'), true, '同步前先检查 auth status');
 
-  // CLI 返回 AUTH_REQUIRED → 未绑定
+  // CLI 确认 AUTH_REQUIRED → 重新绑定
   state.favorites = { rawError: { ok: false, error: { code: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED: no local login credentials' } } };
   const denied = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'primary' } });
   assert.equal(denied.status, 409);
-  assert.equal(denied.body.code, 'DOUYIN_NOT_BOUND');
+  assert.equal(denied.body.code, 'DOUYIN_AUTH_EXPIRED');
   // CLI 返回 token expired → 授权过期
   state.favorites = { rawError: { ok: false, error: { code: 'AUTH_REQUIRED', message: 'token expired' } } };
   const expired = await bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'primary' } });
   assert.equal(expired.status, 409);
   assert.equal(expired.body.code, 'DOUYIN_AUTH_EXPIRED');
+});
+
+test('过期短令牌仍可同步，成功后读取新有效期，续期暂时失败可重试', async () => {
+  const expiresAt = '2026-12-24T02:00:00+08:00';
+  const state = { status: { logged_in: false, credential_status: 'expired', token_expired: true,
+    reauthorization_required: true, missing_scopes: [] } };
+  const fake = makeFakeRunner(state);
+  const bridge = createDouyinBridge({ now: () => NOW_MS, runner: {
+    run(slot, args) {
+      if (args[0] === 'user' && !state.favorites) {
+        state.status = { logged_in: true, credential_status: 'valid', expires_at: expiresAt };
+      }
+      return fake.run(slot, args);
+    }
+  } });
+  const sync = () => bridge.route({ method: 'POST', pathname: '/favorites/sync', body: { slot: 'primary' } });
+  assert.equal((await sync()).body.data.expiresAt, expiresAt);
+  assert.deepEqual(fake.calls.map(call => call.args[0]), ['auth', 'user', 'auth']);
+  state.favorites = { rawError: { ok: false, error: { code: 'AUTH_REFRESH_FAILED' } } };
+  const retry = await sync();
+  assert.equal(retry.status, 503);
+  assert.equal(retry.body.code, 'DOUYIN_AUTH_REFRESH_FAILED');
 });
 
 test('CLI 执行器：primary 不设置 AUTH_DIR；其余 slot 使用 700 私有目录且登录成功后文件收紧为 600', async () => {
@@ -476,13 +498,13 @@ test('抖音同步权限：未登录 401；教练 403；仅本人 slot（不能�
     assert.equal(unbound.body.code, 'DOUYIN_NOT_BOUND');
     assert.match(unbound.body.message, /绑定/);
 
-    // 过期：过期同步 → 409 DOUYIN_AUTH_EXPIRED
-    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00' };
+    // 缺收藏权限：返回明确的重新授权提示
+    state.statusBySlot.sample_market = { logged_in: true, credential_status: 'expired', expires_at: '2026-12-23T10:00:00+08:00', missing_scopes: ['user.video.engagement.records'] };
     const expiredStatus = await marketing.request('/api/marketing/douyin/status');
     assert.equal(expiredStatus.body.data.status, 'expired');
     const expiredSync = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
     assert.equal(expiredSync.status, 409);
-    assert.equal(expiredSync.body.code, 'DOUYIN_AUTH_EXPIRED');
+    assert.equal(expiredSync.body.code, 'DOUYIN_SCOPE_REQUIRED');
 
     // 不能传别人 slot（即使传了也不调用桥）
     const otherSlot = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'primary' } });

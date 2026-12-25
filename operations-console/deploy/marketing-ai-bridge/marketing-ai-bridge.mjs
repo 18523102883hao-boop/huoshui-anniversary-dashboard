@@ -3,7 +3,7 @@
  * 28° 活水泳训 · 新媒体营销中心 AI 桥（Mac mini 本机轻量 Node 标准库服务，仅监听 127.0.0.1:18883）。
  *
  * 作用：腾讯云 BFF（MARKETING_AI_BRIDGE_URL=http://127.0.0.1:18883）经 SSH 反向隧道（127.0.0.1:18883 -> 本机 127.0.0.1:18883）
- *      调用本服务。外发默认关闭，须显式指定批准开关、HTTPS 上游地址与桥鉴权令牌。
+ *      调用本服务。配置令牌时校验 Bearer，设置 MARKETING_AI_DISABLED=true 可关闭。
  *
  * 密钥红线：优先读取环境变量 MARKETING_AI_API_KEY（仅 root/用户可读的私有 env 文件可提供），
  *          否则在本机运行时经 `security find-generic-password` 从 macOS 钥匙串读取既有服务（默认 opencode-go）；
@@ -11,18 +11,22 @@
  *
  * 接口：
  *   GET  /healthz        → { ok:true, service, status, provider, model, credentialSource }
- *   POST /ai/breakdown   → Bearer 鉴权；body { system?, prompt } → { ok:true, data:{ result, model, provider, elapsedMs } }
+ *   POST /ai/breakdown → body { system?, prompt } → { ok:true, data:{ result, model, provider, elapsedMs } }
+ *   POST /video/extract-transcript → body { sourceUrl } → { ok:true, data:{ mode, officialCaption?, transcript? } }
  */
 import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { userInfo } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.MARKETING_AI_BRIDGE_PORT || 18883);
-const UPSTREAM_URL = String(process.env.MARKETING_AI_UPSTREAM_URL || '').trim();
+const UPSTREAM_URL = String(process.env.MARKETING_AI_UPSTREAM_URL || 'https://opencode.ai/inference/go/openai/v1/chat/completions').trim();
 const BRIDGE_TOKEN = String(process.env.MARKETING_AI_BRIDGE_TOKEN || '').trim();
-const EGRESS_APPROVED = process.env.MARKETING_AI_EGRESS_APPROVED === 'true';
+const DISABLED = process.env.MARKETING_AI_DISABLED === 'true';
 function upstreamConfigured() {
   try {
     const url = new URL(UPSTREAM_URL);
@@ -31,8 +35,9 @@ function upstreamConfigured() {
     return false;
   }
 }
-const EGRESS_ENABLED = EGRESS_APPROVED && Boolean(BRIDGE_TOKEN) && upstreamConfigured();
+const EGRESS_ENABLED = !DISABLED && upstreamConfigured();
 function authorized(request) {
+  if (!BRIDGE_TOKEN) return true;
   const actual = Buffer.from(request.headers.authorization || '');
   const expected = Buffer.from(`Bearer ${BRIDGE_TOKEN}`);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
@@ -133,6 +138,7 @@ async function callUpstream({ system, prompt, requestId }) {
         messages,
         stream: false,
         temperature: 0.4,
+        ...(MODEL.startsWith('deepseek-v4') ? { reasoning_effort: 'none' } : {}),
         max_tokens: MAX_TOKENS
       }),
       signal: controller.signal,
@@ -155,7 +161,7 @@ async function callUpstream({ system, prompt, requestId }) {
   const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
   const content = contentToText(choice?.message?.content);
   if (!content.trim()) {
-    log('marketing_ai.empty_content', { model: MODEL, requestId: String(requestId || '').slice(0, 80) });
+    log('marketing_ai.empty_content', { model: MODEL, finishReason: choice?.finish_reason === 'length' ? 'length' : 'other' });
     throw new BridgeError('AI_EMPTY_CONTENT', 'AI 通道未返回有效内容，请稍后重试或使用模板降级生成', 502);
   }
   try {
@@ -182,6 +188,65 @@ async function readJson(request) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return {}; }
 }
 
+const EXTRACT_TIMEOUT_MS = 65000;
+const EXTRACT_SCRIPT = fileURLToPath(new URL('./extract-douyin-transcript.py', import.meta.url));
+const EXTRACT_PYTHON = process.env.MARKETING_TRANSCRIPT_PYTHON ||
+  '/Library/Frameworks/Python.framework/Versions/3.13/bin/python3';
+const extractJobs = new Map();
+
+async function extractMaterial(sourceUrl) {
+  const started = Date.now();
+  const fallback = (reason) => ({ mode: 'title_only', reason, elapsedMs: Date.now() - started });
+  const directory = await mkdtemp(join(tmpdir(), 'marketing-transcript-'));
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn(EXTRACT_PYTHON, [EXTRACT_SCRIPT, sourceUrl, directory], {
+        detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+        env: {
+          HOME: homedir(), PATH: '/opt/homebrew/bin:/usr/bin:/bin',
+          TMPDIR: directory, MARKETING_TRANSCRIPT_HEADLESS: process.env.MARKETING_TRANSCRIPT_HEADLESS || 'true'
+        }
+      });
+      let text = '';
+      let reason = 'extraction_failed';
+      const stop = () => {
+        if (child.pid) {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch { /* process already exited */ }
+        }
+      };
+      const timer = setTimeout(() => { reason = 'extraction_timeout'; stop(); }, EXTRACT_TIMEOUT_MS);
+      child.stdout.setEncoding('utf8').on('data', (chunk) => {
+        text += chunk;
+        if (text.length > 16000) stop();
+      });
+      child.on('error', () => { reason = 'tools_unavailable'; });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        stop();
+        if (code === 0) {
+          try { return resolve(JSON.parse(text)); } catch { /* fall through */ }
+        }
+        resolve(fallback(reason));
+      });
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function douyinSourceUrl(value) {
+  if (typeof value !== 'string' || value.length > 500) return '';
+  try {
+    const url = new URL(value);
+    const validHost = ['douyin.com', 'iesdouyin.com'].some(domain =>
+      url.hostname === domain || url.hostname.endsWith(`.${domain}`));
+    if (validHost && url.protocol === 'https:' && !url.port && !url.username && !url.password) {
+      return url.origin + url.pathname;
+    }
+  } catch { /* invalid URL */ }
+  return '';
+}
+
 const server = createServer(async (request, response) => {
   const startedAt = Date.now();
   const requestId = randomUUID();
@@ -193,6 +258,27 @@ const server = createServer(async (request, response) => {
       provider: PROVIDER, model: MODEL,
       credentialSource: process.env.MARKETING_AI_API_KEY ? 'env' : 'keychain'
     });
+  }
+  if (url.pathname === '/video/extract-transcript' && method === 'POST') {
+    if (DISABLED) return send(response, 503, { ok: false, code: 'AI_EGRESS_DISABLED' });
+    if (!authorized(request)) return send(response, 401, { ok: false, code: 'UNAUTHORIZED' });
+    try {
+      const sourceUrl = douyinSourceUrl((await readJson(request)).sourceUrl);
+      if (!sourceUrl) return send(response, 400, { ok: false, code: 'INVALID_INPUT' });
+      let job = extractJobs.get(sourceUrl);
+      if (!job) {
+        if (extractJobs.size >= 2) return send(response, 200, {
+          ok: true, data: { mode: 'title_only', reason: 'extractor_busy', elapsedMs: 0 }
+        });
+        job = extractMaterial(sourceUrl).finally(() => extractJobs.delete(sourceUrl));
+        extractJobs.set(sourceUrl, job);
+      }
+      return send(response, 200, { ok: true, data: await job });
+    } catch (error) {
+      return send(response, error instanceof BridgeError ? error.status : 503, {
+        ok: false, code: 'EXTRACTION_UNAVAILABLE'
+      });
+    }
   }
   if (url.pathname === '/ai/breakdown' && method === 'POST') {
     if (!EGRESS_ENABLED) return send(response, 503, { ok: false, code: 'AI_EGRESS_DISABLED' });

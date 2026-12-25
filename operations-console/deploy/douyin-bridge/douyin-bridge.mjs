@@ -274,7 +274,7 @@ export function createDouyinBridge({
     }
     if (!parsed || parsed.ok !== true || !parsed.data) {
       const cliCode = String(parsed?.error?.code || '').trim();
-      if (result.code !== 0 || cliCode === 'AUTH_REQUIRED') {
+      if (cliCode === 'AUTH_REQUIRED') {
         return { ok: true, data: { slot, bound: false, status: 'unbound', credentialStatus: 'missing', expiresAt: null, reauthorizationRequired: true } };
       }
       return { ok: false, code: 'DOUYIN_CLI_ERROR', error: 'invalid_status_output' };
@@ -285,13 +285,18 @@ export function createDouyinBridge({
     const timeExpired = Number.isFinite(expiresMs) && expiresMs <= now();
     const credentialStatus = String(d.credential_status || '').trim() || 'unknown';
     const reason = String(d.reauthorization_reason || '');
-    const valid = d.logged_in === true && credentialStatus === 'valid' && !timeExpired && d.reauthorization_required !== true;
-    if (valid) {
-      return { ok: true, data: { slot, bound: true, status: 'bound', credentialStatus, expiresAt, reauthorizationRequired: false } };
-    }
-    const looksExpired = timeExpired || credentialStatus === 'expired' || /expired/i.test(reason) || (credentialStatus !== 'missing' && d.logged_in === true && d.reauthorization_required === true);
-    const status = looksExpired ? 'expired' : 'unbound';
-    return { ok: true, data: { slot, bound: false, status, credentialStatus, expiresAt, reauthorizationRequired: Boolean(d.reauthorization_required) } };
+    const missingScopes = Array.isArray(d.missing_scopes) && d.missing_scopes.length > 0
+      ? d.missing_scopes.includes('user.video.engagement.records')
+      : d.scope_insufficient === true || reason === 'scope_insufficient';
+    const looksExpired = d.token_expired === true || reason === 'token_expired' || timeExpired || credentialStatus === 'expired';
+    const missingCredential = credentialStatus === 'missing' ||
+      (!looksExpired && credentialStatus === 'unknown' && d.logged_in !== true);
+    const autoRenewable = !missingCredential && !missingScopes && looksExpired;
+    const bound = autoRenewable || (!missingScopes && d.logged_in === true && credentialStatus === 'valid' && (d.reauthorization_required !== true || reason === 'scope_insufficient'));
+    return { ok: true, data: {
+      slot, bound, status: bound ? 'bound' : missingCredential ? 'unbound' : 'expired',
+      credentialStatus, expiresAt, reauthorizationRequired: !bound, autoRenewable, scopeInsufficient: missingScopes
+    } };
   }
 
   async function handleStatus(slot) {
@@ -387,6 +392,9 @@ export function createDouyinBridge({
       return { status: 502, body: { ok: false, code: auth.code, message: '抖音授权状态查询失败' } };
     }
     if (!auth.data.bound) {
+      if (auth.data.scopeInsufficient) {
+        return { status: 409, body: { ok: false, code: 'DOUYIN_SCOPE_REQUIRED', message: '抖音授权缺少读取收藏权限，请重新授权' } };
+      }
       const expired = auth.data.status === 'expired';
       const code = expired ? 'DOUYIN_AUTH_EXPIRED' : 'DOUYIN_NOT_BOUND';
       log('douyin.bridge.sync_rejected', { slot, code });
@@ -401,18 +409,19 @@ export function createDouyinBridge({
     if (parsed.ok !== true) {
       const cliCode = String(parsed?.error?.code || '').trim();
       if (cliCode === 'AUTH_REQUIRED') {
-        const msg = String(parsed?.error?.message || '');
-        const expired = /expired|invalid_grant|refresh/i.test(msg);
-        const code = expired ? 'DOUYIN_AUTH_EXPIRED' : 'DOUYIN_NOT_BOUND';
-        log('douyin.bridge.sync_rejected', { slot, code, source: 'cli_error' });
-        return { status: 409, body: { ok: false, code, message: expired ? '抖音授权已过期，请重新扫码绑定' : '尚未绑定抖音账号，请先扫码绑定' } };
+        log('douyin.bridge.sync_rejected', { slot, code: 'DOUYIN_AUTH_EXPIRED' });
+        return { status: 409, body: { ok: false, code: 'DOUYIN_AUTH_EXPIRED', message: '抖音授权已过期，请重新扫码绑定' } };
       }
-      log('douyin.bridge.sync_failed', { slot, code: 'DOUYIN_CLI_ERROR', cliCode });
+      if (cliCode === 'AUTH_REFRESH_FAILED') {
+        return { status: 503, body: { ok: false, code: 'DOUYIN_AUTH_REFRESH_FAILED', message: '抖音授权暂未续期成功，请稍后重试同步' } };
+      }
+      log('douyin.bridge.sync_failed', { slot, code: 'DOUYIN_CLI_ERROR', });
       return { status: 502, body: { ok: false, code: 'DOUYIN_CLI_ERROR', message: '读取抖音收藏失败，请稍后再试' } };
     }
     const { items } = normalizeFavoritesPayload(parsed, { nowMs: now() });
+    const latest = await fetchAuthStatus(slot).catch(() => null);
     log('douyin.bridge.sync_ok', { slot, count: items.length });
-    return { status: 200, body: { ok: true, data: { slot, fetchedAt: new Date(now()).toISOString(), count: items.length, items } } };
+    return { status: 200, body: { ok: true, data: { slot, fetchedAt: new Date(now()).toISOString(), count: items.length, items, expiresAt: latest?.data?.expiresAt ?? null } } };
   }
 
   return {

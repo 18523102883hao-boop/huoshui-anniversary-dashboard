@@ -28,7 +28,7 @@ import {
   parseDouyinAccountMap, resolveActorDouyinSlot, createDouyinBridgeClient, DOUYIN_EVIDENCE_NOTE, DOUYIN_BRIDGE_TIMEOUT_MS
 } from './douyin-core.mjs';
 import {
-  createMarketingAiBridgeClient, buildBreakdownPrompt, normalizeBreakdownResult, generateTemplateFallback,
+  createMarketingAiBridgeClient, buildBreakdownPrompt, normalizeBreakdownResult, normalizeSourceMaterial, playableScriptIssues, isPlayableVoiceover, generateTemplateFallback,
   buildTemplateStructure, buildBreakdownBodyMd, buildTaskDraftDetail, findAiTemplateForTopic,
   clipText, MARKETING_AI_BRIDGE_TIMEOUT_MS, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_BODY_MD_MAX,
   MARKETING_AI_DETAIL_MAX, MARKETING_AI_TEMPLATE_PREFIX, MARKETING_AI_FALLBACK_LABEL
@@ -165,11 +165,12 @@ export function createHandler({ store, initError = null, config = {} }) {
       ? createDouyinBridgeClient({ baseUrl: config.douyinBridgeUrl, timeoutMs: config.douyinBridgeTimeoutMs || DOUYIN_BRIDGE_TIMEOUT_MS })
       : null);
   // 营销 AI 拆解：经本机 AI 桥（127.0.0.1:18883）调用既有模型通道；默认超时 120s（≥90s）
-  const marketingAiBridge = config.marketingAiBridge && typeof config.marketingAiBridge.generate === 'function'
-    ? config.marketingAiBridge
-    : (config.marketingAiEgressApproved === true && config.marketingAiBridgeUrl && config.marketingAiBridgeToken
-      ? createMarketingAiBridgeClient({ baseUrl: config.marketingAiBridgeUrl, token: config.marketingAiBridgeToken, timeoutMs: config.marketingAiBridgeTimeoutMs || MARKETING_AI_BRIDGE_TIMEOUT_MS })
-      : null);
+  const marketingAiBridge = config.marketingAiDisabled === true ? null
+    : (typeof config.marketingAiBridge?.generate === 'function' ? config.marketingAiBridge
+      : createMarketingAiBridgeClient({
+        baseUrl: config.marketingAiBridgeUrl, token: config.marketingAiBridgeToken,
+        timeoutMs: config.marketingAiBridgeTimeoutMs || MARKETING_AI_BRIDGE_TIMEOUT_MS
+      }));
   const sessionCache = createSessionStateCache({ ttlMs: config.sessionCacheTtlMs ?? 30000 });
   const tvDeviceCache = createSessionStateCache({ ttlMs: config.tvDeviceCacheTtlMs ?? 30000, now: nowFn });
 
@@ -2021,7 +2022,7 @@ export function createHandler({ store, initError = null, config = {} }) {
         mapped: true, slot, bridgeAvailable: true, bound: status === 'bound' && result?.bound !== false,
         status: status === 'bound' && result?.bound === false ? 'unbound' : status,
         credentialStatus: String(result?.credentialStatus || ''), expiresAt: result?.expiresAt || null,
-        reauthorizationRequired: result?.reauthorizationRequired === true
+        reauthorizationRequired: result?.reauthorizationRequired === true, autoRenewable: result?.autoRenewable === true, scopeInsufficient: result?.scopeInsufficient === true
       };
     } catch (error) {
       if (['DOUYIN_BRIDGE_UNAVAILABLE', 'DOUYIN_BRIDGE_TIMEOUT', 'DOUYIN_BRIDGE_ERROR', 'DOUYIN_CLI_ERROR'].includes(error?.code)) {
@@ -2138,16 +2139,16 @@ export function createHandler({ store, initError = null, config = {} }) {
       summaries.push({ itemId, title: created?.title || title, action: 'imported', topicId: created?.id || '', lowFanStatus: gate.low_fan_status, lowFanLabel: gate.low_fan_label });
     }
     const pendingVerify = summaries.filter((item) => item.lowFanStatus === 'pending_verify').length;
-    return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, items: summaries };
+    return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, expiresAt: result?.expiresAt ?? null, items: summaries };
   }
 
   /* --------------------------- AI 拆解 → 口播/分镜脚本 → 宣传任务草稿 --------------------------- */
   const pendingBreakdowns = new Map();
   function breakdownResponse(template, { updated = false, warning = '' } = {}) {
-    const { breakdown, script, meta } = template.structure;
+    const { breakdown, script, meta, sourceMaterial, shootSpec, complianceChecklist } = template.structure;
     const degraded = meta?.degraded === true;
     const notice = warning || (degraded ? `本次为${MARKETING_AI_FALLBACK_LABEL}结果，可稍后重新生成` : '');
-    return { template, breakdown, script, meta, updated, degraded, ...(notice ? { warning: notice } : {}) };
+    return { template, breakdown, script, meta, sourceMaterial, shootSpec, complianceChecklist, updated, degraded, ...(notice ? { warning: notice } : {}) };
   }
 
   function marketingAiUnavailableError() {
@@ -2164,7 +2165,20 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
     const input = payload && typeof payload === 'object' ? payload : {};
     const allowFallback = input.fallback === true;
+    if (input.targetBusinessLine !== undefined && !BUSINESS_LINES.includes(input.targetBusinessLine)) {
+      throw new StoreError('VALIDATION_ERROR', '改写目标赛道仅支持泳训、会籍和通用', 400);
+    }
+    if (input.manualTranscript !== undefined && (typeof input.manualTranscript !== 'string' || input.manualTranscript.length > 2600)) {
+      throw new StoreError('VALIDATION_ERROR', '手动口播须为不超过 2600 字的文本', 400);
+    }
+    const targetBusinessLine = input.targetBusinessLine;
+    const manualTranscript = input.manualTranscript?.trim();
+    const intent = JSON.stringify([targetBusinessLine, manualTranscript]);
     const pending = pendingBreakdowns.get(topic.id);
+    if (pending && intent !== pending.intent) {
+      await pending.promise.catch(() => {});
+      return marketingTopicAiBreakdown(actor, id, input, nowMs);
+    }
     if (pending) {
       try {
         return await pending.promise;
@@ -2176,9 +2190,10 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
 
     const promise = persistMarketingBreakdown(actor, topic, {
-      allowFallback, regenerate: input.regenerate === true, nowMs
+      allowFallback, regenerate: input.regenerate === true || targetBusinessLine !== undefined || manualTranscript !== undefined,
+      manualTranscript, targetBusinessLine, nowMs
     });
-    const attempt = { promise, allowFallback };
+    const attempt = { promise, allowFallback, intent };
     pendingBreakdowns.set(topic.id, attempt);
     try {
       return await promise;
@@ -2187,14 +2202,33 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
   }
 
-  async function persistMarketingBreakdown(actor, topic, { allowFallback, regenerate, nowMs }) {
+  async function persistMarketingBreakdown(actor, topic, { allowFallback, regenerate, manualTranscript, targetBusinessLine, nowMs }) {
     const templatesAll = await marketingStore.listTemplates();
     const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
     if (existingTemplate && !regenerate) return breakdownResponse(existingTemplate);
+    const target = targetBusinessLine || existingTemplate?.structure?.meta?.targetBusinessLine || topic.business_line;
     const referencePool = templatesAll.filter((item) => item
-      && [topic.business_line, 'general'].includes(item.business_line)
+      && [target, 'general'].includes(item.business_line)
       && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX));
-    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({ topic, templates: referencePool });
+    const sourceKey = createHash('sha256').update(String(topic.source_url || '')).digest('hex');
+    const previous = existingTemplate?.structure?.meta?.sourceKey === sourceKey
+      ? existingTemplate.structure.sourceMaterial : null;
+    const reuse = previous?.mode === 'audio_asr' || (previous?.mode === 'manual' && manualTranscript === undefined);
+    let source = reuse ? previous : null;
+    if (manualTranscript) {
+      source = { ...previous, mode: 'manual', transcript: manualTranscript, transcriptTruncated: false, reason: '' };
+    } else if (!source && topic.platform === 'douyin' && topic.source_url && marketingAiBridge?.extractTranscript) {
+      try {
+        source = await marketingAiBridge.extractTranscript(topic.source_url) || previous;
+      } catch {
+        source = previous || { reason: 'extraction_unavailable' };
+      }
+    }
+    const sourceMaterial = normalizeSourceMaterial(source, topic.notes);
+    const knowledge = await marketingStore.listKnowledge();
+    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({
+      topic, templates: referencePool, knowledge, sourceMaterial, targetBusinessLine: target
+    });
 
     let result = null;
     let provider = '';
@@ -2203,13 +2237,44 @@ export function createHandler({ store, initError = null, config = {} }) {
     let degraded = false;
     let warning = '';
     let fallbackReason = '';
-    if (marketingAiBridge) {
+    if (marketingAiBridge && marketingAiBridge.configured !== false) {
       try {
+        const generationStarted = Date.now();
         const data = await marketingAiBridge.generate({ system, prompt, requestId: randomUUID() });
         result = normalizeBreakdownResult(data?.result ?? data);
+        const issues = playableScriptIssues(result);
+        const voiceIssuesOnly = issues.length && issues.every(issue => issue.includes('口播须为'));
+        if (voiceIssuesOnly) {
+          const shots = result.douyinScript.storyboard;
+          const shortLines = shots.flatMap((shot, index) => isPlayableVoiceover(shot.voiceover) ? []
+            : [{ index, visual: shot.visual, voiceover: shot.voiceover }]);
+          const corrections = await marketingAiBridge.generate({
+            system: [
+              '你是中文口播编辑。改写给定镜头的口播，保留原意、场景、人群、动作和反常识反转钩子，不能增添承诺、价格或行动引导。',
+              '每镜写1–2句自然口语短句，共12–40字（标点不计），句内逗号停顿、句末句号或问号；0感叹号，不用首先/其次/最后，不写包会、速成等承诺。',
+              '每个镜头给3个不同措辞的候选。只返回JSON对象，格式为 {"revisions":[{"index":0,"alternatives":["完整口播","完整口播","完整口播"]}]}。'
+            ].join('\n'),
+            prompt: JSON.stringify({ title: result.douyinScript.title, shortLines }),
+            requestId: randomUUID()
+          });
+          const revisions = corrections?.result?.revisions ?? corrections?.revisions;
+          for (const { index } of shortLines) {
+            const options = Array.isArray(revisions) ? revisions.find(row => row?.index === index)?.alternatives : null;
+            const revised = Array.isArray(options) ? options.find(isPlayableVoiceover) : null;
+            if (revised) shots[index].voiceover = revised;
+          }
+          result.douyinScript.oralScript = shots.map(shot => shot.voiceover).join('\n');
+        } else if (issues.length) {
+          const correction = JSON.stringify({ ...JSON.parse(prompt), revise: data.result ?? data, issues });
+          const corrected = await marketingAiBridge.generate({ system, prompt: correction, requestId: randomUUID() });
+          result = normalizeBreakdownResult(corrected?.result ?? corrected);
+          if (!result.shootSpec) throw new Error('INVALID_AI_SHOOT_SCRIPT');
+        }
+        if (playableScriptIssues(result).length) throw new Error('INVALID_AI_SHOOT_SCRIPT');
         provider = clipText(String(data?.provider || 'opencode-go'), 40);
         model = clipText(String(data?.model || ''), 60);
-        elapsedMs = Number.isFinite(Number(data?.elapsedMs)) ? Math.round(Number(data.elapsedMs)) : null;
+        elapsedMs = issues.length ? Date.now() - generationStarted
+          : Number.isFinite(data?.elapsedMs) ? Math.round(data.elapsedMs) : null;
       } catch (error) {
         if (!allowFallback) {
           if (error instanceof StoreError && error.code === 'MARKETING_AI_TIMEOUT') throw error;
@@ -2226,7 +2291,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       fallbackReason = 'AI_BRIDGE_NOT_CONFIGURED';
     }
     if (degraded || !result) {
-      result = generateTemplateFallback({ topic, template: referenceTemplate });
+      result = generateTemplateFallback({ topic: { ...topic, business_line: target }, template: referenceTemplate });
       degraded = true;
       provider = 'local-template';
       model = 'deterministic-fallback';
@@ -2234,19 +2299,20 @@ export function createHandler({ store, initError = null, config = {} }) {
       warning = `AI 通道暂不可用，本次为${MARKETING_AI_FALLBACK_LABEL}结果，可稍后重新生成`;
     }
 
+    result.sourceMaterial = sourceMaterial;
     const nowIso = new Date(nowMs).toISOString();
     const meta = {
       mode: degraded ? 'template_fallback' : 'ai',
       degraded,
       ...(degraded ? { degradedLabel: MARKETING_AI_FALLBACK_LABEL, fallbackReason } : {}),
       provider, model, elapsedMs,
-      topicId: topic.id, topicTitle: topic.title,
+      topicId: topic.id, topicTitle: topic.title, targetBusinessLine: target, sourceKey,
       referenceTemplateId: referenceTemplate?.id || '', referenceTemplateName: referenceTemplate?.name || '',
       generatedAt: nowIso, generatedBy: actor.id, generatedByName: actor.name || actor.id || ''
     };
     const structure = buildTemplateStructure(result, meta, MARKETING_AI_STRUCTURE_BUDGET);
     if (JSON.stringify(structure).length > 12000) throw new Error('STRUCTURE_TOO_LARGE');
-    const bodyMd = buildBreakdownBodyMd({ topic, result, meta, maxChars: MARKETING_AI_BODY_MD_MAX });
+    const bodyMd = buildBreakdownBodyMd({ topic, result: { ...structure.breakdown, douyinScript: structure.script, sourceMaterial: structure.sourceMaterial, shootSpec: structure.shootSpec, complianceChecklist: structure.complianceChecklist }, meta, maxChars: MARKETING_AI_BODY_MD_MAX });
     const validated = validateTemplatePayload({
       name: `${MARKETING_AI_TEMPLATE_PREFIX}${clipText(topic.title, 48)}`,
       platform: 'douyin',
