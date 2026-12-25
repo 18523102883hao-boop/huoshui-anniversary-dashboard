@@ -2250,9 +2250,9 @@ export function createHandler({ store, initError = null, config = {} }) {
             : [{ index, visual: shot.visual, voiceover: shot.voiceover }]);
           const corrections = await marketingAiBridge.generate({
             system: [
-              '你是中文口播编辑。修改给定镜头的口播字数，保留场景、人群和动作，不能增添承诺或行动引导。',
-              '每个镜头给3个不同长度的单句写法，每句约25字，标点不计。短句具体补上地点、对象或动作。',
-              '只返回JSON对象，格式为 {"revisions":[{"index":0,"alternatives":["完整单句","完整单句","完整单句"]}]}。'
+              '你是中文口播编辑。改写给定镜头的口播，保留原意、场景、人群、动作和反常识反转钩子，不能增添承诺、价格或行动引导。',
+              '每镜写1–2句自然口语短句，共12–40字（标点不计），句内逗号停顿、句末句号或问号；0感叹号，不用首先/其次/最后，不写包会、速成等承诺。',
+              '每个镜头给3个不同措辞的候选。只返回JSON对象，格式为 {"revisions":[{"index":0,"alternatives":["完整口播","完整口播","完整口播"]}]}。'
             ].join('\n'),
             prompt: JSON.stringify({ title: result.douyinScript.title, shortLines }),
             requestId: randomUUID()

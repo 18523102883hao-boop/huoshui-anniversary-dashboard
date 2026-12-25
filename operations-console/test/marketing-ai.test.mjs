@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   createMarketingAiBridgeClient, buildBreakdownPrompt, normalizeBreakdownResult, generateTemplateFallback,
   buildTemplateStructure, fitStructureToBudget, buildBreakdownBodyMd, buildTaskDraftDetail, findAiTemplateForTopic,
-  selectReferenceTemplate, playableScriptIssues, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_FALLBACK_LABEL, MARKETING_AI_TEMPLATE_PREFIX
+  selectReferenceTemplate, playableScriptIssues, isPlayableVoiceover, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_FALLBACK_LABEL, MARKETING_AI_TEMPLATE_PREFIX
 } from '../src/marketing-ai-core.mjs';
 import { createHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from './support/memory-store.mjs';
@@ -223,6 +223,9 @@ test('AI 拆解 Prompt：受控分类、选择本地参考模板与模型输出�
   assert.match(system, /hook3s/);
   assert.match(system, /storyboard/);
   assert.match(system, /包会/);
+  assert.match(system, /反常识/);
+  assert.match(system, /安全须知|流程说明书/);
+  assert.match(system, /12–40字/);
   const input = JSON.parse(prompt);
   assert.equal(input.referenceFormat, '分镜');
   assert.equal(input.targetBusinessLine, '泳训部');
@@ -286,6 +289,27 @@ test('AI 拆解 Prompt：受控分类、选择本地参考模板与模型输出�
   assert.match(detail, /【分镜摘要】/);
   const hugeDetail = buildTaskDraftDetail({ topic, breakdown: huge.breakdown, script: huge.script, meta });
   assert.ok(hugeDetail.length <= 1000, `detail ${hugeDetail.length} 应 <= 1000`);
+});
+
+test('口播校验：12–40字、允许1–2句自然口语，仍禁感叹号/首先其次最后/承诺性用语', () => {
+  for (const text of [
+    '下班累成狗还逼自己跑步像受罪，来 28 度恒温池其实像换个地方放松。',
+    '成人学游泳总等准备完美才下水，结果永远卡在岸边。',
+    '下班累成狗还逼自己跑步像受罪。来 28 度恒温池其实像换个地方放松。'
+  ]) assert.equal(isPlayableVoiceover(text), true, text);
+  for (const text of [
+    '先找扶手，再沿台阶下水，站稳后上岸擦干。', // 17字通过，但属平淡流程，由提示词约束
+    '太短了。',
+    '这句口播实在是太长了'.repeat(5),
+    '第一句。第二句。第三句。',
+    '下班来游泳吧！',
+    '首先，扶池边练呼吸。',
+    '包会，三节课学会游泳。',
+    '提高免疫力，包会速成。'
+  ]) {
+    const expected = text.startsWith('先找扶手');
+    assert.equal(isPlayableVoiceover(text), expected, text);
+  }
 });
 
 test('模板降级（非AI）：本地确定性输出，同输入两次完全一致且可直接构成合法模板结构', () => {
