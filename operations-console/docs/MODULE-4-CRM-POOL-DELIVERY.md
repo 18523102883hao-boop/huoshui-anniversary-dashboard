@@ -1,6 +1,6 @@
 # 模块 4 · CRM 客户公海（方案 A 原生实现）交付说明
 
-> 日期：2026-12-26（含盲审 R1 复审一次性整改，见文末 §11）｜基线：`ccc95df`（本地 `origin/main` 引用；本轮未 push、未建 PR、未部署、未改生产配置或生产库）｜分支：`18523102883hao-boop/ops-crm-pool`（工作区 `/Users/Zhuanz/orca/workspaces/anniversary-dashboard/ops-crm-pool`）
+> 日期：2026-12-26（含盲审 R1 复审一次性整改 §11、R2 复审一次性整改 N1–N13 §12）｜基线：`ccc95df`（本地 `origin/main` 引用；本轮未 push、未建 PR、未部署、未改生产配置或生产库）｜分支：`18523102883hao-boop/ops-crm-pool`（工作区 `/Users/Zhuanz/orca/workspaces/anniversary-dashboard/ops-crm-pool`）
 > 依据：浩哥在工单 event `e1429` 拍板三项决定（原型通过按方案 A 正式开发；入口 `/assessment/crm-pool/` 并同步 `route-owner.mjs`；确认市场部“湛娟”即“战娟”同一人，顺手更新 `docs/MODULES-1-3-DELIVERY.md` 为已确认）。
 > 红线遵守：**不碰真实客户数据/Excel（全部 100% 合成夹具与合成号段 1390001xxxx / 1390002xxxx）；不碰 `/assessment/crm-pilot/` 四人试点；不推远端、不建 PR、不改生产配置或部署上线；不复制 GPL/AGPL 源码、不引入 Java/PHP 重栈或新依赖**（`package.json` / `package-lock.json` 未改动；公海规则全部按行为原创实现）。
 
@@ -235,3 +235,35 @@
 ### 本轮补充实测证据（外盘）
 - 独立原生 PostgreSQL 17.12 三连接复验：`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/native-pg-verify.log`（7 项通过；临时实例已 `pg_ctl stop` 并删除 data/sock 目录；PG 二进制复用审查机已有的外盘包，未新建依赖）。
 - Playwright 双端截图与结果：`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/`（`crm-pool.spec.ts` / `marketing.spec.ts` / `s4-home.spec.ts`，手机端 390×844 与桌面 1440×900）。
+
+---
+
+## 12. R2 独立复审整改记录（2026-12-26，一次性修复 N1–N13 全部 3 BLOCKER + 6 MAJOR + 4 MINOR）
+
+| 项 | 整改落点 | 自动化/实测回归 |
+|---|---|---|
+| N1 跨部门写授权 TOCTOU | `crm_pool_action`/`crm_pool_owner_return_all`/`crm_pool_owner_transfer_all`/`crm_pool_recycle` 新增 `p_allowed_departments`（NULL=admin/归属人本人不限；经理传本部门数组），并批量带 `p_expected_lead_ids`；在 `SELECT ... FOR UPDATE` 持有行锁后复验客户当前 `department`（批量同时核对前置检查清单未跨部转出），越界抛 `CRM_POOL:FORBIDDEN_DEPARTMENT`（HTTP 403）；内存 store 同口径；BFF 传部门数组 | 单元：`N1 经理跨部门写授权在行锁内复验…`（admin-return/convert/transfer/bulk 全部 403，归属不变）；原生 PG：`n1_*_lock_wait_and_403`（观测 `transactionid` 行锁等待）与 `n1_http_admin_return_race_403`/`n1_http_bulk_return_race_403`；PGlite：`pg_locked_department_guard_forbidden` |
+| N2 营销回滚私有隔离与可逆 | `deploy/marketing-privacy-share-rollback.sql` 删列前把全部私有/无主选题（含 `legacy_unassigned`、私有重复行）与私有/关联私有模板完整转存到 RLS 开启且撤权的 `marketing_private.marketing_topics_privacy_backup`/`marketing_templates_privacy_backup`，并从活跃表移除并强断言零残留；正向迁移 `sql/20261226_marketing_privacy_share.sql` 检测备份表并幂等无损恢复（原 `owner_id`/`visibility`/关联字段原样）后清理；全量回滚脚本同步清理备份表 | PGlite `test/marketing-db.mjs`：`privacy_rollback_quarantines_private_duplicate_to_backup`、`privacy_rollback_quarantines_private_template_and_keeps_history_refs`、`privacy_rollback_old_rpc_has_zero_private_or_unowned_content`、`privacy_migration_restores_quarantined_private_duplicate_losslessly`、`privacy_migration_restores_duplicate_owner_pair`；原生 PG：`n2_rollback_quarantines_private_unowned_and_old_rpc_zero`、`n2_reapply_restores_both_owner_duplicates_and_private_template` |
+| N11 AI 拆解写入与撤回原子鉴权 | 新增 SQL RPC `marketing_save_breakdown`（与分享/收回同一事务先 `SELECT ... FOR UPDATE` 锁选题，按最新 `visibility`/`owner_id` 复核；撤回后非 admin/归属人抛 `TOPIC_ACCESS_REVOKED` 403；有权且私有按当前归属人写 `private`，绝不写过期 `team`）；内存 store `saveBreakdownTemplate` 同口径；`persistMarketingBreakdown` 改走原子保存，失败不返回生成正文 | 单元：`N11 进行中的 AI 拆解跨越选题撤回边界…`（Mock 桥暂停 → 归属人收回 200 → 恢复后 403、无模板、无正文）；PGlite：`n11_private_topic_save_revoked_for_non_owner`、`n11_owner_save_writes_current_private_and_owner`、`n11_admin_save_never_writes_stale_team`；原生 PG：`n11_native_withdraw_race_403_no_write`（观测 `transactionid` 等待） |
+| N3 纯事务内批次级对账 | `crm_pool_import_batch` 与内存 store 移除跨快照全表 `tableCounts` 差值；事务内仅按 `import_batch_id` 统计实写 `batchCounts` 并与批次日志摘要对账；BFF `reconcile` 仅比较 `batchCounts`/`summary`/实写数；HTTP `before/after` 改为批次级计数（前端文案保持不变） | 单元：既有 M7 批次用例；PGlite：`pg_store_tiny_import_batch_counts`（断言无 `tableCounts`）；原生 PG：`n3_concurrent_two_batches_batch_counts_and_reconcile`（两批各 1 主档/2 订单并发，均 `batchCounts=1/2` 且对账 `ok=true`） |
+| N4 全部写动作响应零明文 PII | `crmWriteLeadResponse` 改为 `crmWriteAck` 最小确认载荷（仅 `ok/action/leadId/状态或 followupId/toOwnerId`），覆盖 claim/followups/appointment/return/stop/convert/transfer/admin-return；详情/明文只经受控 `GET /api/crm-pool/leads/:id` 返回；前端写成功后均经 reload 重新 GET 详情展示 | 单元：`N4 全部写动作响应零明文 PII…`（8 类写动作扫描无明文姓名/手机号/`lead` 对象，详情 GET 完整）；既有 B2/PGlite 写响应断言同步改为确认载荷 |
+| N5 转交目录二次核验权威账号库 | `crmActiveStaffDirectory` 改为异步逐条调用 `store.getSessionState(id)` 核验账号真实存在、`disabled !== true`、当前 `canAccessCrmPool` 且经理限本部门；过滤/拒绝不存在、停用、无权限账号（400 `TARGET_NOT_ELIGIBLE`/403 `TARGET_OUT_OF_DEPARTMENT`） | 单元：`N5 转交目录二次核验权威账号库…`（目录中幽灵 ID、停用账号、伪装为教练的市场账号均 400 且不出现在 staff 下拉） |
+| N6 经理 overview 剪裁 batches | `crm_pool_aggregate` 新增 `canImport` 严格布尔开关，非 true 返回 `batches: []`；BFF 仅总监传 `canImport: true` 并在响应层再次强制非总监 `batches: []` | 单元：`N6 经理 overview 彻底剪裁 batches…`（经理 `[]` 且响应不含批次 ID，总监保留） |
+| N7 工作列表不截断 + 详情/导入上下文有界 | bootstrap 将 `claimed`（≤20 全量，`pageSize=100`）与历史 `converted/invalid_stopped`（`status:'history'` 独立分页默认 30）分开查询返回 `myLeads`/`myHistory`/`myHistoryPaging`；前端「我的客户」用独立历史分页；`crm_pool_detail` 对跟进与流转日志各默认最新 50 条并返回 `*_total`/`*_has_more`（支持 offset/limit）；`crm_pool_import_context(p_phones,p_order_keys)` 仅按候选手机号/去重键精准查询 | 单元：`N7 工作列表在库不截断 + 历史独立分页 + 详情有界 + 导入上下文定向查询`（101 条较新历史 + 1 条较旧在库客户仍在 `myLeads`；70 条跟进/日志分页）；原生 PG：`n7_detail_3700_followups_http200_bounded`（3700 跟进详情 HTTP 200，响应 30,810 bytes）、`n7_import_context_36000_orders_http200_small`（36,004 订单下预检响应 621 bytes、上下文 656 bytes） |
+| N8 页码上界稳定 400 | BFF `crmPagingFromQuery` 严格校验 `1 <= page <= 10000` 整数；SQL `crm_pool_list_page` 先正则校验再转整数，非法/超界抛 `CRM_POOL:INVALID_PAGE` → HTTP 400（不再触发 22003/502） | 单元：`N8 页码上界与稳定 400 INVALID_PAGE…`；PGlite：`pg_list_page_invalid_page_400`；原生 PG：`n8_native_http_huge_page_400`（`page=50000000` HTTP 400 `INVALID_PAGE`） |
+| N9 顾问业绩上报能力 | `rbac-core.mjs` 新增独立 `canAccessReport`（admin/manager/全部 coach 口径含 advisor/sales/staff）；`publicUser.capabilities` 新增 `report`；`resolveReportActor` 与企微持久上报会话改用 `canAccessReport`，不再被 `canAccessAssessment` 连带拒绝 | 单元：`N9 顾问/销售等非教练一线账号保留业绩上报能力…`（顾问 capabilities `{crmPool:true,assessment:false,report:true}`；`/api/report` 与 `/assessment/report` 200；市场部 `/api/report` 403）；真实网关角色白名单待验说明见 `MODULES-1-3-DELIVERY.md §8.1` |
+| N10 回收脚本裸 `--department` | `scripts/crm-pool-recycle-job.mjs` 严格解析：缺值或紧跟另一 `--flag` 立即输出 `INVALID_DEPARTMENT` 退出码 2，发生在配置解析/网络请求之前 | 单元：`N10 回收脚本裸 --department…`（`--department`、`--department --dry-run`、非法值均退出 2，且本地监听端口连接数为 0） |
+| N12 Unicode 码点截取一致 | 内存 store 引入 `clipCodePoints`（`Array.from(str).slice(0,n).join('')`）用于成交/转交审计摘要 160、备注 500/1000 等，与 SQL `left(text,n)` 严格一致 | 单元：`N12 成交/转交审计摘要使用 Unicode 码点截取 160…`；PGlite：`pg_unicode_summary_160_code_points`；原生 PG：`n12_native_unicode_160_code_points`（160 码点 / 640 字节 / 备注 180 码点） |
+| N13 弹层打开清场旧 toast | `BottomSheet` 挂载/切换时派发 `crm-sheet-open` 事件，`ToastProvider` 监听并清空既有 toast；同时 `.crm-sheet-overlay` 层级提升至 1300（高于 toast 1200），错误继续在弹层内 `crm-sheet-error` 展示 | 单元：`N13 弹层打开自动清场旧 toast…`；Playwright 手机/桌面流转回归 |
+
+### 12.1 R3 复验证据（全部隔离/合成数据；本机未执行 `npm install`，复用外接盘 `node_modules` 软链）
+- `npm run typecheck`：通过。
+- `npm test`：**232 tests / 232 pass / 0 fail**。
+- PGlite：`test/crm-pool-db.mjs` **198 checks（rpc calls 196）**；`test/marketing-db.mjs` **257 checks（rpc calls 321）**。
+- 原生 PostgreSQL 17.12（外盘临时实例，Unix socket 45983，独立数据库 `r3verify`/`r3fullcrm`/`r3fullmkt`）：
+  - 自建 R3 验证脚本 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify-r3.mjs` → `verify.log`：**19/19 PASS**，覆盖 N1 真实并发行锁等待（`transactionid`）与 BFF HTTP 竞态、M1 领取/转交并发目标容量 advisory lock（最终恰好 20 且失败方不落库）、N2 回滚隔离/旧 RPC 零私有/再正迁无损恢复、N3 双并发批次对账、N7 3,700 跟进详情 30,810 bytes 与 36,004 订单导入上下文 621/656 bytes、N8 超大页码 400、N11 撤回锁等待 403 `TOPIC_ACCESS_REVOKED` 且零模板、N12 160 码点/640 字节。
+  - 仓库回归套件经原生 PG 适配器复跑：`native-crmdb.log` **198 checks（196 RPC）**、`native-marketingdb.log` **257 checks（321 RPC）**；含 B1 回滚防误删、M1 库容并发、m6 跨夏令时 72h 等原 R1 反例不回归。
+  - 临时实例测完已 `pg_ctl stop` 并清理数据目录与 socket。
+- Playwright 完整功能套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`）：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/playwright.log`；截图与结果目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/`（含桌面/手机 CRM 预检导入、脱敏公海、拨号/退回弹层、手机三 Tab/详情、营销私有与 AI 弹层等 34 张截图）。
+- `git diff --check ccc95df..HEAD`：零输出。
+- 红线复核：未触碰真实客户数据/Excel/生产库、未触碰 `/assessment/crm-pilot/`、未 `npm install`、未推远端、未建 PR、未改生产配置或部署；本地仅提交。

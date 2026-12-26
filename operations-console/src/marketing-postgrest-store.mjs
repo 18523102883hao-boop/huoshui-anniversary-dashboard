@@ -23,7 +23,8 @@ const RPC = Object.freeze({
   getScoringConfig: 'marketing_get_scoring_config',
   setScoringConfig: 'marketing_set_scoring_config',
   seedIfEmpty: 'marketing_seed_if_empty',
-  shareTopic: 'marketing_topic_share'
+  shareTopic: 'marketing_topic_share',
+  saveBreakdown: 'marketing_save_breakdown'
 });
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -34,6 +35,9 @@ const ID_PREFIX = Object.freeze({ topics: 'mt', benchmarks: 'mb', templates: 'ml
 function mapRpcError(errorBody, httpStatus) {
   const code = String(errorBody?.code ?? '').trim();
   const message = String(errorBody?.message ?? '').trim();
+  if (message.includes('TOPIC_ACCESS_REVOKED')) {
+    return new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+  }
   const safeChinese = /^[\u4e00-\u9fa5][\u4e00-\u9fa5\w，。、：；（）()·\s\-]{2,160}$/.test(message) && !/[;{}\n\r]/.test(message);
   if (code === '23505') return new StoreError('CONFLICT', '数据已存在（唯一键冲突），请刷新后重试', 409);
   if (code === '23514' || code === '23502' || code === '22P02' || code === '22007' || code === '22008') {
@@ -303,6 +307,23 @@ export function createMarketingPostgrestStore({
         }
       });
       return result ? normalizeValueDeep(result) : null;
+    },
+    /** N11：同一事务内锁定关联选题并复核可见性/归属人，原子写入 AI 拆解模板 */
+    saveBreakdownTemplate: async ({ topicId, templateId, template = {}, actor = {} } = {}) => {
+      const result = await callRpc(RPC.saveBreakdown, {
+        p_topic_id: String(topicId || ''),
+        p_template_id: String(templateId || ''),
+        p_template_doc: template && typeof template === 'object' ? template : {},
+        p_actor: {
+          id: String(actor.id || ''), role: String(actor.role || ''), department: String(actor.department || ''),
+          isAdmin: actor.isAdmin === true, isManager: actor.isManager === true
+        }
+      });
+      const out = result ? normalizeValueDeep(result) : null;
+      if (!out || !out.template) {
+        throw new StoreError('UPSTREAM_UNAVAILABLE', 'AI 拆解保存服务响应异常，请稍后再试', 502);
+      }
+      return { template: normalizeRow(out.template), topic: out.topic ? normalizeRow(out.topic) : null, created: out.created === true };
     },
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),

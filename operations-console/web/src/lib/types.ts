@@ -12,7 +12,7 @@ export interface AuthUser {
   phoneMask: string;
   isDefaultPassword: boolean;
   accountRole?: string;
-  capabilities?: { crmPool: boolean; assessment: boolean };
+  capabilities?: { crmPool: boolean; assessment: boolean; report?: boolean };
 }
 
 export interface MeResponse {
@@ -1165,6 +1165,8 @@ export interface CrmPoolBootstrap {
   pool: CrmPoolLeadPoolItem[];
   poolPaging: { page: number; pageSize: number; total: number; hasMore: boolean; source: string; search: string };
   myLeads: CrmPoolLeadOwned[];
+  myHistory?: CrmPoolLeadOwned[];
+  myHistoryPaging?: { page: number; pageSize: number; total: number; hasMore: boolean };
   todayFollowupIds: string[];
   todayAppointmentIds: string[];
   overdueLeadIds: string[];
@@ -1181,6 +1183,11 @@ export interface CrmPoolLeadDetail {
   lead: CrmPoolLeadPoolItem | CrmPoolLeadOwned;
   masked: boolean;
   followups: CrmPoolFollowup[];
+  followups_total?: number;
+  followups_has_more?: boolean;
+  logs?: Record<string, unknown>[];
+  logs_total?: number;
+  logs_has_more?: boolean;
   dialPolicy?: CrmPoolDialPolicy;
   permissions: {
     is_owner: boolean;
@@ -1332,8 +1339,8 @@ export interface CrmPoolImportCommitResult {
   after: { leads: number; orders: number };
   reconcile: {
     ok: boolean; idempotent: boolean; expectedLeads: number; expectedOrders: number;
-    actualAddedLeads: number; actualAddedOrders: number;
     batchCounts?: { leads: number; orders: number };
+    recordedCounts?: { leads: number; orders: number };
   };
   summary: { leads?: number; orders?: number; source?: string; fixtureId?: string };
   fingerprint?: string;

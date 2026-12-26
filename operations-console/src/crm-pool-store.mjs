@@ -23,6 +23,13 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
   const clone = (value) => structuredClone(value);
   const newId = (prefix) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
   const nowIso = (now) => isoFromMs(toMs(now));
+  // N12：Unicode 码点截取，与 SQL left(text, n) 严格一致（emoji 等补充平面字符计 1 个码点）
+  const clipCodePoints = (value, max) => Array.from(String(value ?? '')).slice(0, max).join('');
+  function assertDepartmentAllowed(lead, allowedDepartments) {
+    if (!Array.isArray(allowedDepartments)) return;
+    const allowed = allowedDepartments.map(String);
+    if (!allowed.includes(String(lead?.department || ''))) throw crmPoolError('FORBIDDEN_DEPARTMENT');
+  }
 
   function findLead(id) {
     return db.leads.find((lead) => String(lead.id) === String(id)) || null;
@@ -84,7 +91,7 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
     async listPage(query = {}) {
       const q = query && typeof query === 'object' ? query : {};
       const status = String(q.status ?? 'pool').trim().toLowerCase() || 'pool';
-      const validStatuses = ['pool', 'claimed', 'converted', 'invalid_stopped', 'active', 'all'];
+      const validStatuses = ['pool', 'claimed', 'converted', 'invalid_stopped', 'history', 'active', 'all'];
       if (!validStatuses.includes(status)) throw new StoreError('INVALID_INPUT', '不支持的筛选状态', 400);
       const source = String(q.source ?? '').trim();
       const search = String(q.search ?? '').trim().toLowerCase();
@@ -92,11 +99,18 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       const department = String(q.department ?? '').trim();
       const actorId = String(q.actorId ?? '').trim();
       const nowMs = toMs(q.now ?? Date.now());
-      const page = Math.max(1, Math.floor(Number(q.page) || 1));
+      let page = 1;
+      if (q.page !== undefined && q.page !== null && q.page !== '') {
+        const rawPage = Number(q.page);
+        if (!Number.isInteger(rawPage) || rawPage < 1 || rawPage > 10000) throw crmPoolError('INVALID_PAGE');
+        page = rawPage;
+      }
       const pageSize = Math.min(100, Math.max(1, Math.floor(Number(q.pageSize) || 30)));
       const filtered = db.leads.filter((lead) => {
         if (status === 'active') {
           if (lead.pool_status === 'pool') return false;
+        } else if (status === 'history') {
+          if (!['converted', 'invalid_stopped'].includes(lead.pool_status)) return false;
         } else if (status !== 'all' && lead.pool_status !== status) return false;
         if (source && String(lead.source_channel || '') !== source) return false;
         if (ownerId && String(lead.owner_id || '') !== ownerId) return false;
@@ -133,19 +147,37 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       });
       return { items, total, page, pageSize, hasMore: page * pageSize < total };
     },
-    async getLeadDetail({ leadId, actorId = '', now } = {}) {
+    async getLeadDetail({ leadId, actorId = '', now, followupLimit = 50, followupOffset = 0, logLimit = 50, logOffset = 0 } = {}) {
       const lead = findLead(leadId);
-      if (!lead) return { lead: null, followups: [], original_claimer_blocked: false };
+      if (!lead) {
+        return {
+          lead: null, followups: [], followups_total: 0, followups_has_more: false,
+          logs: [], logs_total: 0, logs_has_more: false, original_claimer_blocked: false
+        };
+      }
       const nowMs = toMs(now ?? Date.now());
-      const followups = db.followups
+      const fuLimit = Math.min(100, Math.max(1, Number.isFinite(Number(followupLimit)) ? Math.floor(Number(followupLimit)) : 50));
+      const fuOffset = Math.max(0, Number.isFinite(Number(followupOffset)) ? Math.floor(Number(followupOffset)) : 0);
+      const allFollowups = db.followups
         .filter((row) => String(row.lead_id) === String(lead.id))
-        .slice().sort((a, b) => toMs(b.created_at) - toMs(a.created_at))
-        .map(clone);
+        .slice().sort((a, b) => (toMs(b.created_at) - toMs(a.created_at)) || String(b.id).localeCompare(String(a.id)));
+      const followups = allFollowups.slice(fuOffset, fuOffset + fuLimit).map(clone);
+      const lgLimit = Math.min(100, Math.max(1, Number.isFinite(Number(logLimit)) ? Math.floor(Number(logLimit)) : 50));
+      const lgOffset = Math.max(0, Number.isFinite(Number(logOffset)) ? Math.floor(Number(logOffset)) : 0);
+      const allLogs = db.logs
+        .filter((row) => String(row.lead_id) === String(lead.id))
+        .slice().sort((a, b) => (toMs(b.created_at) - toMs(a.created_at)) || String(b.id).localeCompare(String(a.id)));
+      const logs = allLogs.slice(lgOffset, lgOffset + lgLimit).map(clone);
       const blocked = lead.pool_status === 'pool' && actorId
         ? originalClaimerBlocked(db.logs, lead.id, actorId, nowMs) : false;
-      return { lead: clone(lead), followups, original_claimer_blocked: blocked };
+      return {
+        lead: clone(lead), followups, followups_total: allFollowups.length,
+        followups_has_more: (fuOffset + fuLimit) < allFollowups.length,
+        logs, logs_total: allLogs.length, logs_has_more: (lgOffset + lgLimit) < allLogs.length,
+        original_claimer_blocked: blocked
+      };
     },
-    async aggregate({ department = '', ownerIds = null, now } = {}) {
+    async aggregate({ department = '', ownerIds = null, now, canImport = false } = {}) {
       const nowMs = toMs(now ?? Date.now());
       const overview = buildCrmPoolOverview({
         leads: db.leads, followups: db.followups, logs: db.logs, staff: [],
@@ -156,7 +188,7 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         totals: overview.totals,
         funnel: overview.funnel,
         owners: overview.owners,
-        batches: overview.batches,
+        batches: canImport === true ? overview.batches : [],
         active_total: overview.totals.leads_total - overview.totals.pool_remaining
       };
     },
@@ -195,10 +227,10 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         // 预约与 SQL 统一：result 为空时存 NULL（HTTP DTO 再标准化为空串）
         result: kind === 'appointment' ? null : (result || ''),
         intent_level: intentLevel || '',
-        note: String(note || '').slice(0, 1000),
+        note: clipCodePoints(note || '', 1000),
         next_followup_at: nextFollowupAt || null,
         appointment_at: appointmentAt || null,
-        appointment_note: String(appointmentNote || '').slice(0, 500),
+        appointment_note: clipCodePoints(appointmentNote || '', 500),
         actor_id: String(actorId), actor_name: String(actorName || actorId), created_at: nowIsoText
       };
       lead.first_followup_at = lead.first_followup_at || nowIsoText;
@@ -229,9 +261,11 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       db.followups.push(row);
       return { lead: clone(lead), followup: clone(row) };
     },
-    async leadAction({ action, leadId, actorId, actorName = '', payload = {}, now } = {}) {
+    async leadAction({ action, leadId, actorId, actorName = '', payload = {}, now, allowedDepartments = null } = {}) {
       const lead = findLead(leadId);
       if (!lead) throw crmPoolError('LEAD_NOT_FOUND');
+      // N1：与 SQL 一致，取得客户“行锁”后先复验调用方允许部门（防跨部门 TOCTOU）
+      assertDepartmentAllowed(lead, allowedDepartments);
       const nowMs = toMs(now);
       const nowIsoText = nowIso(now);
       const body = payload && typeof payload === 'object' ? payload : {};
@@ -269,11 +303,11 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       if (normalized === 'convert') {
         if (body.supervisor !== true) assertOwner(lead, actorId);
         if (lead.pool_status !== 'claimed') throw crmPoolError('LEAD_NOT_ACTIVE');
-        const note = String(body.note ?? '').trim().slice(0, 500);
+        const note = clipCodePoints(String(body.note ?? '').trim(), 500);
         lead.pool_status = 'converted';
         lead.next_followup_at = null;
         lead.updated_at = nowIsoText;
-        pushLog({ lead_id: lead.id, action: 'convert', before_owner_id: lead.owner_id, after_owner_id: lead.owner_id, actor_id: actorId, actor_name: actorName, reason: note.slice(0, 160), detail: { note } }, nowIsoText);
+        pushLog({ lead_id: lead.id, action: 'convert', before_owner_id: lead.owner_id, after_owner_id: lead.owner_id, actor_id: actorId, actor_name: actorName, reason: clipCodePoints(note, 160), detail: { note } }, nowIsoText);
         return clone(lead);
       }
       if (normalized === 'transfer') {
@@ -285,6 +319,9 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         if (countClaimedForOwner(db.leads, targetId) >= CRM_POOL_LIMIT) throw crmPoolError('CAPACITY_LIMIT_REACHED');
         const previousOwner = lead.owner_id;
         const targetDepartment = String(body.toOwnerDepartment ?? body.to_owner_department ?? lead.department ?? '').trim();
+        if (Array.isArray(allowedDepartments) && !allowedDepartments.map(String).includes(targetDepartment)) {
+          throw crmPoolError('FORBIDDEN_DEPARTMENT');
+        }
         lead.owner_id = targetId;
         lead.owner_name = targetName;
         lead.department = targetDepartment;
@@ -294,22 +331,22 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         lead.next_followup_at = null;
         lead.intent_level = '';
         lead.updated_at = nowIsoText;
-        const note = String(body.note ?? '').trim().slice(0, 500);
+        const note = clipCodePoints(String(body.note ?? '').trim(), 500);
         pushLog({
           lead_id: lead.id, action: 'transfer', before_owner_id: previousOwner, after_owner_id: targetId,
-          actor_id: actorId, actor_name: actorName, reason: note.slice(0, 160), detail: { note }
+          actor_id: actorId, actor_name: actorName, reason: clipCodePoints(note, 160), detail: { note }
         }, nowIsoText);
         return clone(lead);
       }
       if (normalized === 'admin_return') {
         if (lead.pool_status !== 'claimed') throw crmPoolError('LEAD_NOT_ACTIVE');
         const previousOwner = lead.owner_id;
-        const note = String(body.note ?? '').trim().slice(0, 500);
+        const note = clipCodePoints(String(body.note ?? '').trim(), 500);
         clearActiveFields(lead);
         lead.pool_status = 'pool';
         lead.department = '';
         lead.cooldown_until = null;
-        lead.last_pool_reason = String(body.reason || '主管回池').trim().slice(0, 160) || '主管回池';
+        lead.last_pool_reason = clipCodePoints(String(body.reason || '主管回池').trim(), 160) || '主管回池';
         lead.frozen_reason = '';
         lead.unfreeze_at = null;
         lead.updated_at = nowIsoText;
@@ -321,15 +358,20 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       }
       throw crmPoolError('INVALID_ACTION');
     },
-    async recycleLeads({ now, department = '' } = {}) {
+    async recycleLeads({ now, department = '', allowedDepartments = null } = {}) {
       const nowMs = toMs(now);
       const nowIsoText = nowIso(now);
       const dept = String(department || '').trim();
-      const leadIds = [];
+      const targets = [];
       for (const lead of db.leads) {
         if (dept && String(lead.department || '') !== dept) continue;
+        if (!overdueKindOf(lead, nowMs)) continue;
+        assertDepartmentAllowed(lead, allowedDepartments);
+        targets.push(lead);
+      }
+      const leadIds = [];
+      for (const lead of targets) {
         const kind = overdueKindOf(lead, nowMs);
-        if (!kind) continue;
         const previousOwner = lead.owner_id;
         clearActiveFields(lead);
         lead.pool_status = 'pool';
@@ -344,13 +386,23 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       }
       return { recycled: leadIds.length, leadIds };
     },
-    async ownerReturnAll({ ownerId, actorId, actorName = '', note = '', now } = {}) {
+    async ownerReturnAll({ ownerId, actorId, actorName = '', note = '', now, allowedDepartments = null, expectedLeadIds = null } = {}) {
       const owner = String(ownerId || '').trim();
       if (!owner) throw crmPoolError('INVALID_ACTOR');
       const active = db.leads.filter((lead) => String(lead.owner_id || '') === owner && lead.pool_status === 'claimed');
+      for (const lead of active) assertDepartmentAllowed(lead, allowedDepartments);
+      if (Array.isArray(expectedLeadIds)) {
+        for (const id of expectedLeadIds) {
+          const current = findLead(id);
+          if (!current || String(current.owner_id || '') !== owner || current.pool_status !== 'claimed') {
+            throw crmPoolError('FORBIDDEN_DEPARTMENT');
+          }
+          assertDepartmentAllowed(current, allowedDepartments);
+        }
+      }
       if (!active.length) return { owner_id: owner, affected: 0, leadIds: [], action: 'admin_return' };
       const nowIsoText = nowIso(now);
-      const safeNote = String(note ?? '').trim().slice(0, 500);
+      const safeNote = clipCodePoints(String(note ?? '').trim(), 500);
       const leadIds = [];
       for (const lead of active) {
         const previousOwner = lead.owner_id;
@@ -370,22 +422,35 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       }
       return { owner_id: owner, affected: leadIds.length, leadIds, action: 'admin_return' };
     },
-    async ownerTransferAll({ ownerId, toOwnerId, toOwnerName = '', toOwnerDepartment = '', actorId, actorName = '', note = '主管批量转交', now } = {}) {
+    async ownerTransferAll({ ownerId, toOwnerId, toOwnerName = '', toOwnerDepartment = '', actorId, actorName = '', note = '主管批量转交', now, allowedDepartments = null, expectedLeadIds = null } = {}) {
       const owner = String(ownerId || '').trim();
       const targetId = String(toOwnerId || '').trim();
       const targetName = String(toOwnerName || '').trim() || targetId;
       if (!owner) throw crmPoolError('INVALID_ACTOR');
       const active = db.leads.filter((lead) => String(lead.owner_id || '') === owner && lead.pool_status === 'claimed');
+      for (const lead of active) assertDepartmentAllowed(lead, allowedDepartments);
+      if (Array.isArray(expectedLeadIds)) {
+        for (const id of expectedLeadIds) {
+          const current = findLead(id);
+          if (!current || String(current.owner_id || '') !== owner || current.pool_status !== 'claimed') {
+            throw crmPoolError('FORBIDDEN_DEPARTMENT');
+          }
+          assertDepartmentAllowed(current, allowedDepartments);
+        }
+      }
       if (!active.length) {
         if (!targetId) throw crmPoolError('INVALID_TARGET_OWNER', 'toOwnerId');
         return { from_owner_id: owner, to_owner_id: targetId, to_owner_name: targetName, affected: 0, leadIds: [], action: 'transfer' };
       }
       if (!targetId) throw crmPoolError('INVALID_TARGET_OWNER', 'toOwnerId');
       if (targetId === owner) throw crmPoolError('TRANSFER_TO_SELF');
+      const targetDepartment = String(toOwnerDepartment || '').trim();
+      if (Array.isArray(allowedDepartments) && !allowedDepartments.map(String).includes(targetDepartment)) {
+        throw crmPoolError('FORBIDDEN_DEPARTMENT');
+      }
       if (countClaimedForOwner(db.leads, targetId) + active.length > CRM_POOL_LIMIT) throw crmPoolError('CAPACITY_LIMIT_REACHED');
       const nowIsoText = nowIso(now);
-      const safeNote = String(note ?? '').trim().slice(0, 500);
-      const targetDepartment = String(toOwnerDepartment || '').trim();
+      const safeNote = clipCodePoints(String(note ?? '').trim(), 500);
       const leadIds = [];
       for (const lead of active) {
         const previousOwner = lead.owner_id;
@@ -400,16 +465,18 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         lead.updated_at = nowIsoText;
         pushLog({
           lead_id: lead.id, action: 'transfer', before_owner_id: previousOwner, after_owner_id: targetId,
-          actor_id: actorId, actor_name: actorName, reason: safeNote.slice(0, 160), detail: { note: safeNote }
+          actor_id: actorId, actor_name: actorName, reason: clipCodePoints(safeNote, 160), detail: { note: safeNote }
         }, nowIsoText);
         leadIds.push(lead.id);
       }
       return { from_owner_id: owner, to_owner_id: targetId, to_owner_name: targetName, affected: leadIds.length, leadIds, action: 'transfer' };
     },
-    async importContext() {
+    async importContext({ phones = [], orderKeys = [] } = {}) {
+      const wantedPhones = new Set((Array.isArray(phones) ? phones : []).map((phone) => String(phone || '')).filter(Boolean));
+      const wantedKeys = new Set((Array.isArray(orderKeys) ? orderKeys : []).map((key) => String(key || '')).filter(Boolean));
       return {
-        phones: [...new Set(db.leads.map((lead) => String(lead.phone || '')).filter(Boolean))],
-        orderKeys: [...new Set(db.orders.map((order) => String(order.dedupe_key || '')).filter(Boolean))],
+        phones: [...new Set(db.leads.map((lead) => String(lead.phone || '')).filter((phone) => wantedPhones.has(phone)))],
+        orderKeys: [...new Set(db.orders.map((order) => String(order.dedupe_key || '')).filter((key) => wantedKeys.has(key)))],
         counts: tableCounts(),
         batches: db.logs
           .filter((log) => ['import_batch', 'rollback_batch'].includes(log.action))
@@ -432,12 +499,10 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         const batchLeads = db.leads.filter((lead) => lead.import_batch_id === id);
         const batchLeadIds = new Set(batchLeads.map((lead) => String(lead.id)));
         const batchOrders = db.orders.filter((order) => order.import_batch_id === id || batchLeadIds.has(String(order.lead_id)));
-        const counts = tableCounts();
         return {
           idempotent: true, insertedLeads: 0, insertedOrders: 0, batchId: id,
           summary: importSummaryOf(existingImport), fingerprint: storedFp || incomingFp,
-          batchCounts: { leads: batchLeads.length, orders: batchOrders.length },
-          tableCounts: { leadsBefore: counts.leads, ordersBefore: counts.orders, leadsAfter: counts.leads, ordersAfter: counts.orders }
+          batchCounts: { leads: batchLeads.length, orders: batchOrders.length }
         };
       }
       if (!Array.isArray(leads) || !leads.length) throw crmPoolError('EMPTY_IMPORT_BATCH');
@@ -477,7 +542,6 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         prepared.push({ lead: raw, orders: preparedOrders });
       }
       const incomingFp = String(fingerprint || '').trim() || computeCrmImportFingerprint({ batchId: id, sourceName, leads });
-      const before = tableCounts();
       let insertedOrders = 0;
       for (const { lead: raw, orders } of prepared) {
         const visitTimes = orders.map((order) => order.redeemed_at || order.consumed_at).filter(Boolean).sort();
@@ -509,11 +573,14 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         lead_id: '', action: 'import_batch', actor_id: actorId, actor_name: actorName, batch_id: id,
         detail: { ...summary, fingerprint: incomingFp }
       }, nowIsoText);
+      // N3：批次级对账仅统计本批次归属记录（import_batch_id），不做跨快照全表差值
+      const batchLeads = db.leads.filter((lead) => lead.import_batch_id === id);
+      const batchLeadIds = new Set(batchLeads.map((lead) => String(lead.id)));
+      const batchOrders = db.orders.filter((order) => order.import_batch_id === id || batchLeadIds.has(String(order.lead_id)));
       return {
         idempotent: false, insertedLeads: prepared.length, insertedOrders, batchId: id,
         summary, fingerprint: incomingFp,
-        batchCounts: { leads: prepared.length, orders: insertedOrders },
-        tableCounts: { leadsBefore: before.leads, ordersBefore: before.orders, leadsAfter: db.leads.length, ordersAfter: db.orders.length }
+        batchCounts: { leads: batchLeads.length, orders: batchOrders.length }
       };
     },
     async rollbackBatch({ batchId, actorId = '', actorName = '', now } = {}) {

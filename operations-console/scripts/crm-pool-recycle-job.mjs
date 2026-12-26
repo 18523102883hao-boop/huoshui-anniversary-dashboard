@@ -33,9 +33,19 @@ export async function runCrmPoolRecycleJob({ store, now = new Date().toISOString
 }
 
 async function main(argv = process.argv.slice(2), env = process.env) {
+  // N10：严格解析 --department；裸 --department（缺值或紧跟另一 --flag）立即失败关闭（退出码 2），绝不回落全馆或发起网络请求
   let department = '';
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--department' && argv[i + 1]) { department = argv[i + 1]; i += 1; }
+    const arg = String(argv[i] ?? '');
+    if (arg === '--department') {
+      const value = argv[i + 1];
+      if (value === undefined || value === null || String(value).trim() === '' || String(value).startsWith('-')) {
+        console.error(JSON.stringify({ event: 'crm_pool.recycle_job', status: 'error', code: 'INVALID_DEPARTMENT' }));
+        return 2;
+      }
+      department = String(value);
+      i += 1;
+    }
   }
   if (department && !['huiji', 'yongxun', 'admin'].includes(department)) {
     console.error(JSON.stringify({ event: 'crm_pool.recycle_job', status: 'error', code: 'INVALID_DEPARTMENT' }));

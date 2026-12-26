@@ -1,4 +1,4 @@
-# 经营中枢模块 1–3 本地交付说明（2026-12-26）
+# 经营中枢模块 1–3 本地交付说明（2026-12-26，含 R2 复审整改 §8）
 
 > 范围：① 经营首页部门切换与口径联动；② 新媒体 AI 拆解 5 人白名单；③ 抖音收藏/拆解默认私有、主动分享进团队选题、保留分配接收与后端隔离。
 > 状态：**仅本地开发与隔离验证，未 push、未部署、未执行任何生产迁移或生产配置改动，未连接真实客户数据或生产库**。
@@ -181,3 +181,25 @@
 - 独立 CoachMate 服务（4178）继续承接 `/overview`、`/assessment`、`/students`、`/coaches`（由统一入口/`route-owner.mjs` 分流）；本轮只改经营中枢（4179）壳与 CRM 页面，**不能证明 CoachMate 自身底栏可直接进入公海**；需在合并部署或独立拆分夹具中验证两端入口协同。
 - 生产真实账号是否映射为 sales/advisor/staff 及具体 `webRole` 需授权后以脱敏角色矩阵核对（本轮未读取真实人员与生产配置）；在核对前，未显式标记的完整登录账号仍按 `coach` 处理：可访问公海与体测，但经理/市场部 CRM 部门隔离、白名单、后台 403 始终以服务端为准。
 - 移动端入口：普通教练（公海+体测）底栏为「公海 / 总览 / 体测 / 更多」；仅 CRM 的非教练顾问底栏仅「公海 / 更多」，不再出现无关体测入口；市场部为「营销 / 社媒 / 更多」。
+
+---
+
+## 8. R2 独立复审整改记录（模块 1–3 相关，2026-12-26）
+
+| 项 | 整改内容 | 回归证据 |
+|---|---|---|
+| N2 营销回滚私有隔离且可逆 | `deploy/marketing-privacy-share-rollback.sql` 删列前将全部私有/无主选题（含 `legacy_unassigned` 与私有重复行）及私有/关联私有模板完整隔离到 `marketing_private.marketing_topics_privacy_backup` / `marketing_templates_privacy_backup`（RLS 开启零 policy、撤销 PUBLIC/anon/authenticated/service_role/marketing_bff），并从活跃表移除，删列前强断言零残留；正向迁移 `sql/20261226_marketing_privacy_share.sql` 在撤旧全局索引后从备份表幂等无损恢复（原 `owner_id`/`visibility`/来源关联字段原样）并清理已还原行，再建按归属人唯一索引；`deploy/marketing-rollback.sql` 同步清理新增备份表与 `marketing_save_breakdown` | PGlite `test/marketing-db.mjs`：`privacy_rollback_quarantines_private_duplicate_to_backup`、`privacy_rollback_quarantines_private_template_and_keeps_history_refs`、`privacy_rollback_backup_private_tables`、`privacy_rollback_old_rpc_has_zero_private_or_unowned_content`、`privacy_migration_restores_quarantined_private_duplicate_losslessly`、`privacy_migration_restores_duplicate_owner_pair`；原生 PG：`n2_rollback_quarantines_private_unowned_and_old_rpc_zero`、`n2_reapply_restores_both_owner_duplicates_and_private_template`（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify.log`） |
+| N11 AI 拆解保存与选题撤回原子鉴权 | 正向迁移新增单事务 RPC `public.marketing_save_breakdown(p_topic_id,p_template_id,p_template_doc,p_actor)`（`SECURITY DEFINER` 固定 `search_path`，仅 `marketing_bff` EXECUTE；回滚移除）：先 `SELECT ... FOR UPDATE` 锁定关联选题，按最新 `visibility`/`owner_id` 与调用方角色/部门复核，撤回为私有后非 admin/归属人抛 `TOPIC_ACCESS_REVOKED`（403）且不写库；有权且当前为私有按当前归属人写 `visibility='private'`，绝不写过期 `team`。内存 `createMarketingStore.saveBreakdownTemplate` 同口径；`persistMarketingBreakdown` 改走原子保存 | 单元：`N11 进行中的 AI 拆解跨越选题撤回边界…`（Mock 桥暂停期间归属人收回 200，恢复后 403 `TOPIC_ACCESS_REVOKED`、无模板落库、无生成正文）；PGlite：`n11_private_topic_save_revoked_for_non_owner`、`n11_owner_save_writes_current_private_and_owner`、`n11_admin_save_never_writes_stale_team`；原生 PG：`n11_native_withdraw_race_403_no_write`（观测 `transactionid` 行锁等待） |
+| N9 顾问/销售一线业绩上报能力（跨模块能力口径） | `src/rbac-core.mjs` 新增独立 `canAccessReport`（admin/manager 与全部 `coach` 口径含 advisor/sales/staff）；`publicUser.capabilities` 增补 `report`；`resolveReportActor` 与企微持久上报会话改用 `canAccessReport`，`/api/report`、`/assessment/report` 不再被 `canAccessAssessment` 连带 403 | 单元：`N9 顾问/销售等非教练一线账号保留业绩上报能力…`；顾问 capabilities 为 `{crmPool:true,assessment:false,report:true}`，`/api/report` 200，普通教练 200，市场部 403 |
+| N13 弹层清场旧 toast（共享 Toast 组件） | `ToastProvider` 监听 `crm-sheet-open` 清空旧 toast；CRM `BottomSheet` 打开时派发事件且 `.crm-sheet-overlay` 层级 1300 高于 toast 1200；错误继续在弹层内展示 | 单元：`N13 弹层打开自动清场旧 toast…`；Playwright CRM 双端回归；截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/` |
+| N12 Unicode 成交摘要（CRM/营销一致口径） | CRM 内存 store 使用 Unicode 码点截取 160 与 SQL `left(text,160)` 严格一致（详见 `MODULE-4-CRM-POOL-DELIVERY.md §12`） | 单元/PGlite/原生 PG：`pg_unicode_summary_160_code_points`、`n12_native_unicode_160_code_points` |
+
+### 8.1 真实网关角色白名单待验说明
+- 本地测试已以合成 `role=coach` + `webRole/accountRole=advisor|sales|staff` 验证 `{crmPool:true, assessment:false, report:true}` 与顾问 `/api/report` 200。
+- 生产真实网关（CloudBase 直连 `scanMemberUsers` 仅列出 `coach/manager/admin`、`gateway/index.js` 成员角色映射与真实 `sales` 账号登录 401 边界）仍需在获授权后以脱敏角色矩阵核对：确认会籍顾问/销售/前台等账号在真实网关被归一化为可访问 CRM 与业绩上报的角色口径（`sales` 当前本地成员扫描 401，未改变生产权限）；本轮未读取真实账号或生产配置。
+
+### 8.2 R3 验证摘要（模块 1–3）
+- `npm run typecheck` 通过；`npm test` **232/232 通过**。
+- PGlite `test/marketing-db.mjs`：**257 checks（rpc calls 321）**；原生 PG 同套件：**257 checks（rpc calls 321）**（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/native-marketingdb.log`）。
+- 原生 PG 自建 R3 验证脚本 19/19 通过（含 M1/N2/N11 等），日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify.log`；临时 PG 17.12 实例测完已停止并清理数据目录与 socket。
+- Playwright 完整套件：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志与截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/`（见 `MODULE-4-CRM-POOL-DELIVERY.md §12.1`）。

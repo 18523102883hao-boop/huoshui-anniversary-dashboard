@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +15,7 @@ import {
   buildSyntheticImportFixture, processImportRows, computeCrmImportFingerprint, toPoolLeadDto,
   sanitizeSourceChannel, sanitizeTicketType, buildCrmPoolOverview, addHours, CRM_RECYCLE_REASONS
 } from '../src/crm-pool-core.mjs';
-import { canAccessCrmPool, canAccessAssessment } from '../src/rbac-core.mjs';
+import { canAccessCrmPool, canAccessAssessment, canAccessReport } from '../src/rbac-core.mjs';
 import { resolveCrmPoolStoreConfig, resolveCrmPoolDialPolicy } from '../src/crm-pool-config.mjs';
 import { runCrmPoolRecycleJob } from '../scripts/crm-pool-recycle-job.mjs';
 import { resolveAppRoute, normalizeAppRoute } from '../web/src/lib/routes.ts';
@@ -50,17 +52,23 @@ function buildSeed() {
   return seed;
 }
 
-async function startServer({ nowRef = { ms: T0 }, managerDepartments = '13800000004=huiji,13800000005=yongxun', storeOverride = null } = {}) {
-  const store = createMemoryStore(buildSeed());
+async function startServer({
+  nowRef = { ms: T0 }, managerDepartments = '13800000004=huiji,13800000005=yongxun', storeOverride = null,
+  staffDirectory = STAFF_DIRECTORY, mutateSeed = null, extraConfig = {}
+} = {}) {
+  const seed = buildSeed();
+  if (mutateSeed) mutateSeed(seed);
+  const store = createMemoryStore(seed);
   const crmPoolStore = storeOverride || createCrmPoolMemoryStore();
   const handler = createHandler({
     store,
     config: {
       secret: 'test-crm-pool-r1-secret', pepper: '', staticDir: join(ROOT, 'dist-web'), performanceDir: join(ROOT, 'performance'),
       adminPhones: ['13800000000'], managerPhones: ['13800000004', '13800000005'], marketingPhones: ['13800000006'],
-      managerDepartments, crmStaffDepartments: STAFF_DEPARTMENTS, crmStaffDirectory: STAFF_DIRECTORY,
+      managerDepartments, crmStaffDepartments: STAFF_DEPARTMENTS, crmStaffDirectory: staffDirectory,
       crmPoolSyntheticOnly: true, crmPoolDialMode: 'simulated', crmPoolStore,
-      now: () => nowRef.ms, localPublicMount: true, sessionCacheTtlMs: 0, sessionTtlMs: 365 * 86400 * 1000
+      now: () => nowRef.ms, localPublicMount: true, sessionCacheTtlMs: 0, sessionTtlMs: 365 * 86400 * 1000,
+      ...extraConfig
     }
   });
   const server = createServer(handler);
@@ -261,7 +269,8 @@ test('B1 内存/HTTP 回滚反例：先退回、主管回池、自动回收、�
     await coachA.request(`/api/crm-pool/leads/${ids[0]}/claim`, { method: 'POST', body: {} });
     const ret = await coachA.request(`/api/crm-pool/leads/${ids[0]}/return`, { method: 'POST', body: { reason: '未接通' } });
     assert.equal(ret.status, 200);
-    assert.equal(ret.body.data.masked, true);
+    assert.equal(ret.body.data.ok, true);
+    assert.equal(ret.body.data.action, 'return');
     assert.equal(JSON.stringify(ret.body).includes('1390002'), false, 'B2 退回响应不得含明文手机号');
     assert.equal(JSON.stringify(ret.body).includes('合成家长'), false, 'B2 退回响应不得含明文姓名');
     const rb1 = await admin.request('/api/crm-pool/import/rollback', { method: 'POST', body: { batchId: fixture.batchId } });
@@ -273,7 +282,8 @@ test('B1 内存/HTTP 回滚反例：先退回、主管回池、自动回收、�
     await coachA.request(`/api/crm-pool/leads/${ids[1]}/claim`, { method: 'POST', body: {} });
     const ar = await admin.request(`/api/crm-pool/leads/${ids[1]}/admin-return`, { method: 'POST', body: { note: '回池' } });
     assert.equal(ar.status, 200);
-    assert.equal(ar.body.data.masked, true);
+    assert.equal(ar.body.data.ok, true);
+    assert.equal(ar.body.data.action, 'admin_return');
     assert.equal(JSON.stringify(ar.body).includes('1390002'), false, 'B2 主管回池响应不得含明文手机号');
     const rb2 = await admin.request('/api/crm-pool/import/rollback', { method: 'POST', body: { batchId: fixture.batchId } });
     assert.equal(rb2.status, 409);
@@ -358,10 +368,12 @@ test('B4 服务器下发 dialPolicy 与 is_synthetic；合成客户在任何终�
     const id = await firstPoolId(coachA, 0);
     const claimed = await coachA.request(`/api/crm-pool/leads/${id}/claim`, { method: 'POST', body: {} });
     assert.equal(claimed.status, 200);
-    assert.equal(claimed.body.data.lead.is_synthetic, true);
-    assert.deepEqual(claimed.body.data.dialPolicy, { mode: 'simulated', syntheticOnly: true });
+    assert.equal(JSON.stringify(claimed.body).includes('1390002'), false, 'N4 领取写响应不得含明文手机号');
     const detail = await coachA.request(`/api/crm-pool/leads/${id}`);
     assert.equal(detail.body.data.lead.is_synthetic, true);
+    assert.deepEqual(claimed.body.data.dialPolicy, undefined);
+    assert.deepEqual(detail.body.data.dialPolicy, { mode: 'simulated', syntheticOnly: true });
+    assert.deepEqual(boot.body.data.dialPolicy, { mode: 'simulated', syntheticOnly: true });
     // 静态核查：前端已移除 UA/webdriver 兜底和硬编码号段，只用服务端策略 + is_synthetic
     const page = await readFile(new URL('../web/src/pages/CrmPoolPage.tsx', import.meta.url), 'utf8');
     assert.equal(page.includes('navigator.webdriver'), false);
@@ -579,19 +591,27 @@ test('M10 CRM 与体测能力解耦：顾问仅 CRM 可访问且无体测权限�
   assert.equal(canAccessCrmPool({ role: 'manager', isManager: true }), true);
   assert.equal(canAccessAssessment({ role: 'manager', isManager: true }), true);
 
+  assert.equal(canAccessReport({ role: 'coach', accountRole: 'advisor' }), true);
+  assert.equal(canAccessReport({ role: 'coach', accountRole: 'sales' }), true);
+  assert.equal(canAccessReport({ role: 'coach', accountRole: 'staff' }), true);
+  assert.equal(canAccessReport({ role: 'coach', accountRole: 'coach' }), true);
+  assert.equal(canAccessReport({ role: 'admin', isAdmin: true }), true);
+  assert.equal(canAccessReport({ role: 'marketing' }), false);
+  assert.equal(canAccessReport(null), false);
+
   const srv = await startServer();
   try {
     const advisor = await loginClient(srv.base, '13800000011', TEST_PASSWORD);
     const coach = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone, TEST_PASSWORD);
-    assert.deepEqual(advisor.user.capabilities, { crmPool: true, assessment: false });
-    assert.deepEqual(coach.user.capabilities, { crmPool: true, assessment: true });
+    assert.deepEqual(advisor.user.capabilities, { crmPool: true, assessment: false, report: true });
+    assert.deepEqual(coach.user.capabilities, { crmPool: true, assessment: true, report: true });
     const advisorCrm = await advisor.request('/api/crm-pool/bootstrap');
     assert.equal(advisorCrm.status, 200);
     assert.equal(advisorCrm.body.data.actor.canManage, false);
     assert.equal((await advisor.request('/api/assessment/bootstrap')).status, 403, '顾问不应具备体测业务权限');
     assert.equal((await coach.request('/api/assessment/bootstrap')).status, 200);
     const advisorMe = await advisor.request('/api/auth/me');
-    assert.deepEqual(advisorMe.body.data.user.capabilities, { crmPool: true, assessment: false });
+    assert.deepEqual(advisorMe.body.data.user.capabilities, { crmPool: true, assessment: false, report: true });
   } finally { await srv.close(); }
 });
 
@@ -608,4 +628,376 @@ test('M11 统一路由规范化：物理路径 / hash 深链 / 查询串 / 刷�
   assert.equal(normalizeAppRoute('/assessment//crm-pool///'), '/crm-pool');
   assert.equal(resolveAppRoute({ pathname: '/', hash: '' }), '/');
   // 注意：以上纯函数调用不涉及 browser；hash 由浏览器拆分到 location.hash
+});
+
+/* ============================== R3：N1 / N4 / N5 / N6 / N7 / N8 / N9 / N10 / N12 / N13 ============================== */
+
+async function waitForGate(gate, timeoutMs = 3000) {
+  const start = Date.now();
+  while (!gate.hit) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitForGate timeout');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+test('N1 经理跨部门写授权在行锁内复验：前置检查暂停期间总监跨部转交后 admin-return/transfer/convert/bulk 全部 403 且归属不变', async () => {
+  const store = createCrmPoolMemoryStore();
+  let gate = null;
+  const originalGetDetail = store.getLeadDetail.bind(store);
+  const originalListPage = store.listPage.bind(store);
+  store.getLeadDetail = async (options = {}) => {
+    const result = await originalGetDetail(options);
+    if (gate && gate.kind === 'detail' && gate.actorId === options.actorId) {
+      const active = gate;
+      active.hit = true;
+      await active.promise;
+    }
+    return result;
+  };
+  store.listPage = async (query = {}) => {
+    const result = await originalListPage(query);
+    if (gate && gate.kind === 'list' && query.ownerId === gate.ownerId && query.status === 'claimed') {
+      const active = gate;
+      active.hit = true;
+      await active.promise;
+    }
+    return result;
+  };
+  const arm = (spec) => {
+    let release;
+    const promise = new Promise((resolve) => { release = resolve; });
+    gate = { ...spec, hit: false, promise, release };
+    return gate;
+  };
+  const srv = await startServer({ storeOverride: store });
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const manager = await loginClient(srv.base, '13800000004');
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    await importFixture(admin);
+    const pool = (await coachA.request('/api/crm-pool/pool?page=1&pageSize=50')).body.data.items;
+    const claimedIds = [];
+    for (const item of pool) {
+      if (claimedIds.length >= 14) break;
+      if ((await coachA.request(`/api/crm-pool/leads/${item.id}/claim`, { method: 'POST', body: {} })).status === 200) claimedIds.push(item.id);
+    }
+    assert.ok(claimedIds.length >= 12, `prepared claims: ${claimedIds.length}`);
+
+    async function raceSingle(path, body) {
+      const leadId = claimedIds.shift();
+      const activeGate = arm({ kind: 'detail', actorId: 'demo_manager' });
+      const pending = manager.request(`/api/crm-pool/leads/${leadId}/${path}`, { method: 'POST', body });
+      await waitForGate(activeGate);
+      const moved = await admin.request(`/api/crm-pool/leads/${leadId}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b', toOwnerName: '林教练', note: 'R3 跨部竞态' } });
+      assert.equal(moved.status, 200, JSON.stringify(moved.body).slice(0, 200));
+      activeGate.release();
+      const res = await pending;
+      assert.equal(res.status, 403, `${path} 应 403: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.code, 'FORBIDDEN_DEPARTMENT');
+      const current = store._db.leads.find((lead) => lead.id === leadId);
+      assert.equal(current.owner_id, 'demo_coach_b', `${path} 不得改动归属`);
+      assert.equal(current.department, 'yongxun');
+      assert.equal(current.pool_status, 'claimed');
+    }
+
+    await raceSingle('admin-return', { note: '主管回池竞态' });
+    await raceSingle('convert', { note: '主管成交竞态' });
+    await raceSingle('transfer', { toOwnerId: 'demo_coach_c', note: '经理转交竞态' });
+
+    // 人员批量：经理前置检查后暂停，总监跨部转交源归属人一客户 → 旧批量回池/批量转交均 403 且其余客户不被改动
+    for (const action of ['return-all', 'transfer-all']) {
+      const remainingBefore = store._db.leads.filter((lead) => lead.owner_id === 'demo_coach_a' && lead.pool_status === 'claimed');
+      assert.ok(remainingBefore.length >= 2);
+      const activeGate = arm({ kind: 'list', ownerId: 'demo_coach_a' });
+      const pending = manager.request(`/api/crm-pool/admin/owners/demo_coach_a/${action}`, {
+        method: 'POST', body: action === 'transfer-all' ? { toOwnerId: 'demo_coach_c', note: '批量竞态' } : { note: '批量回池竞态' }
+      });
+      await waitForGate(activeGate);
+      const victim = remainingBefore[0];
+      const moved = await admin.request(`/api/crm-pool/leads/${victim.id}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b', note: 'R3 批量前竞态' } });
+      assert.equal(moved.status, 200);
+      activeGate.release();
+      const res = await pending;
+      assert.equal(res.status, 403, `${action} 应 403: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.code, 'FORBIDDEN_DEPARTMENT');
+      const after = store._db.leads.find((lead) => lead.id === victim.id);
+      assert.equal(after.owner_id, 'demo_coach_b');
+      assert.equal(after.department, 'yongxun');
+      assert.equal(after.pool_status, 'claimed');
+      for (const lead of remainingBefore.slice(1)) {
+        const row = store._db.leads.find((item) => item.id === lead.id);
+        assert.equal(row.owner_id, 'demo_coach_a', `${action} 失败不得部分改动其余客户`);
+        assert.equal(row.pool_status, 'claimed');
+      }
+    }
+  } finally { gate?.release?.(); await srv.close(); }
+});
+
+test('N4 全部写动作响应零明文 PII：仅返回最小确认载荷，完整资料经受控详情 GET 获取', async () => {
+  const srv = await startServer();
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    await importFixture(admin);
+    const pool = (await coachA.request('/api/crm-pool/pool?page=1&pageSize=50')).body.data.items;
+    const ids = pool.slice(0, 8).map((item) => item.id);
+    const responses = [];
+    const scan = (label, res) => {
+      assert.equal(res.status, 200, `${label}: ${JSON.stringify(res.body).slice(0, 200)}`);
+      assert.equal(/1390002\d{4}/.test(res.text), false, `${label} 不得含明文手机号`);
+      assert.equal(/合成家长/.test(res.text), false, `${label} 不得含明文姓名`);
+      assert.equal(res.body.data?.lead, undefined, `${label} 不得返回详情 lead`);
+      responses.push({ label, keys: Object.keys(res.body.data || {}) });
+    };
+    for (const id of ids.slice(0, 6)) scan('claim', await coachA.request(`/api/crm-pool/leads/${id}/claim`, { method: 'POST', body: {} }));
+    scan('followup', await coachA.request(`/api/crm-pool/leads/${ids[0]}/followups`, { method: 'POST', body: { result: 'connected', note: 'R3 跟进' } }));
+    scan('appointment', await coachA.request(`/api/crm-pool/leads/${ids[0]}/appointment`, { method: 'POST', body: { appointmentAt: '2026-12-28T02:00:00.000Z', appointmentNote: 'R3 预约' } }));
+    scan('convert', await coachA.request(`/api/crm-pool/leads/${ids[0]}/convert`, { method: 'POST', body: { note: 'R3 成交' } }));
+    scan('stop', await coachA.request(`/api/crm-pool/leads/${ids[1]}/stop`, { method: 'POST', body: { reason: '主动停联' } }));
+    scan('transfer', await admin.request(`/api/crm-pool/leads/${ids[2]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b', note: 'R3 转交' } }));
+    scan('admin-return', await admin.request(`/api/crm-pool/leads/${ids[3]}/admin-return`, { method: 'POST', body: { note: 'R3 回池' } }));
+    scan('return', await coachA.request(`/api/crm-pool/leads/${ids[4]}/return`, { method: 'POST', body: { reason: '暂无意向' } }));
+    // 写成功后受控详情 GET 仍返回完整信息（归属人/管理员），前端据此刷新展示
+    const detail = await coachA.request(`/api/crm-pool/leads/${ids[5]}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.data.lead.phone.startsWith('1390002'), true);
+    assert.ok(responses.length >= 12);
+  } finally { await srv.close(); }
+});
+
+test('N5 转交目录二次核验权威账号库：目录内不存在/已停用/无 CRM 权限账号均拒绝', async () => {
+  const staffDirectory = [
+    ...STAFF_DIRECTORY,
+    { id: 'ghost_in_directory', name: '幽灵账号', phone: '13800009999', role: 'coach', department: 'huiji', active: true },
+    { id: 'demo_disabled_user', name: '已停用账号', phone: '13800000009', role: 'coach', department: 'huiji', active: true },
+    { id: 'demo_marketing', name: '伪装为教练的市场账号', phone: '13800000006', role: 'coach', department: 'huiji', active: true }
+  ];
+  const srv = await startServer({
+    staffDirectory,
+    mutateSeed: (seed) => {
+      seed.users.push({ _id: 'demo_disabled_user', name: '已停用账号', phone: '13800000009', role: 'coach' });
+      seed.auth.demo_disabled_user = { ...seed.auth.demo_admin, disabled: true };
+    }
+  });
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    await importFixture(admin);
+    const leadId = await firstPoolId(coachA, 0);
+    for (const target of ['ghost_in_directory', 'demo_disabled_user', 'demo_marketing']) {
+      const res = await admin.request(`/api/crm-pool/leads/${leadId}/transfer`, { method: 'POST', body: { toOwnerId: target } });
+      assert.equal(res.status, 400, `${target} 应 400: ${res.text.slice(0, 160)}`);
+      assert.equal(res.body.code, 'TARGET_NOT_ELIGIBLE');
+    }
+    const overview = await admin.request('/api/crm-pool/admin/overview');
+    const staffIds = overview.body.data.staff.map((item) => item.id);
+    assert.equal(staffIds.includes('ghost_in_directory'), false);
+    assert.equal(staffIds.includes('demo_disabled_user'), false);
+    assert.equal(staffIds.includes('demo_marketing'), false);
+    assert.equal(staffIds.includes('demo_coach_b'), true);
+  } finally { await srv.close(); }
+});
+
+test('N6 经理 overview 彻底剪裁 batches：经理 batches=[]，总监保留导入批次摘要', async () => {
+  const srv = await startServer();
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const manager = await loginClient(srv.base, '13800000004');
+    await importFixture(admin);
+    const adminOverview = await admin.request('/api/crm-pool/admin/overview');
+    const managerOverview = await manager.request('/api/crm-pool/admin/overview');
+    assert.equal(adminOverview.status, 200);
+    assert.ok(adminOverview.body.data.batches.length >= 1);
+    assert.equal(managerOverview.status, 200);
+    assert.deepEqual(managerOverview.body.data.batches, []);
+    assert.equal(managerOverview.text.includes('SYN-BATCH-20261226-01'), false, '经理响应不得出现批次 ID 明细');
+  } finally { await srv.close(); }
+});
+
+test('N7 工作列表在库不截断 + 历史独立分页 + 详情有界 + 导入上下文定向查询', async () => {
+  const nowIso = new Date(T0).toISOString();
+  const claimedLead = {
+    id: 'lead_old_claimed', phone: '13900050001', phone_masked: '139****0001', name: '合成在库老客户', name_masked: '合****户',
+    source_channel: '排卡课', pool_status: 'claimed', owner_id: 'demo_coach_a', owner_name: '陈教练', department: 'huiji',
+    claimed_at: new Date(T0 - 20 * 86400000).toISOString(), first_followup_at: new Date(T0 - 19 * 86400000).toISOString(),
+    last_followup_at: new Date(T0 - 1000).toISOString(), next_followup_at: null, appointment_at: null, appointment_note: '',
+    intent_level: '', order_count: 1, last_visit_at: new Date(T0 - 100 * 86400000).toISOString(), ticket_types: ['成人单次票'],
+    cooldown_until: null, frozen_reason: '', unfreeze_at: null, last_pool_reason: '', import_batch_id: '', is_synthetic: true,
+    created_at: nowIso, updated_at: nowIso
+  };
+  const historyLeads = Array.from({ length: 101 }, (_, index) => ({
+    ...claimedLead,
+    id: `lead_history_${String(index + 1).padStart(3, '0')}`,
+    phone: `1390006${String(index + 1).padStart(4, '0')}`,
+    phone_masked: `139****${String(index + 1).padStart(4, '0')}`,
+    name: `合成历史客户${index + 1}`,
+    pool_status: index % 2 === 0 ? 'converted' : 'invalid_stopped',
+    frozen_reason: index % 2 === 0 ? '' : '空号',
+    last_visit_at: new Date(T0 - (index + 1) * 60000).toISOString(),
+    updated_at: new Date(T0 - (index + 1) * 60000).toISOString()
+  }));
+  const followups = Array.from({ length: 70 }, (_, index) => ({
+    id: `cpf_seed_${String(index + 1).padStart(3, '0')}`, lead_id: claimedLead.id, kind: 'followup', result: 'connected',
+    intent_level: '', note: `历史跟进 ${index + 1}`, next_followup_at: null, appointment_at: null, appointment_note: '',
+    actor_id: 'demo_coach_a', actor_name: '陈教练', created_at: new Date(T0 - (index + 1) * 60000).toISOString()
+  }));
+  const logs = Array.from({ length: 70 }, (_, index) => ({
+    id: `cplog_seed_${String(index + 1).padStart(3, '0')}`, lead_id: claimedLead.id, action: 'claim', before_owner_id: '',
+    after_owner_id: 'demo_coach_a', actor_id: 'demo_coach_a', actor_name: '陈教练', reason: '', batch_id: '',
+    detail: {}, created_at: new Date(T0 - (index + 1) * 60000).toISOString()
+  }));
+  const store = createCrmPoolMemoryStore({ seed: { leads: [claimedLead, ...historyLeads], followups, logs, orders: [] } });
+  const srv = await startServer({ storeOverride: store });
+  try {
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    const boot = await coachA.request('/api/crm-pool/bootstrap');
+    assert.equal(boot.status, 200);
+    assert.equal(boot.body.data.myLeads.length, 1, '较旧在库客户不得被较新历史记录挤出');
+    assert.equal(boot.body.data.myLeads[0].id, 'lead_old_claimed');
+    assert.equal(boot.body.data.myHistory.length, 30);
+    assert.equal(boot.body.data.myHistoryPaging.total, 101);
+    assert.equal(boot.body.data.myHistoryPaging.hasMore, true);
+    const page4 = await coachA.request('/api/crm-pool/pool?status=history&page=4&pageSize=30');
+    assert.equal(page4.status, 200);
+    assert.equal(page4.body.data.items.length, 11);
+    assert.equal(page4.body.data.total, 101);
+    assert.equal(page4.body.data.hasMore, false);
+    const detail = await coachA.request(`/api/crm-pool/leads/${claimedLead.id}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.data.followups.length, 50);
+    assert.equal(detail.body.data.followups_total, 70);
+    assert.equal(detail.body.data.followups_has_more, true);
+    assert.equal(detail.body.data.logs.length, 50);
+    assert.equal(detail.body.data.logs_total, 70);
+    assert.equal(detail.body.data.logs_has_more, true);
+    const detailTail = await coachA.request(`/api/crm-pool/leads/${claimedLead.id}?followupOffset=50&followupLimit=50&logOffset=50&logLimit=50`);
+    assert.equal(detailTail.body.data.followups.length, 20);
+    assert.equal(detailTail.body.data.followups_has_more, false);
+    assert.equal(detailTail.body.data.logs.length, 20);
+    assert.equal(detailTail.body.data.logs_has_more, false);
+  } finally { await srv.close(); }
+
+  // 导入上下文仅按本批候选手机号/去重键返回命中的既有记录，不拉全表
+  const tinyLead = {
+    id: 'lead_ctx_1', phone: '13900051001', phone_masked: '139****1001', name: '合成上下文', name_masked: '合***文',
+    source_channel: '排卡课', ticket_types: ['成人单次票'],
+    orders: [{ order_no: 'CTX-1', dedupe_key: 'douyin:CTX-1', ticket_type: '成人单次票', source: '排卡课', consumed_at: nowIso, redeemed_at: nowIso }]
+  };
+  const ctxStore = createCrmPoolMemoryStore();
+  await ctxStore.importBatch({
+    batchId: 'CTX-BATCH-1', sourceName: '上下文', fixtureId: 'CTX', fingerprint: computeCrmImportFingerprint({ batchId: 'CTX-BATCH-1', sourceName: '上下文', leads: [tinyLead] }),
+    leads: [tinyLead], actorId: 'demo_admin', actorName: '杨馆长', now: nowIso
+  });
+  const ctx = await ctxStore.importContext({ phones: ['13900051001', '13900059999'], orderKeys: ['douyin:CTX-1', 'douyin:OTHER'] });
+  assert.deepEqual(ctx.phones, ['13900051001']);
+  assert.deepEqual(ctx.orderKeys, ['douyin:CTX-1']);
+});
+
+test('N8 页码上界与稳定 400 INVALID_PAGE：超大页码不再溢出为 502', async () => {
+  const srv = await startServer();
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    await importFixture(admin);
+    for (const query of ['page=10001', 'page=50000000', 'page=0', 'page=-1', 'page=1.5', 'page=abc']) {
+      const res = await coachA.request(`/api/crm-pool/pool?${query}`);
+      assert.equal(res.status, 400, `${query}: ${res.status} ${res.text.slice(0, 120)}`);
+      assert.equal(res.body.code, 'INVALID_PAGE');
+    }
+    const boundary = await coachA.request('/api/crm-pool/pool?page=10000&pageSize=50');
+    assert.equal(boundary.status, 200);
+    assert.deepEqual(boundary.body.data.items, []);
+    assert.equal(boundary.body.data.hasMore, false);
+    const store = createCrmPoolMemoryStore();
+    await assert.rejects(() => store.listPage({ page: 50000000 }), (error) => error.code === 'INVALID_PAGE' && error.status === 400);
+  } finally { await srv.close(); }
+});
+
+test('N9 顾问/销售等非教练一线账号保留业绩上报能力（report=true），不被体测能力连带拦截', async () => {
+  const reportUpstream = {
+    async operate(action, actorId) { return { actorId, action, products: [], records: [] }; },
+    async signProof() { return { id: 'proof' }; },
+    async readProof() { return { id: 'proof' }; }
+  };
+  const srv = await startServer({
+    extraConfig: { reportDir: join(ROOT, 'report'), reportUpstream }
+  });
+  try {
+    const advisor = await loginClient(srv.base, '13800000011', TEST_PASSWORD);
+    const coach = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone, TEST_PASSWORD);
+    const marketing = await loginClient(srv.base, '13800000006', TEST_PASSWORD);
+    assert.deepEqual(advisor.user.capabilities, { crmPool: true, assessment: false, report: true });
+    assert.deepEqual(coach.user.capabilities, { crmPool: true, assessment: true, report: true });
+    assert.equal(marketing.user.capabilities.report, false);
+    const advisorReport = await advisor.request('/api/report');
+    assert.equal(advisorReport.status, 200, JSON.stringify(advisorReport.body).slice(0, 160));
+    assert.equal(advisorReport.body.data.actorId, 'demo_advisor');
+    const coachReport = await coach.request('/api/report');
+    assert.equal(coachReport.status, 200);
+    const advisorReportPage = await advisor.request('/assessment/report');
+    assert.equal(advisorReportPage.status, 200);
+    assert.match(advisorReportPage.text, /<html|report/i);
+    assert.equal((await marketing.request('/api/report')).status, 403);
+  } finally { await srv.close(); }
+});
+
+test('N10 回收脚本裸 --department（缺值或紧跟 --flag）立即退出 2，不回落全馆、不发起网络请求', async () => {
+  let connections = 0;
+  const listener = createHttpServer((_req, res) => { res.writeHead(500); res.end(); });
+  listener.on('connection', () => { connections += 1; });
+  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = listener.address().port;
+    const env = {
+      PATH: process.env.PATH || '',
+      CRM_POOL_UPSTREAM_BASE: `https://127.0.0.1:${port}`,
+      CRM_POOL_UPSTREAM_API_KEY: 'synthetic-anon-key',
+      CRM_POOL_UPSTREAM_TOKEN: 'synthetic-bff-token'
+    };
+    for (const args of [['--department'], ['--department', '--dry-run'], ['--department', 'bad-scope']]) {
+      const child = spawnSync(process.execPath, [join(ROOT, 'scripts/crm-pool-recycle-job.mjs'), ...args], {
+        env, encoding: 'utf8', timeout: 10000
+      });
+      assert.equal(child.status, 2, `${args.join(' ')} exit=${child.status} stderr=${child.stderr}`);
+      assert.match(child.stderr, /INVALID_DEPARTMENT/);
+    }
+    assert.equal(connections, 0, '缺值/非法参数必须在发起任何网络请求前失败关闭');
+  } finally {
+    await new Promise((resolve) => listener.close(resolve));
+  }
+});
+
+test('N12 成交/转交审计摘要使用 Unicode 码点截取 160 与 SQL left(text,160) 一致', async () => {
+  const store = createCrmPoolMemoryStore();
+  const emoji = '😀';
+  const longNote = emoji.repeat(180);
+  const lead = {
+    id: 'lead_unicode_1', phone: '13900052001', phone_masked: '139****2001', name: '合成Unicode', name_masked: '合******',
+    source_channel: '排卡课', ticket_types: ['成人单次票'],
+    orders: [{ order_no: 'UNI-1', dedupe_key: 'douyin:UNI-1', ticket_type: '成人单次票', source: '排卡课' }]
+  };
+  await store.importBatch({
+    batchId: 'UNICODE-BATCH-1', sourceName: 'Unicode', fixtureId: 'UNI',
+    fingerprint: computeCrmImportFingerprint({ batchId: 'UNICODE-BATCH-1', sourceName: 'Unicode', leads: [lead] }),
+    leads: [lead], actorId: 'demo_admin', actorName: '杨馆长', now: new Date(T0).toISOString()
+  });
+  await store.claimLead({ leadId: lead.id, actorId: 'demo_coach_a', actorName: '陈教练', department: 'huiji', now: new Date(T0).toISOString() });
+  await store.leadAction({ action: 'convert', leadId: lead.id, actorId: 'demo_coach_a', actorName: '陈教练', payload: { note: longNote }, now: new Date(T0 + 1000).toISOString() });
+  const log = store._db.logs.find((row) => row.lead_id === lead.id && row.action === 'convert');
+  assert.equal(Array.from(log.reason).length, 160);
+  assert.equal(log.reason, emoji.repeat(160));
+  assert.equal(log.detail.note, longNote, '明细备注 500 码点内应完整保留 180 个补充平面字符');
+});
+
+test('N13 弹层打开自动清场旧 toast 且层级高于非关键 toast（错误在弹层内展示）', async () => {
+  const page = await readFile(new URL('../web/src/pages/CrmPoolPage.tsx', import.meta.url), 'utf8');
+  const toast = await readFile(new URL('../web/src/components/Toast.tsx', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../web/src/styles/crm-pool.css', import.meta.url), 'utf8');
+  const globalCss = await readFile(new URL('../web/src/styles/global.css', import.meta.url), 'utf8');
+  assert.match(page, /window\.dispatchEvent\(new Event\('crm-sheet-open'\)\)/);
+  assert.match(toast, /addEventListener\('crm-sheet-open'/);
+  const overlayZ = Number(/\.crm-sheet-overlay\s*\{[^}]*z-index:\s*(\d+)/.exec(css)?.[1] || 0);
+  const toastZ = Number(/\.toast-host\s*\{[^}]*z-index:\s*(\d+)/.exec(globalCss)?.[1] || 0);
+  assert.ok(overlayZ > toastZ, `弹层层级 ${overlayZ} 应高于 toast ${toastZ}`);
+  assert.match(page, /data-testid="crm-sheet-error"/);
 });

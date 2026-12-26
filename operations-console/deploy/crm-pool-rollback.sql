@@ -7,18 +7,26 @@
 
 BEGIN;
 
+DROP FUNCTION IF EXISTS public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz, text[], text[]);
+DROP FUNCTION IF EXISTS public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz, text[]);
 DROP FUNCTION IF EXISTS public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz);
+DROP FUNCTION IF EXISTS public.crm_pool_owner_return_all(text, text, text, text, timestamptz, text[], text[]);
+DROP FUNCTION IF EXISTS public.crm_pool_owner_return_all(text, text, text, text, timestamptz, text[]);
 DROP FUNCTION IF EXISTS public.crm_pool_owner_return_all(text, text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS public.crm_pool_rollback_batch(text, text, text, timestamptz);
+DROP FUNCTION IF EXISTS public.crm_pool_import_context(text[], text[]);
 DROP FUNCTION IF EXISTS public.crm_pool_import_context();
 DROP FUNCTION IF EXISTS public.crm_pool_import_batch(jsonb, text, text, timestamptz);
+DROP FUNCTION IF EXISTS public.crm_pool_recycle(timestamptz, text, text[]);
 DROP FUNCTION IF EXISTS public.crm_pool_recycle(timestamptz, text);
 DROP FUNCTION IF EXISTS public.crm_pool_recycle(timestamptz);
+DROP FUNCTION IF EXISTS public.crm_pool_action(text, jsonb, text[]);
 DROP FUNCTION IF EXISTS public.crm_pool_action(text, jsonb);
 DROP FUNCTION IF EXISTS public.crm_pool_followup(jsonb);
 DROP FUNCTION IF EXISTS public.crm_pool_claim(text, text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS public.crm_pool_claim(text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS public.crm_pool_aggregate(jsonb);
+DROP FUNCTION IF EXISTS public.crm_pool_detail(text, text, timestamptz, integer, integer, integer, integer);
 DROP FUNCTION IF EXISTS public.crm_pool_detail(text, text, timestamptz);
 DROP FUNCTION IF EXISTS public.crm_pool_list_page(jsonb);
 DROP FUNCTION IF EXISTS public.crm_pool_list(text);

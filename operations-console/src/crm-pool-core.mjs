@@ -145,6 +145,8 @@ export const CRM_POOL_ERRORS = Object.freeze({
   INVALID_ACTOR: [400, '操作人身份无效'],
   DEPARTMENT_UNMAPPED: [403, '当前账号未配置业务部门，请联系管理员'],
   CROSS_DEPARTMENT: [403, '仅可查看与操作本部门客户'],
+  FORBIDDEN_DEPARTMENT: [403, '该客户已不在你可操作的部门范围'],
+  INVALID_PAGE: [400, '页码无效，仅支持 1–10000 的整数'],
   TARGET_NOT_ELIGIBLE: [400, '接收人不存在、已停用或无客户公海权限'],
   TARGET_OUT_OF_DEPARTMENT: [403, '仅可转交本部门在职员工'],
   TARGET_DEPARTMENT_UNMAPPED: [400, '接收人未配置业务部门，暂不可接收客户']

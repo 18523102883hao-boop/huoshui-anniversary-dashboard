@@ -1,10 +1,14 @@
 -- 营销增长中心 · 隐私/分享迁移回退脚本（仅回退 sql/20261226_marketing_privacy_share.sql）
 -- 范围：恢复旧版私有辅助函数（不含 visibility/owner_id/shared_* 列）、恢复全局作品唯一索引、删除新增列与索引。
 --       不删除 marketing_private schema 或任何营销数据行；如需整库回退营销模块，请使用 deploy/marketing-rollback.sql。
--- 去重与隐私备份（M9）：合法的跨归属人重复收藏不会被静默丢弃：
---   1) 将冲突重复行完整备份到私有表 marketing_private.marketing_topics_privacy_rollback_backup（RLS 开启零 policy、不向任何外部角色授权）；
---   2) 将模板/任务/点评对重复行的引用归并到保留行（备份表记录 kept_topic_id 供人工追溯/恢复）；
+-- 去重与隐私备份（M9/N2）：合法的跨归属人重复收藏不会被静默丢弃，私有/无主内容删除列前必须隔离：
+--   1) 将全部私有/无主选题（含 legacy_unassigned 与私有重复行）完整隔离到私有表
+--      marketing_private.marketing_topics_privacy_backup，将私有模板及关联私有选题的模板隔离到
+--      marketing_private.marketing_templates_privacy_backup，并从活跃表移除（两表均 RLS 开启零 policy、撤销全部外部角色授权）；
+--   2) 剩余团队选题的冲突重复行完整备份到 marketing_private.marketing_topics_privacy_rollback_backup，
+--      并将模板/任务/点评对重复行的引用归并到保留行（备份表记录 kept_topic_id 供人工追溯/恢复）；
 --   3) 仅在主表按 (platform, platform_item_id) 保留一条（优先团队可见、最早创建、id 最小）后恢复旧全局唯一索引，再删除新增列。
+-- 正向迁移 sql/20261226_marketing_privacy_share.sql 重跑时自动从隐私备份表无损恢复全部被隔离记录并清理已还原行。
 -- 备份表用于保留隐私与无损追溯，不随增量回滚删除；整库回退请使用 deploy/marketing-rollback.sql。
 -- 幂等：可重复执行；末尾 NOTIFY pgrst 重载 schema。
 
@@ -117,10 +121,13 @@ REVOKE ALL ON FUNCTION
   marketing_private.resource_defaults(text)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
--- 2. 删除原子分享 RPC（增量能力，回退后不再存在）
+-- 2. 删除原子分享/拆解保存 RPC（增量能力，回退后不再存在）
 DROP FUNCTION IF EXISTS public.marketing_topic_share(text, jsonb, jsonb);
+DROP FUNCTION IF EXISTS public.marketing_save_breakdown(text, text, jsonb, jsonb);
 
--- 3. 跨归属人重复收藏：先隔离备份 + 归并引用，再恢复旧全局唯一索引（全程单事务）
+-- 3. 隐私隔离与重复收藏归并（全程单事务）
+--    N2：删列前将全部私有/无主选题（含 legacy_unassigned 与私有重复行）及私有/关联私有选题的模板完整隔离到私有备份表，
+--        并从活跃表移除；旧版 RPC 对经理返回 0 条私有/无主内容。正向迁移会从上述备份表无损恢复。
 DO $quarantine_duplicates$
 DECLARE
   v_has_visibility boolean;
@@ -139,6 +146,75 @@ BEGIN
     RETURN;
   END IF;
 
+  -- 3.1 私有隔离备份表：RLS 开启零 policy + 撤销全部外部角色；保留完整原始列（含 owner_id/visibility/shared_*）
+  CREATE TABLE IF NOT EXISTS marketing_private.marketing_topics_privacy_backup (
+    LIKE marketing_private.marketing_topics INCLUDING DEFAULTS,
+    backup_seq bigserial PRIMARY KEY,
+    backed_up_at timestamptz NOT NULL DEFAULT now(),
+    backup_reason text NOT NULL DEFAULT 'private_or_unassigned_topic',
+    kept_topic_id text NOT NULL DEFAULT ''
+  );
+  ALTER TABLE marketing_private.marketing_topics_privacy_backup ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON TABLE marketing_private.marketing_topics_privacy_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+  CREATE INDEX IF NOT EXISTS marketing_topics_privacy_backup_id_idx
+    ON marketing_private.marketing_topics_privacy_backup (id);
+
+  CREATE TABLE IF NOT EXISTS marketing_private.marketing_templates_privacy_backup (
+    LIKE marketing_private.marketing_templates INCLUDING DEFAULTS,
+    backup_seq bigserial PRIMARY KEY,
+    backed_up_at timestamptz NOT NULL DEFAULT now(),
+    backup_reason text NOT NULL DEFAULT 'private_template',
+    kept_topic_id text NOT NULL DEFAULT ''
+  );
+  ALTER TABLE marketing_private.marketing_templates_privacy_backup ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON TABLE marketing_private.marketing_templates_privacy_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+  CREATE INDEX IF NOT EXISTS marketing_templates_privacy_backup_id_idx
+    ON marketing_private.marketing_templates_privacy_backup (id);
+
+  -- 3.2 私有/无主选题（含 legacy_unassigned 与私有重复行）完整备份后从活跃表移除
+  SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+  INTO v_cols
+  FROM information_schema.columns
+  WHERE table_schema = 'marketing_private' AND table_name = 'marketing_topics';
+  EXECUTE format($sql$
+    INSERT INTO marketing_private.marketing_topics_privacy_backup (%s, backup_reason)
+    SELECT %s, %L FROM marketing_private.marketing_topics t
+    WHERE (t.visibility = 'private' OR btrim(t.owner_id) IN ('', 'legacy_unassigned'))
+      AND NOT EXISTS (
+        SELECT 1 FROM marketing_private.marketing_topics_privacy_backup b WHERE b.id = t.id
+      )
+  $sql$, v_cols, v_cols, 'private_or_unassigned_topic');
+
+  -- 3.3 私有模板与关联私有/无主选题的模板完整备份后从活跃表移除（旧 RPC 不再返回其正文/结构）
+  SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+  INTO v_cols
+  FROM information_schema.columns
+  WHERE table_schema = 'marketing_private' AND table_name = 'marketing_templates';
+  EXECUTE format($sql$
+    INSERT INTO marketing_private.marketing_templates_privacy_backup (%s, backup_reason)
+    SELECT %s, %L FROM marketing_private.marketing_templates t
+    WHERE (
+      t.visibility = 'private'
+      OR t.source_asset IN (
+        SELECT 'topic:' || tp.id FROM marketing_private.marketing_topics tp
+        WHERE tp.visibility = 'private' OR btrim(tp.owner_id) IN ('', 'legacy_unassigned')
+      )
+    )
+      AND NOT EXISTS (
+        SELECT 1 FROM marketing_private.marketing_templates_privacy_backup b WHERE b.id = t.id
+      )
+  $sql$, v_cols, v_cols, 'private_template');
+
+  DELETE FROM marketing_private.marketing_templates t
+  WHERE t.visibility = 'private'
+     OR t.source_asset IN (
+       SELECT 'topic:' || tp.id FROM marketing_private.marketing_topics tp
+       WHERE tp.visibility = 'private' OR btrim(tp.owner_id) IN ('', 'legacy_unassigned')
+     );
+  DELETE FROM marketing_private.marketing_topics t
+  WHERE t.visibility = 'private' OR btrim(t.owner_id) IN ('', 'legacy_unassigned');
+
+  -- 3.4 剩余团队选题的跨归属人重复行仍备份到追溯表并归并引用（保留 3.2 私有行已独立隔离）
   CREATE TABLE IF NOT EXISTS marketing_private.marketing_topics_privacy_rollback_backup (
     LIKE marketing_private.marketing_topics INCLUDING DEFAULTS,
     backup_seq bigserial PRIMARY KEY,
@@ -199,6 +275,17 @@ BEGIN
   DELETE FROM marketing_private.marketing_topics t
   USING _marketing_topic_dups d
   WHERE t.id = d.id;
+
+  -- 3.5 删列前强断言：活跃表不再含任何私有/无主选题或私有模板
+  IF EXISTS (
+    SELECT 1 FROM marketing_private.marketing_topics
+    WHERE visibility = 'private' OR btrim(owner_id) IN ('', 'legacy_unassigned')
+  ) THEN
+    RAISE EXCEPTION '回滚隔离后活跃选题仍含私有/无主内容';
+  END IF;
+  IF EXISTS (SELECT 1 FROM marketing_private.marketing_templates WHERE visibility = 'private') THEN
+    RAISE EXCEPTION '回滚隔离后活跃模板仍含私有内容';
+  END IF;
 
   -- 备份表/临时表结构已就绪提示（仅 owner 可见）
   SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

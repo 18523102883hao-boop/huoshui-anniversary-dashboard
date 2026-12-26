@@ -118,14 +118,21 @@ export function createCrmPoolPostgrestStore({
       });
       return normalizeValueDeep(result) || { items: [], total: 0, page: 1, pageSize: 30, hasMore: false };
     },
-    async getLeadDetail({ leadId, actorId = '', now } = {}) {
+    async getLeadDetail({ leadId, actorId = '', now, followupLimit = 50, followupOffset = 0, logLimit = 50, logOffset = 0 } = {}) {
       const result = await callRpc(RPC.detail, {
-        p_lead_id: String(leadId ?? ''), p_actor_id: String(actorId ?? ''), p_now: now ?? null
+        p_lead_id: String(leadId ?? ''), p_actor_id: String(actorId ?? ''), p_now: now ?? null,
+        p_followup_limit: Number.isFinite(Number(followupLimit)) ? Math.floor(Number(followupLimit)) : 50,
+        p_followup_offset: Number.isFinite(Number(followupOffset)) ? Math.max(0, Math.floor(Number(followupOffset))) : 0,
+        p_log_limit: Number.isFinite(Number(logLimit)) ? Math.floor(Number(logLimit)) : 50,
+        p_log_offset: Number.isFinite(Number(logOffset)) ? Math.max(0, Math.floor(Number(logOffset))) : 0
       });
-      return normalizeValueDeep(result) || { lead: null, followups: [], original_claimer_blocked: false };
+      return normalizeValueDeep(result) || {
+        lead: null, followups: [], followups_total: 0, followups_has_more: false,
+        logs: [], logs_total: 0, logs_has_more: false, original_claimer_blocked: false
+      };
     },
-    async aggregate({ department = '', ownerIds = null, now } = {}) {
-      const args = { department: department || '', now: now ?? null };
+    async aggregate({ department = '', ownerIds = null, now, canImport = false } = {}) {
+      const args = { department: department || '', now: now ?? null, canImport: canImport === true };
       if (Array.isArray(ownerIds)) args.ownerIds = ownerIds.map(String);
       const result = await callRpc(RPC.aggregate, { p_args: args });
       return normalizeValueDeep(result) || {};
@@ -149,7 +156,7 @@ export function createCrmPoolPostgrestStore({
       });
       return normalizeValueDeep(result) || {};
     },
-    async leadAction({ action, leadId, actorId, actorName = '', payload = {}, now } = {}) {
+    async leadAction({ action, leadId, actorId, actorName = '', payload = {}, now, allowedDepartments = null } = {}) {
       const body = payload && typeof payload === 'object' ? payload : {};
       const result = await callRpc(RPC.action, {
         p_action: String(action ?? ''), p_payload: {
@@ -159,30 +166,41 @@ export function createCrmPoolPostgrestStore({
           toOwnerName: body.toOwnerName || body.to_owner_name || body.targetOwnerName || '',
           toOwnerDepartment: body.toOwnerDepartment || body.to_owner_department || '',
           supervisor: body.supervisor === true, now
-        }
+        },
+        p_allowed_departments: Array.isArray(allowedDepartments) ? allowedDepartments.map(String) : null
       });
       return normalizeRow(result);
     },
-    async recycleLeads({ now, department = '' } = {}) {
-      return normalizeValueDeep(await callRpc(RPC.recycle, { p_now: now, p_department: String(department || '') })) || { recycled: 0, leadIds: [] };
+    async recycleLeads({ now, department = '', allowedDepartments = null } = {}) {
+      return normalizeValueDeep(await callRpc(RPC.recycle, {
+        p_now: now, p_department: String(department || ''),
+        p_allowed_departments: Array.isArray(allowedDepartments) ? allowedDepartments.map(String) : null
+      })) || { recycled: 0, leadIds: [] };
     },
-    async ownerReturnAll({ ownerId, actorId, actorName = '', note = '', now } = {}) {
+    async ownerReturnAll({ ownerId, actorId, actorName = '', note = '', now, allowedDepartments = null, expectedLeadIds = null } = {}) {
       const result = await callRpc(RPC.ownerReturnAll, {
         p_owner_id: String(ownerId ?? ''), p_actor_id: String(actorId ?? ''), p_actor_name: String(actorName ?? ''),
-        p_note: String(note ?? ''), p_now: now
+        p_note: String(note ?? ''), p_now: now,
+        p_allowed_departments: Array.isArray(allowedDepartments) ? allowedDepartments.map(String) : null,
+        p_expected_lead_ids: Array.isArray(expectedLeadIds) ? expectedLeadIds.map(String) : null
       });
       return normalizeValueDeep(result) || { owner_id: ownerId, affected: 0, leadIds: [], action: 'admin_return' };
     },
-    async ownerTransferAll({ ownerId, toOwnerId, toOwnerName = '', toOwnerDepartment = '', actorId, actorName = '', note = '主管批量转交', now } = {}) {
+    async ownerTransferAll({ ownerId, toOwnerId, toOwnerName = '', toOwnerDepartment = '', actorId, actorName = '', note = '主管批量转交', now, allowedDepartments = null, expectedLeadIds = null } = {}) {
       const result = await callRpc(RPC.ownerTransferAll, {
         p_owner_id: String(ownerId ?? ''), p_to_owner_id: String(toOwnerId ?? ''), p_to_owner_name: String(toOwnerName ?? ''),
         p_to_owner_department: String(toOwnerDepartment ?? ''), p_actor_id: String(actorId ?? ''), p_actor_name: String(actorName ?? ''),
-        p_note: String(note ?? ''), p_now: now
+        p_note: String(note ?? ''), p_now: now,
+        p_allowed_departments: Array.isArray(allowedDepartments) ? allowedDepartments.map(String) : null,
+        p_expected_lead_ids: Array.isArray(expectedLeadIds) ? expectedLeadIds.map(String) : null
       });
       return normalizeValueDeep(result) || {};
     },
-    async importContext() {
-      return normalizeValueDeep(await callRpc(RPC.importContext, {})) || { phones: [], orderKeys: [], counts: { leads: 0, orders: 0 }, batches: [] };
+    async importContext({ phones = [], orderKeys = [] } = {}) {
+      return normalizeValueDeep(await callRpc(RPC.importContext, {
+        p_phones: Array.isArray(phones) ? phones.map(String) : [],
+        p_order_keys: Array.isArray(orderKeys) ? orderKeys.map(String) : []
+      })) || { phones: [], orderKeys: [], counts: { leads: 0, orders: 0 }, batches: [] };
     },
     async importBatch({ batchId, sourceName = '', fixtureId = '', fingerprint = '', leads = [], actorId = '', actorName = '', now } = {}) {
       const result = await callRpc(RPC.importBatch, {

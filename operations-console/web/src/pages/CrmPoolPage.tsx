@@ -71,6 +71,8 @@ function BottomSheet({ type, title, subtitle, error, onClose, children }: {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
+    // N13：打开弹层即清场旧浮动 toast（错误统一在弹层内展示）
+    window.dispatchEvent(new Event('crm-sheet-open'));
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const node = sheetRef.current;
     const getFocusable = () => node
@@ -379,10 +381,28 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const [sourceInput, setSourceInput] = useState(data.poolPaging.source || '');
   const [poolLoading, setPoolLoading] = useState(false);
   const [poolError, setPoolError] = useState('');
+  // N7：历史已流转客户独立分页（默认 30 条），与最多 20 条全量在库客户分离
+  const [historyItems, setHistoryItems] = useState<CrmPoolLeadOwned[]>(data.myHistory || []);
+  const [historyPaging, setHistoryPaging] = useState(data.myHistoryPaging || { page: 1, pageSize: 30, total: (data.myHistory || []).length, hasMore: false });
   const scrollPosRef = useRef(0);
   const restoreScrollRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    setHistoryItems(data.myHistory || []);
+    setHistoryPaging(data.myHistoryPaging || { page: 1, pageSize: 30, total: (data.myHistory || []).length, hasMore: false });
+  }, [data]);
+
   useEffect(() => { setSheetError(''); }, [sheet?.type]);
+
+  const loadHistory = useCallback(async (page: number) => {
+    try {
+      const res = await crmPoolApi.pool({ page: Math.max(1, page), pageSize: 30, status: 'history' });
+      setHistoryItems(res.items as CrmPoolLeadOwned[]);
+      setHistoryPaging({ page: res.page, pageSize: res.pageSize, total: res.total, hasMore: res.hasMore });
+    } catch (error) {
+      toast(errorText(error, '历史客户加载失败，请稍后重试'), 'error');
+    }
+  }, [toast]);
 
   const loadPool = useCallback(async (options: {
     page?: number; source?: string; search?: string; silent?: boolean; restoreY?: number | null;
@@ -411,7 +431,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const activeLeads = useMemo(() => data.myLeads.filter((lead) => lead.pool_status === 'claimed'), [data.myLeads]);
   const todayIds = useMemo(() => new Set([...data.todayFollowupIds, ...data.todayAppointmentIds]), [data.todayFollowupIds, data.todayAppointmentIds]);
   const todayLeads = useMemo(() => activeLeads.filter((lead) => todayIds.has(lead.id)), [activeLeads, todayIds]);
-  const closedLeads = useMemo(() => data.myLeads.filter((lead) => lead.pool_status !== 'claimed'), [data.myLeads]);
+  const closedLeads = historyItems;
 
   const loadDetail = useCallback(async (id: string, { silent = false } = {}) => {
     if (!silent) { setDetail(null); setDetailLoading(true); }
@@ -692,7 +712,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
           )}
           {closedLeads.length > 0 ? (
             <>
-              <div className="crm-section-title"><h3>已成交 / 无效停联（{closedLeads.length}）</h3><span>不占在库名额</span></div>
+              <div className="crm-section-title"><h3>已成交 / 无效停联（{historyPaging.total}）</h3><span>不占在库名额 · 独立分页每页 {historyPaging.pageSize} 条</span></div>
               <div className="crm-list">
                 {closedLeads.map((lead) => (
                   <button key={lead.id} type="button" className="card crm-lead-row" data-testid="crm-closed-item" onClick={() => openDetail(lead.id)}>
@@ -704,6 +724,15 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
                   </button>
                 ))}
               </div>
+              {historyPaging.total > historyPaging.pageSize ? (
+                <div className="crm-pager" data-testid="crm-history-pager">
+                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-history-prev"
+                    disabled={historyPaging.page <= 1} onClick={() => void loadHistory(historyPaging.page - 1)}>‹ 上一页</button>
+                  <span className="crm-pager-info" data-testid="crm-history-page-info">第 {historyPaging.page} / {Math.max(1, Math.ceil(historyPaging.total / Math.max(1, historyPaging.pageSize)))} 页 · 共 {historyPaging.total} 位</span>
+                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-history-next"
+                    disabled={!historyPaging.hasMore} onClick={() => void loadHistory(historyPaging.page + 1)}>下一页 ›</button>
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>

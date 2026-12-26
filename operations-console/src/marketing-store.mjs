@@ -97,6 +97,47 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
       }
       return { topic: clone(nextTopic), templates };
     },
+    /**
+     * N11：AI 拆解模板原子保存——先以当前选题最新 visibility/owner_id 复核调用方权限，
+     * 被撤回私有后非 admin/归属人一律 403 TOPIC_ACCESS_REVOKED；私有选题按当前归属人落库，绝不写过期 team。
+     */
+    saveBreakdownTemplate: ({ topicId, templateId, template = {}, actor = {} } = {}) => {
+      const topic = db.topics.find((item) => String(item.id) === String(topicId));
+      if (!topic) throw new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+      const topicOwner = String(topic.owner_id || topic.created_by || topic.captured_by || 'legacy_unassigned').trim() || 'legacy_unassigned';
+      const actorId = String(actor?.id || '');
+      const role = String(actor?.role || '').toLowerCase();
+      const isAdmin = actor?.isAdmin === true || role === 'admin';
+      const isManager = actor?.isManager === true || role === 'manager';
+      let allowed = false;
+      if (isAdmin) allowed = true;
+      else if (topic.visibility === 'private') allowed = Boolean(actorId) && topicOwner === actorId;
+      else if (role === 'marketing') allowed = true;
+      else if (isManager) allowed = ['general', String(actor?.department || '')].includes(String(topic.business_line || 'general'));
+      if (!allowed) throw new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+
+      let index = db.templates.findIndex((row) => String(row.source_asset || '') === `topic:${String(topic.id)}`);
+      if (index < 0) index = db.templates.findIndex((row) => String(row.id) === String(templateId));
+      const existing = index >= 0 ? db.templates[index] : null;
+      const isPrivate = topic.visibility === 'private';
+      const visibility = isPrivate ? 'private' : 'team';
+      const ownerId = isPrivate ? topicOwner : (existing?.owner_id || topicOwner || actorId);
+      const nowIso = new Date(now()).toISOString();
+      const doc = {
+        ...(template && typeof template === 'object' ? clone(template) : {}),
+        id: existing?.id || String(templateId),
+        visibility,
+        owner_id: ownerId,
+        updated_at: template?.updated_at || nowIso,
+        created_at: existing?.created_at || template?.created_at || nowIso
+      };
+      if (existing) {
+        db.templates[index] = { ...existing, ...doc, id: existing.id };
+        return { template: clone(db.templates[index]), topic: clone(topic), created: false };
+      }
+      db.templates.push(doc);
+      return { template: clone(doc), topic: clone(topic), created: true };
+    },
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),
@@ -170,7 +211,7 @@ export function createUnavailableMarketingStore(cause = null) {
     : '营销数据持久化服务暂不可用，请稍后再试';
   const deny = async () => { throw new StoreError(cause?.code === 'NOT_CONFIGURED' ? 'NOT_CONFIGURED' : 'UPSTREAM_UNAVAILABLE', message, 503); };
   const methods = [
-    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic', 'setTopicShare',
+    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic', 'setTopicShare', 'saveBreakdownTemplate',
     'listBenchmarks', 'getBenchmark', 'createBenchmark', 'updateBenchmark',
     'listTemplates', 'getTemplate', 'createTemplate', 'updateTemplate',
     'listKnowledge', 'getKnowledge', 'createKnowledge', 'updateKnowledge',

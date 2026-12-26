@@ -181,6 +181,13 @@ export function canAccessAssessment(actor) {
   return !isNonCoachStaffActor(actor);
 }
 
+/** 业绩上报能力（与体测能力解耦）：馆长、经理与全部教练口径一线账号（含顾问/销售/前台等非教练员工）可用 */
+export function canAccessReport(actor) {
+  if (!actor) return false;
+  if (isAdminActor(actor) || isManagerActor(actor)) return true;
+  return actor.role === 'coach';
+}
+
 /** 业务模块（体测总览 / 体测中心 / 学员名册）允许馆长、经理与体测教练使用（教练严格行级隔离） */
 export function canUseBusinessModules(actor) {
   return canAccessAssessment(actor);

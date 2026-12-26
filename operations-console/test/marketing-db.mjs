@@ -60,7 +60,8 @@ const RPC_SQL = Object.freeze({
   marketing_get_scoring_config: { args: [], sql: 'SELECT public.marketing_get_scoring_config() AS data', json: [] },
   marketing_set_scoring_config: { args: ['p_config'], sql: 'SELECT public.marketing_set_scoring_config($1::jsonb) AS data', json: ['p_config'] },
   marketing_seed_if_empty: { args: ['p_seed'], sql: 'SELECT public.marketing_seed_if_empty($1::jsonb) AS data', json: ['p_seed'] },
-  marketing_topic_share: { args: ['p_topic_id', 'p_topic_patch', 'p_template_patch'], sql: 'SELECT public.marketing_topic_share($1::text, $2::jsonb, $3::jsonb) AS data', json: ['p_topic_patch', 'p_template_patch'] }
+  marketing_topic_share: { args: ['p_topic_id', 'p_topic_patch', 'p_template_patch'], sql: 'SELECT public.marketing_topic_share($1::text, $2::jsonb, $3::jsonb) AS data', json: ['p_topic_patch', 'p_template_patch'] },
+  marketing_save_breakdown: { args: ['p_topic_id', 'p_template_id', 'p_template_doc', 'p_actor'], sql: 'SELECT public.marketing_save_breakdown($1::text, $2::text, $3::jsonb, $4::jsonb) AS data', json: ['p_template_doc', 'p_actor'] }
 });
 let rpcCalls = 0;
 let dbChain = Promise.resolve();
@@ -172,7 +173,8 @@ const RPC_FUNCTIONS = [
   ['marketing_get_scoring_config', 'public.marketing_get_scoring_config()'],
   ['marketing_set_scoring_config', 'public.marketing_set_scoring_config(jsonb)'],
   ['marketing_seed_if_empty', 'public.marketing_seed_if_empty(jsonb)'],
-  ['marketing_topic_share', 'public.marketing_topic_share(text, jsonb, jsonb)']
+  ['marketing_topic_share', 'public.marketing_topic_share(text, jsonb, jsonb)'],
+  ['marketing_save_breakdown', 'public.marketing_save_breakdown(text, text, jsonb, jsonb)']
 ];
 const MARKETING_TABLES = [
   'marketing_topics', 'marketing_benchmarks', 'marketing_templates', 'marketing_tasks', 'marketing_comments',
@@ -768,13 +770,44 @@ try {
     `);
   }
 
+  /* ============================== 5.2 N11 AI 拆解保存 RPC：事务内锁定选题并按最新可见性/归属人鉴权 ============================== */
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, captured_by, captured_by_name, owner_id, visibility, source_url, business_line, status)
+    VALUES ('mt_r3_private', 'R3 私有选题', 'collection', 'douyin', 'r3-private-item', 'u_owner', '归属人', 'u_owner', 'private', 'https://example.com/r3/private', 'general', 'idea')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  const r3Doc = JSON.stringify({
+    name: 'AI拆解·R3私有', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { hook3s: ['R3 生成钩子'] }, body_md: 'R3 生成正文', source_asset: 'topic:mt_r3_private',
+    visibility: 'team', owner_id: 'u_other', updated_by: 'u_other', updated_at: new Date(NOW_MS).toISOString()
+  });
+  const revokedSave = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+    'mt_r3_private', 'ml_r3_private_x', r3Doc, JSON.stringify({ id: 'u_other', role: 'marketing' })
+  ])).catch((error) => error);
+  const noSavedPrivateTpl = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates WHERE source_asset='topic:mt_r3_private'`);
+  check('n11_private_topic_save_revoked_for_non_owner', /TOPIC_ACCESS_REVOKED/.test(String(revokedSave?.message || '')) && noSavedPrivateTpl.n === 0,
+    JSON.stringify({ message: revokedSave?.message, noSavedPrivateTpl }));
+  const ownerSave = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+    'mt_r3_private', 'ml_r3_private_x', r3Doc, JSON.stringify({ id: 'u_owner', role: 'marketing' })
+  ]));
+  check('n11_owner_save_writes_current_private_and_owner', ownerSave.r?.created === true
+    && ownerSave.r?.template?.visibility === 'private' && ownerSave.r?.template?.owner_id === 'u_owner'
+    && ownerSave.r?.topic?.visibility === 'private', JSON.stringify({ template: ownerSave.r?.template?.visibility, owner: ownerSave.r?.template?.owner_id }));
+  const adminSave = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+    'mt_r3_private', 'ml_r3_private_x', JSON.stringify({ ...JSON.parse(r3Doc), body_md: 'R3 管理员重写正文' }), JSON.stringify({ id: 'u_admin', role: 'admin', isAdmin: true })
+  ]));
+  check('n11_admin_save_never_writes_stale_team', adminSave.r?.created === false
+    && adminSave.r?.template?.visibility === 'private' && adminSave.r?.template?.owner_id === 'u_owner'
+    && adminSave.r?.template?.body_md === 'R3 管理员重写正文', JSON.stringify({ visibility: adminSave.r?.template?.visibility, owner: adminSave.r?.template?.owner_id }));
+
   /* ============================== 6. 回滚幂等 + 不影响既有 assessment_* 对象 ============================== */
   // 6.0 M9：合法跨归属人重复收藏 + 引用对象，回退时隔离备份并归并引用，不因旧全局唯一索引失败
   await db.exec(`
     INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, created_by, created_by_name, captured_by, captured_by_name, owner_id, visibility, source_url, business_line, status)
     VALUES
       ('mt_dup_keep', '重复保留行', 'collection', 'douyin', 'dup-rollback-item', 'u_a', '甲', 'u_a', '甲', 'u_a', 'team', 'https://example.com/dup/a', 'general', 'idea'),
-      ('mt_dup_quarantine', '重复隔离行-私有标题', 'collection', 'douyin', 'dup-rollback-item', 'u_b', '乙', 'u_b', '乙', 'u_b', 'private', 'https://example.com/dup/b', 'huiji', 'idea')
+      ('mt_dup_quarantine', '重复隔离行-私有标题', 'collection', 'douyin', 'dup-rollback-item', 'u_b', '乙', 'u_b', '乙', 'u_b', 'private', 'https://example.com/dup/b', 'huiji', 'idea'),
+      ('mt_legacy_unowned', '无主私有收藏标题', 'collection', 'douyin', 'legacy-unowned-item', '', '', '', '', 'legacy_unassigned', 'private', 'https://example.com/dup/legacy', 'general', 'idea')
     ON CONFLICT (id) DO NOTHING;
     INSERT INTO marketing_private.marketing_templates (id, name, source_asset, visibility, owner_id)
     VALUES ('ml_dup_tpl', 'AI拆解·重复', 'topic:mt_dup_quarantine', 'private', 'u_b') ON CONFLICT (id) DO NOTHING;
@@ -787,27 +820,62 @@ try {
   await db.exec(privacyRollbackSql);
   await db.exec(privacyRollbackSql);
   const dupKept = await one(`SELECT id, title FROM marketing_private.marketing_topics WHERE platform='douyin' AND platform_item_id='dup-rollback-item'`);
-  const dupBackup = await one(`SELECT id, title, owner_id, visibility, kept_topic_id, backup_reason FROM marketing_private.marketing_topics_privacy_rollback_backup WHERE id='mt_dup_quarantine'`);
-  const dupTpl = await one(`SELECT source_asset FROM marketing_private.marketing_templates WHERE id='ml_dup_tpl'`);
+  const dupBackup = await one(`SELECT id, title, owner_id, visibility FROM marketing_private.marketing_topics_privacy_backup WHERE id='mt_dup_quarantine'`);
+  const legacyBackup = await one(`SELECT id, title, owner_id, visibility FROM marketing_private.marketing_topics_privacy_backup WHERE id='mt_legacy_unowned'`);
+  const legacyActive = await one(`SELECT id FROM marketing_private.marketing_topics WHERE id='mt_legacy_unowned'`);
+  const dupTpl = await one(`SELECT id, owner_id, visibility, source_asset FROM marketing_private.marketing_templates_privacy_backup WHERE id='ml_dup_tpl'`);
+  const dupTplActive = await one(`SELECT id FROM marketing_private.marketing_templates WHERE id='ml_dup_tpl'`);
   const dupTask = await one(`SELECT topic_id, template_id FROM marketing_private.marketing_tasks WHERE id='9f1c3e2a-7b4d-4c5e-8a6f-00000000dd01'`);
   const dupComment = await one(`SELECT target_id FROM marketing_private.marketing_comments WHERE id='mc_dup_comment'`);
-  const backupRls = await one(`SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relname='marketing_topics_privacy_rollback_backup'`);
-  const backupLeaks = await one(`SELECT count(*)::int AS n FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) r(role) WHERE has_table_privilege(r.role, 'marketing_private.marketing_topics_privacy_rollback_backup', 'SELECT')`);
-  check('privacy_rollback_quarantines_duplicate_with_backup', dupKept?.id === 'mt_dup_keep' && dupBackup?.id === 'mt_dup_quarantine'
-    && dupBackup?.owner_id === 'u_b' && dupBackup?.visibility === 'private' && dupBackup?.kept_topic_id === 'mt_dup_keep'
-    && dupBackup?.title === '重复隔离行-私有标题' && dupBackup?.backup_reason === 'duplicate_platform_item_across_owners', JSON.stringify({ dupKept, dupBackup }));
-  check('privacy_rollback_merges_references', dupTpl?.source_asset === 'topic:mt_dup_keep'
-    && dupTask?.topic_id === 'mt_dup_keep' && dupComment?.target_id === 'mt_dup_keep', JSON.stringify({ dupTpl, dupTask, dupComment }));
-  check('privacy_rollback_backup_private_table', backupRls?.relrowsecurity === true && backupLeaks?.n === 0);
+  const topicsBackupRls = await one(`SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relname='marketing_topics_privacy_backup'`);
+  const templatesBackupRls = await one(`SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relname='marketing_templates_privacy_backup'`);
+  const topicsBackupLeaks = await one(`SELECT count(*)::int AS n FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) r(role) WHERE has_table_privilege(r.role, 'marketing_private.marketing_topics_privacy_backup', 'SELECT')`);
+  const templatesBackupLeaks = await one(`SELECT count(*)::int AS n FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) r(role) WHERE has_table_privilege(r.role, 'marketing_private.marketing_templates_privacy_backup', 'SELECT')`);
+  check('privacy_rollback_quarantines_private_duplicate_to_backup', dupKept?.id === 'mt_dup_keep' && dupBackup?.id === 'mt_dup_quarantine'
+    && dupBackup?.owner_id === 'u_b' && dupBackup?.visibility === 'private'
+    && dupBackup?.title === '重复隔离行-私有标题' && legacyBackup?.id === 'mt_legacy_unowned'
+    && legacyBackup?.owner_id === 'legacy_unassigned' && legacyBackup?.visibility === 'private'
+    && legacyActive === undefined, JSON.stringify({ dupKept, dupBackup, legacyBackup, legacyActive }));
+  check('privacy_rollback_quarantines_private_template_and_keeps_history_refs', dupTpl?.id === 'ml_dup_tpl' && dupTpl?.owner_id === 'u_b'
+    && dupTpl?.visibility === 'private' && dupTpl?.source_asset === 'topic:mt_dup_quarantine' && dupTplActive === undefined
+    && dupTask?.topic_id === 'mt_dup_quarantine' && dupComment?.target_id === 'mt_dup_quarantine', JSON.stringify({ dupTpl, dupTplActive, dupTask, dupComment }));
+  check('privacy_rollback_backup_private_tables', topicsBackupRls?.relrowsecurity === true && templatesBackupRls?.relrowsecurity === true
+    && topicsBackupLeaks?.n === 0 && templatesBackupLeaks?.n === 0);
   const droppedCols = await sql(`SELECT column_name FROM information_schema.columns WHERE table_schema='marketing_private' AND table_name IN ('marketing_topics','marketing_templates') AND column_name IN ('visibility','owner_id','shared_by','shared_at')`);
   const oldIndexBack = await one(`SELECT to_regclass('marketing_private.marketing_topics_platform_item_uidx') AS idx, to_regclass('marketing_private.marketing_topics_platform_item_owner_uidx') AS new_idx`);
   const keptRows = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics`);
   check('privacy_rollback_drops_new_columns_and_restores_index', droppedCols.length === 0 && oldIndexBack.idx !== null && oldIndexBack.new_idx === null && keptRows.n > 0, JSON.stringify({ droppedCols, oldIndexBack, keptRows }));
+  // N2：回滚后旧 RPC 对经理零可见私有/无主内容（被隔离记录不在活跃表，旧 RPC 列表不再返回其标题）
+  const oldRpcTopics = await withRole('marketing_bff', () => one(`SELECT public.marketing_list('topics') AS r`));
+  const oldRpcTemplates = await withRole('marketing_bff', () => one(`SELECT public.marketing_list('templates') AS r`));
+  const oldTopicIds = new Set((oldRpcTopics?.r || []).map((row) => row.id));
+  const oldTemplateIds = new Set((oldRpcTemplates?.r || []).map((row) => row.id));
+  const privateTopicIds = new Set((await sql(`SELECT id FROM marketing_private.marketing_topics_privacy_backup`)).map((row) => row.id));
+  const privateTemplateIds = new Set((await sql(`SELECT id FROM marketing_private.marketing_templates_privacy_backup`)).map((row) => row.id));
+  check('privacy_rollback_old_rpc_has_zero_private_or_unowned_content', oldTopicIds.size > 0
+    && privateTopicIds.size > 0 && [...privateTopicIds].every((id) => !oldTopicIds.has(id))
+    && [...privateTemplateIds].every((id) => !oldTemplateIds.has(id))
+    && (oldRpcTopics?.r || []).every((row) => typeof row.visibility === 'undefined' && typeof row.owner_id === 'undefined'), JSON.stringify({ oldTopicIds: [...oldTopicIds], privateTopicIds: [...privateTopicIds] }));
   const afterRollbackCreate = await withRole('marketing_bff', () => one(`SELECT public.marketing_create('topics', $1::jsonb) AS r`, [JSON.stringify({ id: 'mt_after_privacy_rollback', title: '回退后旧函数可用', captured_by: 'u1', source_url: 'https://example.com/rb/1' })]));
   check('privacy_rollback_old_rpc_still_works', afterRollbackCreate.r?.id === 'mt_after_privacy_rollback' && afterRollbackCreate.r?.visibility === undefined);
   await db.exec(privacyMigrationSql);
   const afterReapply = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_topics WHERE id='mt_after_privacy_rollback'`);
   check('privacy_migration_reapply_after_rollback', afterReapply?.visibility === 'team');
+  const restoredTopic = await one(`SELECT visibility, owner_id, title FROM marketing_private.marketing_topics WHERE id='mt_dup_quarantine'`);
+  const restoredTemplate = await one(`SELECT visibility, owner_id, source_asset FROM marketing_private.marketing_templates WHERE id='ml_dup_tpl'`);
+  const restoredLegacy = await one(`SELECT visibility, owner_id, title FROM marketing_private.marketing_topics WHERE id='mt_legacy_unowned'`);
+  const leftTopicBackup = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics_privacy_backup WHERE id IN ('mt_dup_quarantine','mt_legacy_unowned')`);
+  const leftTemplateBackup = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates_privacy_backup WHERE id='ml_dup_tpl'`);
+  check('privacy_migration_restores_quarantined_private_duplicate_losslessly', restoredTopic?.visibility === 'private' && restoredTopic?.owner_id === 'u_b'
+    && restoredTopic?.title === '重复隔离行-私有标题' && restoredTemplate?.visibility === 'private' && restoredTemplate?.owner_id === 'u_b'
+    && restoredTemplate?.source_asset === 'topic:mt_dup_quarantine'
+    && restoredLegacy?.visibility === 'private' && restoredLegacy?.owner_id === 'legacy_unassigned' && restoredLegacy?.title === '无主私有收藏标题'
+    && leftTopicBackup.n === 0 && leftTemplateBackup.n === 0, JSON.stringify({ restoredTopic, restoredTemplate, restoredLegacy, leftTopicBackup, leftTemplateBackup }));
+  const dupKeptAfter = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_topics WHERE id='mt_dup_keep'`);
+  check('privacy_migration_restores_duplicate_owner_pair', dupKeptAfter?.owner_id === 'u_a'
+    && dupKeptAfter?.visibility === 'private'
+    && (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics WHERE platform='douyin' AND platform_item_id='dup-rollback-item'`)).n === 2,
+    JSON.stringify(dupKeptAfter));
   await db.exec(rollbackSql);
   await db.exec(rollbackSql);
   const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);

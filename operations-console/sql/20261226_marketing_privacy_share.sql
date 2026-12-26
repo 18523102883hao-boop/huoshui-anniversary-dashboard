@@ -45,10 +45,69 @@ SET visibility = 'private'
 FROM marketing_private.marketing_topics tp
 WHERE t.source_asset = 'topic:' || tp.id AND tp.visibility = 'private';
 
--- 5. 去重键改为按归属人（先建新索引再删旧索引，避免空窗）
+-- 5. 去重键改为按归属人；N2：先撤旧全局唯一索引，再从回滚隔离备份表无损恢复被隔离的私有选题与私有模板，最后建新唯一索引
+DROP INDEX IF EXISTS marketing_private.marketing_topics_platform_item_uidx;
+
+DO $restore_privacy_backups$
+DECLARE
+  v_cols text;
+BEGIN
+  IF to_regclass('marketing_private.marketing_topics_privacy_backup') IS NOT NULL THEN
+    REVOKE ALL ON TABLE marketing_private.marketing_topics_privacy_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+    SELECT string_agg(quote_ident(a.column_name), ', ' ORDER BY a.ordinal_position)
+      INTO v_cols
+      FROM information_schema.columns a
+      WHERE a.table_schema = 'marketing_private' AND a.table_name = 'marketing_topics' AND a.column_name <> 'seq'
+        AND EXISTS (
+          SELECT 1 FROM information_schema.columns b
+          WHERE b.table_schema = 'marketing_private' AND b.table_name = 'marketing_topics_privacy_backup'
+            AND b.column_name = a.column_name
+        );
+    IF v_cols IS NOT NULL THEN
+      EXECUTE format(
+        'INSERT INTO marketing_private.marketing_topics (%s)
+         SELECT DISTINCT ON (b.id) %s
+         FROM marketing_private.marketing_topics_privacy_backup b
+         WHERE NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = b.id)
+         ORDER BY b.id, b.backup_seq
+         ON CONFLICT (id) DO NOTHING',
+        v_cols, v_cols
+      );
+    END IF;
+    DELETE FROM marketing_private.marketing_topics_privacy_backup b
+      WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = b.id);
+  END IF;
+
+  IF to_regclass('marketing_private.marketing_templates_privacy_backup') IS NOT NULL THEN
+    REVOKE ALL ON TABLE marketing_private.marketing_templates_privacy_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+    SELECT string_agg(quote_ident(a.column_name), ', ' ORDER BY a.ordinal_position)
+      INTO v_cols
+      FROM information_schema.columns a
+      WHERE a.table_schema = 'marketing_private' AND a.table_name = 'marketing_templates' AND a.column_name <> 'seq'
+        AND EXISTS (
+          SELECT 1 FROM information_schema.columns b
+          WHERE b.table_schema = 'marketing_private' AND b.table_name = 'marketing_templates_privacy_backup'
+            AND b.column_name = a.column_name
+        );
+    IF v_cols IS NOT NULL THEN
+      EXECUTE format(
+        'INSERT INTO marketing_private.marketing_templates (%s)
+         SELECT DISTINCT ON (b.id) %s
+         FROM marketing_private.marketing_templates_privacy_backup b
+         WHERE NOT EXISTS (SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = b.id)
+         ORDER BY b.id, b.backup_seq
+         ON CONFLICT (id) DO NOTHING',
+        v_cols, v_cols
+      );
+    END IF;
+    DELETE FROM marketing_private.marketing_templates_privacy_backup b
+      WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = b.id);
+  END IF;
+END
+$restore_privacy_backups$;
+
 CREATE UNIQUE INDEX IF NOT EXISTS marketing_topics_platform_item_owner_uidx
   ON marketing_private.marketing_topics (platform, platform_item_id, owner_id) WHERE platform_item_id <> '';
-DROP INDEX IF EXISTS marketing_private.marketing_topics_platform_item_uidx;
 CREATE INDEX IF NOT EXISTS marketing_topics_visibility_owner_idx
   ON marketing_private.marketing_topics (visibility, owner_id, updated_at DESC);
 
@@ -203,6 +262,127 @@ REVOKE ALL ON FUNCTION public.marketing_topic_share(text, jsonb, jsonb)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 GRANT EXECUTE ON FUNCTION public.marketing_topic_share(text, jsonb, jsonb) TO marketing_bff;
 
+-- 6.2 N11：AI 拆解模板写入与选题撤回原子鉴权（先 FOR UPDATE 锁选题，再按最新 visibility/owner 授权与落库）
+CREATE OR REPLACE FUNCTION public.marketing_save_breakdown(
+  p_topic_id text, p_template_id text, p_template_doc jsonb, p_actor jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_topic_id text := btrim(coalesce(p_topic_id, ''));
+  v_template_id text := btrim(coalesce(p_template_id, ''));
+  v_doc jsonb := coalesce(p_template_doc, '{}'::jsonb);
+  v_actor jsonb := coalesce(p_actor, '{}'::jsonb);
+  v_actor_id text := btrim(coalesce(v_actor->>'id', ''));
+  v_actor_role text := lower(btrim(coalesce(v_actor->>'role', '')));
+  v_actor_dept text := btrim(coalesce(v_actor->>'department', ''));
+  v_is_admin boolean := coalesce((v_actor->>'isAdmin')::boolean, false);
+  v_is_manager boolean := coalesce((v_actor->>'isManager')::boolean, false);
+  v_topic marketing_private.marketing_topics%ROWTYPE;
+  v_existing marketing_private.marketing_templates%ROWTYPE;
+  v_topic_owner text;
+  v_final_owner text;
+  v_final_visibility text;
+  v_created boolean := false;
+  v_allowed boolean := false;
+  v_structure jsonb;
+  v_now timestamptz := coalesce(nullif(btrim(coalesce(v_doc->>'updated_at', '')), '')::timestamptz, now());
+BEGIN
+  IF v_topic_id = '' OR v_template_id = '' OR v_actor_id = '' OR jsonb_typeof(v_doc) <> 'object' THEN
+    RAISE EXCEPTION 'INVALID_INPUT' USING ERRCODE = '22023';
+  END IF;
+  -- 与分享/收回事务同一行锁：选题被撤回为私有时，写模板必须看到最新 visibility 与归属人
+  SELECT * INTO v_topic FROM marketing_private.marketing_topics WHERE id = v_topic_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TOPIC_ACCESS_REVOKED' USING ERRCODE = 'P0001';
+  END IF;
+  v_topic_owner := coalesce(nullif(btrim(v_topic.owner_id), ''), nullif(btrim(v_topic.created_by), ''), nullif(btrim(v_topic.captured_by), ''), 'legacy_unassigned');
+  IF v_is_admin OR v_actor_role = 'admin' THEN
+    v_allowed := true;
+  ELSIF v_topic.visibility = 'private' THEN
+    v_allowed := (v_topic_owner = v_actor_id);
+  ELSIF v_actor_role = 'marketing' THEN
+    v_allowed := true;
+  ELSIF v_actor_role = 'manager' OR v_is_manager THEN
+    v_allowed := v_topic.business_line IN ('general', v_actor_dept);
+  ELSE
+    v_allowed := false;
+  END IF;
+  IF NOT v_allowed THEN
+    RAISE EXCEPTION 'TOPIC_ACCESS_REVOKED' USING ERRCODE = 'P0001';
+  END IF;
+  -- 同一选题的拆解写入按 topic 行锁串行化；按 source_asset 查找已有模板（含遗留 id）
+  SELECT * INTO v_existing FROM marketing_private.marketing_templates t
+    WHERE t.source_asset = 'topic:' || v_topic_id
+    ORDER BY t.created_at ASC, t.id ASC LIMIT 1 FOR UPDATE;
+  IF v_existing.id IS NULL THEN
+    SELECT * INTO v_existing FROM marketing_private.marketing_templates t
+      WHERE t.id = v_template_id FOR UPDATE;
+  END IF;
+  IF v_topic.visibility = 'private' THEN
+    v_final_visibility := 'private';
+    v_final_owner := v_topic_owner;
+  ELSE
+    v_final_visibility := 'team';
+    v_final_owner := coalesce(nullif(btrim(v_existing.owner_id), ''), nullif(v_topic_owner, ''), v_actor_id);
+  END IF;
+  v_structure := coalesce(v_doc->'structure', '{}'::jsonb);
+  IF jsonb_typeof(v_structure) <> 'object' THEN
+    v_structure := '{}'::jsonb;
+  END IF;
+  IF v_existing.id IS NULL THEN
+    INSERT INTO marketing_private.marketing_templates (
+      id, name, platform, format, business_line, status, structure, body_md, source_asset,
+      visibility, owner_id, updated_by, updated_at, created_at
+    ) VALUES (
+      v_template_id,
+      left(coalesce(nullif(btrim(v_doc->>'name'), ''), 'AI拆解'), 120),
+      coalesce(nullif(btrim(v_doc->>'platform'), ''), 'douyin'),
+      coalesce(nullif(btrim(v_doc->>'format'), ''), '分镜'),
+      coalesce(nullif(btrim(v_doc->>'business_line'), ''), 'general'),
+      coalesce(nullif(btrim(v_doc->>'status'), ''), 'active'),
+      v_structure,
+      coalesce(v_doc->>'body_md', ''),
+      coalesce(nullif(btrim(v_doc->>'source_asset'), ''), 'topic:' || v_topic_id),
+      v_final_visibility, v_final_owner,
+      left(coalesce(nullif(btrim(v_doc->>'updated_by'), ''), v_actor_id), 80),
+      v_now,
+      coalesce(nullif(btrim(v_doc->>'created_at'), '')::timestamptz, v_now)
+    ) RETURNING * INTO v_existing;
+    v_created := true;
+  ELSE
+    UPDATE marketing_private.marketing_templates SET
+      name = coalesce(nullif(btrim(v_doc->>'name'), ''), name),
+      platform = coalesce(nullif(btrim(v_doc->>'platform'), ''), platform),
+      format = coalesce(nullif(btrim(v_doc->>'format'), ''), format),
+      business_line = coalesce(nullif(btrim(v_doc->>'business_line'), ''), business_line),
+      status = coalesce(nullif(btrim(v_doc->>'status'), ''), status),
+      structure = v_structure,
+      body_md = coalesce(v_doc->>'body_md', body_md),
+      source_asset = coalesce(nullif(btrim(v_doc->>'source_asset'), ''), source_asset),
+      visibility = v_final_visibility,
+      owner_id = v_final_owner,
+      updated_by = left(coalesce(nullif(btrim(v_doc->>'updated_by'), ''), v_actor_id), 80),
+      updated_at = v_now
+    WHERE id = v_existing.id
+    RETURNING * INTO v_existing;
+  END IF;
+  RETURN jsonb_build_object(
+    'template', to_jsonb(v_existing) - 'seq',
+    'topic', to_jsonb(v_topic) - 'seq',
+    'created', v_created
+  );
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION public.marketing_save_breakdown(text, text, jsonb, jsonb)
+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+GRANT EXECUTE ON FUNCTION public.marketing_save_breakdown(text, text, jsonb, jsonb) TO marketing_bff;
+
 -- 7. 迁移自检：新列/约束/索引存在，权限矩阵不回归（异常则回滚）
 DO $verify_marketing_privacy_share$
 BEGIN
@@ -247,6 +427,37 @@ BEGIN
      OR has_function_privilege('service_role', 'public.marketing_topic_share(text, jsonb, jsonb)', 'EXECUTE')
      OR NOT has_function_privilege('marketing_bff', 'public.marketing_topic_share(text, jsonb, jsonb)', 'EXECUTE') THEN
     RAISE EXCEPTION 'marketing_topic_share 权限矩阵异常（仅 marketing_bff 可执行）';
+  END IF;
+  IF to_regprocedure('public.marketing_save_breakdown(text, text, jsonb, jsonb)') IS NULL THEN
+    RAISE EXCEPTION '缺少原子 AI 拆解保存 RPC marketing_save_breakdown';
+  END IF;
+  IF has_function_privilege('anon', 'public.marketing_save_breakdown(text, text, jsonb, jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.marketing_save_breakdown(text, text, jsonb, jsonb)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.marketing_save_breakdown(text, text, jsonb, jsonb)', 'EXECUTE')
+     OR NOT has_function_privilege('marketing_bff', 'public.marketing_save_breakdown(text, text, jsonb, jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'marketing_save_breakdown 权限矩阵异常（仅 marketing_bff 可执行）';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'marketing_private'
+      AND c.relname IN ('marketing_topics_privacy_backup', 'marketing_templates_privacy_backup', 'marketing_topics_privacy_rollback_backup')
+      AND (c.relkind = 'r' AND NOT c.relrowsecurity)
+  ) THEN
+    RAISE EXCEPTION '营销隐私隔离备份表未启用 RLS';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'marketing_private'
+      AND c.relname IN ('marketing_topics_privacy_backup', 'marketing_templates_privacy_backup', 'marketing_topics_privacy_rollback_backup')
+      AND c.relkind = 'r' AND (
+        has_table_privilege('anon', c.oid, 'SELECT') OR has_table_privilege('authenticated', c.oid, 'SELECT') OR
+        has_table_privilege('service_role', c.oid, 'SELECT') OR has_table_privilege('marketing_bff', c.oid, 'SELECT') OR
+        has_table_privilege('anon', c.oid, 'INSERT') OR has_table_privilege('authenticated', c.oid, 'INSERT') OR
+        has_table_privilege('marketing_bff', c.oid, 'INSERT') OR has_table_privilege('marketing_bff', c.oid, 'UPDATE') OR
+        has_table_privilege('marketing_bff', c.oid, 'DELETE')
+      )
+  ) THEN
+    RAISE EXCEPTION '营销隐私隔离备份表存在越权授权';
   END IF;
 END
 $verify_marketing_privacy_share$;

@@ -123,7 +123,7 @@ button.crm-lead-row:active { background: #fafafc; }
 .crm-timeline-item strong { font-weight: 650; }
 
 /* 验收点：底部弹层固定于视口底部（长列表滚动后仍完整停在视口内，不落到首屏下方） */
-.crm-sheet-overlay { position: fixed; inset: 0; z-index: 400; background: rgba(0, 0, 0, 0.38); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
+.crm-sheet-overlay { position: fixed; inset: 0; z-index: 1300; background: rgba(0, 0, 0, 0.38); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
 .crm-sheet:focus { outline: none; }
 .crm-sheet { width: min(100%, 540px); max-height: 86dvh; max-height: 86vh; overflow-y: auto; background: #fff; border-radius: 22px 22px 0 0; padding: 16px 16px calc(18px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.22); }
 .crm-sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }

@@ -53,17 +53,17 @@ async function withRole(role, fn) {
 /* ------------------------- 伪 PostgREST 传输：真实执行 SQL RPC ------------------------- */
 const RPC_SQL = Object.freeze({
   crm_pool_list_page: { args: ['p_query'], json: ['p_query'], sql: 'SELECT public.crm_pool_list_page($1::jsonb) AS data' },
-  crm_pool_detail: { args: ['p_lead_id', 'p_actor_id', 'p_now'], sql: 'SELECT public.crm_pool_detail($1::text, $2::text, $3::timestamptz) AS data' },
+  crm_pool_detail: { args: ['p_lead_id', 'p_actor_id', 'p_now', 'p_followup_limit', 'p_followup_offset', 'p_log_limit', 'p_log_offset'], sql: 'SELECT public.crm_pool_detail($1::text, $2::text, $3::timestamptz, $4::integer, $5::integer, $6::integer, $7::integer) AS data' },
   crm_pool_aggregate: { args: ['p_args'], json: ['p_args'], sql: 'SELECT public.crm_pool_aggregate($1::jsonb) AS data' },
   crm_pool_claim: { args: ['p_lead_id', 'p_actor_id', 'p_actor_name', 'p_department', 'p_now'], sql: 'SELECT public.crm_pool_claim($1::text, $2::text, $3::text, $4::text, $5::timestamptz) AS data' },
   crm_pool_followup: { args: ['p_payload'], json: ['p_payload'], sql: 'SELECT public.crm_pool_followup($1::jsonb) AS data' },
-  crm_pool_action: { args: ['p_action', 'p_payload'], json: ['p_payload'], sql: 'SELECT public.crm_pool_action($1::text, $2::jsonb) AS data' },
-  crm_pool_recycle: { args: ['p_now', 'p_department'], sql: 'SELECT public.crm_pool_recycle($1::timestamptz, $2::text) AS data' },
+  crm_pool_action: { args: ['p_action', 'p_payload', 'p_allowed_departments'], json: ['p_payload'], sql: 'SELECT public.crm_pool_action($1::text, $2::jsonb, $3::text[]) AS data' },
+  crm_pool_recycle: { args: ['p_now', 'p_department', 'p_allowed_departments'], sql: 'SELECT public.crm_pool_recycle($1::timestamptz, $2::text, $3::text[]) AS data' },
   crm_pool_import_batch: { args: ['p_batch', 'p_actor_id', 'p_actor_name', 'p_now'], json: ['p_batch'], sql: 'SELECT public.crm_pool_import_batch($1::jsonb, $2::text, $3::text, $4::timestamptz) AS data' },
-  crm_pool_import_context: { args: [], sql: 'SELECT public.crm_pool_import_context() AS data' },
+  crm_pool_import_context: { args: ['p_phones', 'p_order_keys'], sql: 'SELECT public.crm_pool_import_context($1::text[], $2::text[]) AS data' },
   crm_pool_rollback_batch: { args: ['p_batch_id', 'p_actor_id', 'p_actor_name', 'p_now'], sql: 'SELECT public.crm_pool_rollback_batch($1::text, $2::text, $3::text, $4::timestamptz) AS data' },
-  crm_pool_owner_return_all: { args: ['p_owner_id', 'p_actor_id', 'p_actor_name', 'p_note', 'p_now'], sql: 'SELECT public.crm_pool_owner_return_all($1::text, $2::text, $3::text, $4::text, $5::timestamptz) AS data' },
-  crm_pool_owner_transfer_all: { args: ['p_owner_id', 'p_to_owner_id', 'p_to_owner_name', 'p_to_owner_department', 'p_actor_id', 'p_actor_name', 'p_note', 'p_now'], sql: 'SELECT public.crm_pool_owner_transfer_all($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::timestamptz) AS data' }
+  crm_pool_owner_return_all: { args: ['p_owner_id', 'p_actor_id', 'p_actor_name', 'p_note', 'p_now', 'p_allowed_departments', 'p_expected_lead_ids'], sql: 'SELECT public.crm_pool_owner_return_all($1::text, $2::text, $3::text, $4::text, $5::timestamptz, $6::text[], $7::text[]) AS data' },
+  crm_pool_owner_transfer_all: { args: ['p_owner_id', 'p_to_owner_id', 'p_to_owner_name', 'p_to_owner_department', 'p_actor_id', 'p_actor_name', 'p_note', 'p_now', 'p_allowed_departments', 'p_expected_lead_ids'], sql: 'SELECT public.crm_pool_owner_transfer_all($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::timestamptz, $9::text[], $10::text[]) AS data' }
 });
 let rpcCalls = 0;
 let dbChain = Promise.resolve();
@@ -88,6 +88,9 @@ function createPgliteFetch() {
     const values = spec.args.map((name) => {
       const value = body[name];
       if (value === undefined || value === null) return null;
+      if (Array.isArray(value)) {
+        return '{' + value.map((item) => '"' + String(item).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"').join(',') + '}';
+      }
       return (spec.json || []).includes(name) ? JSON.stringify(value) : String(value);
     });
     return enqueue(async () => {
@@ -182,17 +185,17 @@ async function collectClaimable(client, count) {
 const CRM_TABLES = ['crm_leads', 'crm_lead_orders', 'crm_lead_followups', 'crm_lead_pool_logs'];
 const PUBLIC_RPCS = [
   ['crm_pool_list_page', 'public.crm_pool_list_page(jsonb)'],
-  ['crm_pool_detail', 'public.crm_pool_detail(text, text, timestamptz)'],
+  ['crm_pool_detail', 'public.crm_pool_detail(text, text, timestamptz, integer, integer, integer, integer)'],
   ['crm_pool_aggregate', 'public.crm_pool_aggregate(jsonb)'],
   ['crm_pool_claim', 'public.crm_pool_claim(text, text, text, text, timestamptz)'],
   ['crm_pool_followup', 'public.crm_pool_followup(jsonb)'],
-  ['crm_pool_action', 'public.crm_pool_action(text, jsonb)'],
-  ['crm_pool_recycle', 'public.crm_pool_recycle(timestamptz, text)'],
+  ['crm_pool_action', 'public.crm_pool_action(text, jsonb, text[])'],
+  ['crm_pool_recycle', 'public.crm_pool_recycle(timestamptz, text, text[])'],
   ['crm_pool_import_batch', 'public.crm_pool_import_batch(jsonb, text, text, timestamptz)'],
-  ['crm_pool_import_context', 'public.crm_pool_import_context()'],
+  ['crm_pool_import_context', 'public.crm_pool_import_context(text[], text[])'],
   ['crm_pool_rollback_batch', 'public.crm_pool_rollback_batch(text, text, text, timestamptz)'],
-  ['crm_pool_owner_return_all', 'public.crm_pool_owner_return_all(text, text, text, text, timestamptz)'],
-  ['crm_pool_owner_transfer_all', 'public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz)']
+  ['crm_pool_owner_return_all', 'public.crm_pool_owner_return_all(text, text, text, text, timestamptz, text[], text[])'],
+  ['crm_pool_owner_transfer_all', 'public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz, text[], text[])']
 ];
 
 try {
@@ -364,41 +367,55 @@ try {
 
     // 原子领取唯一 + B2 退回不泄露明文
     const claim0 = await coachA.request(`/api/crm-pool/leads/${ids[0]}/claim`, { method: 'POST', body: {} });
-    check('pg_claim_success_unlocks_phone', claim0.status === 200 && /^1390002\d{4}$/.test(claim0.body.data.lead.phone)
-      && claim0.body.data.lead.owner_id === 'demo_coach_a' && claim0.body.data.lead.department === 'huiji');
+    const claim0Detail = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
+    check('pg_claim_success_unlocks_phone', claim0.status === 200 && claim0Detail.status === 200
+      && /^1390002\d{4}$/.test(claim0Detail.body.data.lead.phone)
+      && claim0Detail.body.data.lead.owner_id === 'demo_coach_a' && claim0Detail.body.data.lead.department === 'huiji'
+      && claim0.body.data.ok === true && !/1390002\d{4}/.test(claim0.text), 'N4 领取写响应最小确认，明文仅经受控详情 GET');
     const claim0B = await coachB.request(`/api/crm-pool/leads/${ids[0]}/claim`, { method: 'POST', body: {} });
     check('pg_second_claim_409', claim0B.status === 409 && claim0B.body.code === 'LEAD_ALREADY_CLAIMED' && !/1390002\d{4}/.test(claim0B.text));
     check('pg_other_owner_detail_403', (await coachB.request(`/api/crm-pool/leads/${ids[0]}`)).status === 403
-      && (await admin.request(`/api/crm-pool/leads/${ids[0]}`)).body.data.lead.phone === claim0.body.data.lead.phone);
+      && (await admin.request(`/api/crm-pool/leads/${ids[0]}`)).body.data.lead.phone === claim0Detail.body.data.lead.phone);
     check('marketing_crm_403', (await marketing.request('/api/crm-pool/bootstrap')).status === 403
       && (await marketing.request('/api/crm-pool/pool')).status === 403);
 
     // 跟进 + 预约（m6：预约 result 统一 NULL）
     const follow = await coachA.request(`/api/crm-pool/leads/${ids[0]}/followups`, { method: 'POST', body: { result: 'connected', intentLevel: 'high', note: 'SQL 全链路跟进', nextFollowupAt: '2026-12-27T02:00:00.000Z' } });
-    check('pg_followup_saved', follow.status === 200 && follow.body.data.lead.intent_level === 'high' && follow.body.data.followup.result === 'connected');
+    const afterFollowDetail = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
+    check('pg_followup_saved', follow.status === 200 && afterFollowDetail.body.data.lead.intent_level === 'high'
+      && afterFollowDetail.body.data.followups[0].result === 'connected' && !/1390002\d{4}/.test(follow.text));
     const appt = await coachA.request(`/api/crm-pool/leads/${ids[0]}/appointment`, { method: 'POST', body: { appointmentAt: '2026-12-28T02:00:00.000Z', appointmentNote: '合成预约' } });
-    check('pg_appointment_saved', appt.status === 200 && appt.body.data.lead.appointment_at === '2026-12-28T02:00:00.000Z' && appt.body.data.followup.kind === 'appointment' && appt.body.data.followup.result === '');
+    const afterApptDetail = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
+    check('pg_appointment_saved', appt.status === 200 && afterApptDetail.body.data.lead.appointment_at === '2026-12-28T02:00:00.000Z'
+      && afterApptDetail.body.data.followups.some((item) => item.kind === 'appointment' && item.result === '') && !/1390002\d{4}/.test(appt.text));
     check('pg_appointment_result_null_in_db', (await one(`SELECT result IS NULL AS n FROM crm_pool_private.crm_lead_followups WHERE lead_id=$1 AND kind='appointment'`, [ids[0]])).n === true);
     const detail0 = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
-    check('pg_detail_single_rpc_followups', detail0.status === 200 && detail0.body.data.followups.length === 2);
+    check('pg_detail_single_rpc_followups', detail0.status === 200 && detail0.body.data.followups.length === 2 && detail0.body.data.followups_total === 2);
     await coachA.request(`/api/crm-pool/leads/${ids[1]}/claim`, { method: 'POST', body: {} });
     const invalid = await coachA.request(`/api/crm-pool/leads/${ids[1]}/followups`, { method: 'POST', body: { result: 'invalid_number', note: '空号' } });
-    check('pg_followup_invalid_stops', invalid.status === 200 && invalid.body.data.lead.pool_status === 'invalid_stopped' && invalid.body.data.lead.frozen_reason === '空号'
+    const invalidDetail = await coachA.request(`/api/crm-pool/leads/${ids[1]}`);
+    check('pg_followup_invalid_stops', invalid.status === 200 && invalidDetail.body.data.lead.pool_status === 'invalid_stopped' && invalidDetail.body.data.lead.frozen_reason === '空号'
+      && !/1390002\d{4}/.test(invalid.text)
       && (await one(`SELECT count(*)::int AS n FROM crm_pool_private.crm_lead_pool_logs WHERE lead_id=$1 AND action='invalid_stop'`, [ids[1]])).n === 1);
     check('pg_invalid_followup_409', (await coachA.request(`/api/crm-pool/leads/${ids[1]}/followups`, { method: 'POST', body: { result: 'connected' } })).status === 409);
     await coachA.request(`/api/crm-pool/leads/${ids[2]}/claim`, { method: 'POST', body: {} });
     const longNote = '成交备注'.repeat(125);
     const conv = await coachA.request(`/api/crm-pool/leads/${ids[2]}/convert`, { method: 'POST', body: { note: longNote } });
+    const convDetail = await coachA.request(`/api/crm-pool/leads/${ids[2]}`);
     const convLog = await one(`SELECT reason, length(detail->>'note')::int AS n FROM crm_pool_private.crm_lead_pool_logs WHERE lead_id=$1 AND action='convert'`, [ids[2]]);
-    check('pg_convert_releases_and_audit_consistent', conv.status === 200 && conv.body.data.lead.pool_status === 'converted'
+    check('pg_convert_releases_and_audit_consistent', conv.status === 200 && convDetail.body.data.lead.pool_status === 'converted'
+      && !/1390002\d{4}/.test(conv.text)
       && convLog.reason.length === 160 && convLog.n === 500 && (await coachA.request('/api/crm-pool/bootstrap')).body.data.capacity.held === 1);
 
-    // 退回双冷却 + B2 响应按写入后实际状态返回（公海脱敏 DTO）
+    // 退回双冷却 + N4 写响应最小确认，按写入后实际状态经详情 GET 展示脱敏公海 DTO
     await coachA.request(`/api/crm-pool/leads/${ids[3]}/claim`, { method: 'POST', body: {} });
     const returned = await coachA.request(`/api/crm-pool/leads/${ids[3]}/return`, { method: 'POST', body: { reason: '预算不符' } });
-    check('pg_return_sets_cooldown_and_masked_response', returned.status === 200 && returned.body.data.lead.pool_status === 'pool' && returned.body.data.masked === true
-      && returned.body.data.lead.phone === undefined && returned.body.data.lead.name === undefined && !/1390002\d{4}/.test(returned.text)
-      && returned.body.data.lead.cooldown_until === new Date(T0 + 3 * 86400000).toISOString(), JSON.stringify(returned.body).slice(0, 300));
+    const returnedDetail = await coachA.request(`/api/crm-pool/leads/${ids[3]}`);
+    check('pg_return_sets_cooldown_and_masked_response', returned.status === 200 && returned.body.data.ok === true && returned.body.data.pool_status === 'pool'
+      && returned.body.data.lead === undefined && !/1390002\d{4}/.test(returned.text)
+      && returnedDetail.body.data.lead.pool_status === 'pool' && returnedDetail.body.data.masked === true
+      && returnedDetail.body.data.lead.phone === undefined && returnedDetail.body.data.lead.name === undefined
+      && returnedDetail.body.data.lead.cooldown_until === new Date(T0 + 3 * 86400000).toISOString(), JSON.stringify(returned.body).slice(0, 300));
     nowRef.ms = T0 + 3 * 86400000 - 1;
     check('pg_global_cooldown_blocks', (await coachB.request(`/api/crm-pool/leads/${ids[3]}/claim`, { method: 'POST', body: {} })).body.code === 'COOLDOWN_ACTIVE');
     nowRef.ms = T0 + 3 * 86400000;
@@ -465,9 +482,11 @@ try {
     // M2/M3：经理部门隔离 + 可信目录校验 + 原子批量
     const xLead = poolIds[2];
     const transferOne = await admin.request(`/api/crm-pool/leads/${xLead}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b', toOwnerName: '林教练', note: '区域调整' } });
-    check('pg_admin_transfer_moves_access', transferOne.status === 200 && transferOne.body.data.lead.owner_id === 'demo_coach_b' && transferOne.body.data.lead.department === 'yongxun'
+    const transferredDetail = await coachB.request(`/api/crm-pool/leads/${xLead}`);
+    check('pg_admin_transfer_moves_access', transferOne.status === 200 && transferOne.body.data.toOwnerId === 'demo_coach_b'
+      && transferredDetail.status === 200 && transferredDetail.body.data.lead.owner_id === 'demo_coach_b' && transferredDetail.body.data.lead.department === 'yongxun'
       && (await coachA.request(`/api/crm-pool/leads/${xLead}`)).status === 403
-      && (await coachB.request(`/api/crm-pool/leads/${xLead}`)).status === 200);
+      && !/1390002\d{4}/.test(transferOne.text));
     const crossDetail = await manager.request(`/api/crm-pool/leads/${xLead}`);
     const crossReturn = await manager.request(`/api/crm-pool/leads/${xLead}/admin-return`, { method: 'POST', body: {} });
     const crossTransfer = await manager.request(`/api/crm-pool/leads/${poolIds[3]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b' } });
@@ -483,8 +502,11 @@ try {
     const transferSelf = await manager.request(`/api/crm-pool/leads/${poolIds[3]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_a' } });
     check('pg_transfer_to_self_400', transferSelf.status === 400 && transferSelf.body.code === 'TRANSFER_TO_SELF');
     const adminReturnCross = await admin.request(`/api/crm-pool/leads/${xLead}/admin-return`, { method: 'POST', body: { note: '客户异议' } });
-    check('pg_admin_return_masked_response', adminReturnCross.status === 200 && adminReturnCross.body.data.lead.pool_status === 'pool'
-      && adminReturnCross.body.data.masked === true && adminReturnCross.body.data.lead.phone === undefined
+    const adminReturnedDetail = await admin.request(`/api/crm-pool/leads/${xLead}`);
+    check('pg_admin_return_masked_response', adminReturnCross.status === 200 && adminReturnCross.body.data.ok === true && adminReturnCross.body.data.lead === undefined
+      && !/1390002\d{4}/.test(adminReturnCross.text)
+      && adminReturnedDetail.body.data.lead.pool_status === 'pool' && adminReturnedDetail.body.data.masked === true
+      && adminReturnedDetail.body.data.lead.phone === undefined
       && (await one(`SELECT cooldown_until IS NULL AS c FROM crm_pool_private.crm_leads WHERE id=$1`, [xLead])).c === true);
     // 批量回池/转交：经理仅可操作本部门；管理员全局
     const bIds = await collectClaimable(coachB, 2);
@@ -603,7 +625,8 @@ try {
     const directEmpty = await store.importBatch({ batchId: 'SYN-TINY-EMPTY', fingerprint: fp('empty'), leads: [], actorId: 'demo_admin', actorName: '杨馆长', now: new Date(T0).toISOString() }).catch((e) => e);
     check('pg_store_empty_batch_rejected', directEmpty?.code === 'EMPTY_IMPORT_BATCH');
     const tinyImport = await store.importBatch({ batchId: tinyBatchId, sourceName: '小批合成', fixtureId: 'SYN-TINY', fingerprint: tinyFp, leads: tinyLeads, actorId: 'demo_admin', actorName: '杨馆长', now: new Date(T0).toISOString() });
-    check('pg_store_tiny_import_batch_counts', tinyImport.insertedLeads === 2 && tinyImport.batchCounts.leads === 2 && tinyImport.batchCounts.orders === 2 && tinyImport.tableCounts.leadsAfter - tinyImport.tableCounts.leadsBefore === 2);
+    check('pg_store_tiny_import_batch_counts', tinyImport.insertedLeads === 2 && tinyImport.batchCounts.leads === 2 && tinyImport.batchCounts.orders === 2
+      && tinyImport.summary.leads === 2 && tinyImport.summary.orders === 2 && tinyImport.tableCounts === undefined);
     const tinyIdem = await store.importBatch({ batchId: tinyBatchId, sourceName: '小批合成', fixtureId: 'SYN-TINY', fingerprint: tinyFp, leads: tinyLeads, actorId: 'demo_admin', actorName: '杨馆长', now: new Date(T0).toISOString() });
     check('pg_store_tiny_idempotent_saved_summary', tinyIdem.idempotent === true && tinyIdem.summary.leads === 2 && tinyIdem.summary.orders === 2 && tinyIdem.batchCounts.leads === 2);
     const rbTiny = await admin.request('/api/crm-pool/import/rollback', { method: 'POST', body: { batchId: tinyBatchId } });
@@ -616,6 +639,36 @@ try {
     check('pg_batch_rollback_forbids_reuse', reuseTiny?.code === 'BATCH_ROLLED_BACK');
     check('pg_batch_audit_kept_after_rollback', (await one(`SELECT count(*)::int AS n FROM crm_pool_private.crm_lead_pool_logs WHERE batch_id=$1 AND action='rollback_batch'`, [tinyBatchId])).n === 1
       && (await one(`SELECT count(*)::int AS n FROM crm_pool_private.crm_lead_pool_logs WHERE batch_id=$1 AND action='import_batch'`, [tinyBatchId])).n === 1);
+
+    // N8：SQL 页码上界（先正则后转换，不触发 22003 溢出）；N12：Unicode 码点 160 与 left(text,160) 一致；N1：SQL 锁内部门复验
+    const hugePage = await store.listPage({ page: 50000000, pageSize: 50 }).catch((e) => e);
+    const maxPage = await store.listPage({ page: 10000, pageSize: 50 });
+    check('pg_list_page_invalid_page_400', hugePage?.code === 'INVALID_PAGE' && hugePage?.status === 400
+      && maxPage?.page === 10000 && Array.isArray(maxPage?.items) && maxPage.items.length === 0,
+      JSON.stringify({ hugePage: hugePage?.code, maxPage: maxPage?.page }));
+    const uniLead = [{
+      id: 'lead_uni_1', phone: '13900030031', phone_masked: '139****0031', name: '合成Unicode甲', name_masked: '合***甲',
+      source_channel: '排卡课', ticket_types: ['成人单次票'],
+      orders: [{ order_no: 'UNI-1', dedupe_key: 'douyin:UNI-1', ticket_type: '成人单次票', source: '排卡课', consumed_at: new Date(T0).toISOString(), redeemed_at: new Date(T0).toISOString() }]
+    }];
+    await store.importBatch({ batchId: 'SYN-TINY-UNI-01', sourceName: 'Unicode合成', fixtureId: 'SYN-TINY', fingerprint: fp('uni-batch'), leads: uniLead, actorId: 'demo_admin', actorName: '杨馆长', now: new Date(T0).toISOString() });
+    await store.claimLead({ leadId: 'lead_uni_1', actorId: 'demo_coach_a', actorName: '陈教练', department: 'huiji', now: new Date(T0).toISOString() });
+    // N1：跨部门 lead（demo_coach_b / yongxun）对经理允许部门 ['huiji'] 的事务内写入必须 403 FORBIDDEN_DEPARTMENT 且归属不变
+    await store.leadAction({
+      action: 'transfer', leadId: 'lead_uni_1', actorId: 'demo_admin', actorName: '杨馆长',
+      payload: { toOwnerId: 'demo_coach_b', toOwnerName: '林教练', toOwnerDepartment: 'yongxun' }, now: new Date(T0 + 500).toISOString()
+    });
+    const raceDenied = await store.leadAction({
+      action: 'admin_return', leadId: 'lead_uni_1', actorId: 'demo_manager', actorName: '周经理',
+      payload: { note: '跨部竞态' }, now: new Date(T0 + 1000).toISOString(), allowedDepartments: ['huiji']
+    }).catch((e) => e);
+    const raceLead = await one(`SELECT owner_id, department, pool_status FROM crm_pool_private.crm_leads WHERE id='lead_uni_1'`);
+    check('pg_locked_department_guard_forbidden', raceDenied?.code === 'FORBIDDEN_DEPARTMENT' && raceDenied?.status === 403
+      && raceLead?.owner_id === 'demo_coach_b' && raceLead?.department === 'yongxun' && raceLead?.pool_status === 'claimed', JSON.stringify({ code: raceDenied?.code, raceLead }));
+    const emojiNote = '😀'.repeat(180);
+    await store.leadAction({ action: 'convert', leadId: 'lead_uni_1', actorId: 'demo_coach_b', actorName: '林教练', payload: { note: emojiNote }, now: new Date(T0 + 1500).toISOString() });
+    const uniLog = await one(`SELECT char_length(reason)::int AS rlen, octet_length(reason)::int AS rbytes, char_length(detail->>'note')::int AS nlen FROM crm_pool_private.crm_lead_pool_logs WHERE lead_id='lead_uni_1' AND action='convert'`);
+    check('pg_unicode_summary_160_code_points', uniLog?.rlen === 160 && uniLog?.rbytes === 640 && uniLog?.nlen === 180, JSON.stringify(uniLog));
 
     // m6：跨夏令时会话（America/New_York）3 天冷却仍为精确 72 小时 + 预约 result NULL + 固定小时边界
     const dstLeads = [{
@@ -647,7 +700,7 @@ try {
     check('pg_appointment_result_null_adapter', apptResult.followup.result === null
       && (await one(`SELECT result IS NULL AS n FROM crm_pool_private.crm_lead_followups WHERE lead_id='lead_appt_1'`)).n === true);
     // 释放测试数据（保留 325 主档 + 批次 1）
-    await db.exec(`DELETE FROM crm_pool_private.crm_lead_pool_logs WHERE batch_id IN ('SYN-TINY-DST-01','SYN-TINY-APPT-01'); DELETE FROM crm_pool_private.crm_leads WHERE import_batch_id IN ('SYN-TINY-DST-01','SYN-TINY-APPT-01');`);
+    await db.exec(`DELETE FROM crm_pool_private.crm_lead_pool_logs WHERE batch_id IN ('SYN-TINY-DST-01','SYN-TINY-APPT-01','SYN-TINY-UNI-01') OR lead_id='lead_uni_1'; DELETE FROM crm_pool_private.crm_leads WHERE import_batch_id IN ('SYN-TINY-DST-01','SYN-TINY-APPT-01','SYN-TINY-UNI-01');`);
   } finally {
     await srv2.close();
   }

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CheckCircle2, Info, XCircle } from 'lucide-react';
 
@@ -10,6 +10,13 @@ const ToastContext = createContext<(message: string, kind?: ToastKind) => void>(
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
+
+  // N13：弹层打开时自动清理既有浮动 toast，避免旧提示遮挡弹层按钮
+  useEffect(() => {
+    const clear = () => setItems([]);
+    window.addEventListener('crm-sheet-open', clear);
+    return () => window.removeEventListener('crm-sheet-open', clear);
+  }, []);
 
   const show = useCallback((message: string, kind: ToastKind = 'info') => {
     const id = nextId.current++;

@@ -848,3 +848,60 @@ test('一键生成宣传任务草稿：入参校验、字段限制、关联关�
     await mockAi.close();
   }
 });
+
+test('N11 进行中的 AI 拆解跨越选题撤回边界：暂停期间归属人收回私有，恢复后 403 TOPIC_ACCESS_REVOKED 且不落库不返回生成正文', async () => {
+  const generated = generateTemplateFallback({ topic: { business_line: 'general' } });
+  let releaseBridge;
+  const keepPaused = new Promise((resolve) => { releaseBridge = resolve; });
+  let signalArrived;
+  const bridgeArrived = new Promise((resolve) => { signalArrived = resolve; });
+  let generateCalls = 0;
+  const srv = await startServer({ configOverrides: {
+    marketingAiBridge: {
+      async generate() {
+        generateCalls += 1;
+        signalArrived();
+        await keepPaused;
+        return { result: generated };
+      }
+    }
+  } });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, '13800000007', TEST_PASSWORD);
+    const created = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R3 撤回竞态收藏', source_type: 'collection', platform: 'douyin',
+      platform_item_id: 'r3-race-item', source_url: 'https://example.com/r3/race', business_line: 'general'
+    } });
+    assert.equal(created.status, 200, JSON.stringify(created.body).slice(0, 200));
+    const topicId = created.body.data.topic.id;
+    assert.equal(created.body.data.topic.visibility, 'private');
+    const shared = await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(shared.status, 200, JSON.stringify(shared.body).slice(0, 200));
+    const pending = peer.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+    await Promise.race([
+      bridgeArrived,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`bridge not reached: ${generateCalls}`)), 5000))
+    ]);
+    const unshared = await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(unshared.status, 200, JSON.stringify(unshared.body).slice(0, 200));
+    assert.equal(unshared.body.data.topic.visibility, 'private');
+    releaseBridge();
+    const res = await pending;
+    assert.equal(res.status, 403, JSON.stringify(res.body).slice(0, 240));
+    assert.equal(res.body.code, 'TOPIC_ACCESS_REVOKED');
+    assert.equal(res.body.data, undefined, '撤回后绝不返回生成正文/模板');
+    assert.equal(res.text.includes('AI拆解·'), false);
+    assert.equal(JSON.stringify(res.body).includes('body_md'), false);
+    const ownerTpls = await owner.request('/api/marketing/templates');
+    const peerTpls = await peer.request('/api/marketing/templates');
+    assert.equal((ownerTpls.body.data.items || []).some((item) => item.source_asset === `topic:${topicId}`), false, '失败请求不得留下新模板');
+    assert.equal((peerTpls.body.data.items || []).some((item) => item.source_asset === `topic:${topicId}`), false);
+    const again = await peer.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(again.status, 403, '撤回后该同事后续请求 403');
+    assert.equal(generateCalls >= 1, true);
+  } finally {
+    releaseBridge();
+    await srv.close();
+  }
+});

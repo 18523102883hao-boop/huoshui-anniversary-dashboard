@@ -14,7 +14,7 @@ import {
   canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor, isAdminActor,
   resolveWebRole, mustChangePasswordBeforeUse, canUseMarketingCenter, canAccessSocialMediaConsole, canEditMarketingLibrary,
   resolveManagerDepartment, parseManagerDepartments, departmentLabel, isMarketingActor,
-  canAccessCrmPool, canAccessAssessment, isManagerActor
+  canAccessCrmPool, canAccessAssessment, canAccessReport, isManagerActor
 } from './rbac-core.mjs';
 import { createMarketingStore } from './marketing-store.mjs';
 import {
@@ -514,14 +514,14 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     return actor;
   }
-  /** 业绩上报接口允许完整业务会话或企微免登 report_only 会话访问 */
+  /** 业绩上报接口允许完整业务会话或企微免登 report_only 会话访问（N9：独立 canAccessReport，不被体测能力连带拒绝） */
   async function resolveReportActor(request, response) {
     const actor = await resolveActor(request, response, { fresh: true, allowReportOnly: true });
     if (actor.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY) {
       return actor;
     }
-    if (!canUseBusinessModules(actor)) {
-      throw new StoreError('FORBIDDEN', '当前账号无权访问该业务模块', 403);
+    if (!canAccessReport(actor)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权访问业绩上报', 403);
     }
     if (mustChangePasswordBeforeUse(actor)) {
       throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
@@ -784,7 +784,8 @@ export function createHandler({ store, initError = null, config = {} }) {
       accountRole: actor.accountRole || actor.role || '',
       capabilities: {
         crmPool: canAccessCrmPool(actor),
-        assessment: canAccessAssessment(actor)
+        assessment: canAccessAssessment(actor),
+        report: canAccessReport(actor)
       },
       authScope: actor.authScope === WECOM_AUTH_SCOPE_REPORT_ONLY ? WECOM_AUTH_SCOPE_REPORT_ONLY : 'full'
     };
@@ -859,7 +860,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       phone: actor.phone, disabled: false, tokenVersion, isDefaultPassword
     });
     if (payload.report === true && isWecomUserAgent(request.headers['user-agent']) &&
-        canUseBusinessModules(actor)) {
+        canAccessReport(actor)) {
       const token = makeSessionV2({
         user: actor, tokenVersion, authScope: WECOM_AUTH_SCOPE_REPORT_ONLY,
         secret, now: nowFn(), persistentReport: true
@@ -2527,22 +2528,21 @@ export function createHandler({ store, initError = null, config = {} }) {
       status: 'active'
     }, { existing: existingTemplate || null, actor, nowMs, visibility: templateVisibility, ownerId: templateOwner });
 
-    if (existingTemplate) {
-      const template = await marketingStore.updateTemplate(existingTemplate.id, validated);
-      return breakdownResponse(decorateTemplateForActor(actor, template, { ...topic, visibility: templateVisibility }), { updated: true, warning });
+    // N11：在同一事务/存储原子操作内先 FOR UPDATE 锁定关联选题并复核最新 visibility/owner，
+    // 撤回为私有后非 admin/归属人直接 403 TOPIC_ACCESS_REVOKED（不写库、不返回生成正文）；
+    // 若仍有权且选题当前已私有，则按当前归属人与 visibility='private' 写入，绝不写过期 team。
+    const templateId = existingTemplate?.id || `ml_ai_${createHash('sha256').update(String(topic.id)).digest('hex')}`;
+    const saved = await marketingStore.saveBreakdownTemplate({
+      topicId: topic.id,
+      templateId,
+      template: { ...validated, created_at: existingTemplate?.created_at || nowIso },
+      actor: { id: actor.id, role: actor.role, department: crmActorDepartment(actor) || actor.department || '', isAdmin: isAdminActor(actor), isManager: isManagerActor(actor) }
+    });
+    if (!saved || !saved.template) {
+      throw new StoreError('UPSTREAM_UNAVAILABLE', 'AI 拆解保存服务响应异常，请稍后再试', 502);
     }
-
-    // Existing template PK is the cross-process arbiter. Legacy IDs and duplicate rows stay intact.
-    const id = `ml_ai_${createHash('sha256').update(String(topic.id)).digest('hex')}`;
-    try {
-      const template = await marketingStore.createTemplate({ ...validated, id, created_at: nowIso });
-      return breakdownResponse(decorateTemplateForActor(actor, template, { ...topic, visibility: templateVisibility }), { warning });
-    } catch (error) {
-      if (error?.code !== 'CONFLICT') throw error;
-      const winner = await marketingStore.getTemplate(id);
-      if (!findAiTemplateForTopic([winner], topic.id)) throw error;
-      return breakdownResponse(decorateTemplateForActor(actor, winner, { ...topic, visibility: templateVisibility }));
-    }
+    const latestTopic = saved.topic || topic;
+    return breakdownResponse(decorateTemplateForActor(actor, saved.template, latestTopic), { updated: saved.created !== true, warning });
   }
 
   /**
@@ -2662,10 +2662,53 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (phone && crmStaffDepartments.has(phone)) return crmStaffDepartments.get(phone);
     return ['huiji', 'yongxun'].includes(entry.department) ? entry.department : '';
   }
-  function crmActiveStaffDirectory() {
-    return crmStaffDirectory
-      .map((entry) => ({ ...entry, department: crmStaffEntryDepartment(entry) }))
-      .filter((entry) => Boolean(entry.department));
+  /**
+   * N5：可信员工目录仅作为候选清单；每次构建可转交目录/校验接收人时，必须回到权威登录账号库二次核验：
+   * 账号真实存在（exists === true）、未停用（disabled !== true）、当前仍具备 CRM 权限，且经理仅可指向本部门在职员工。
+   * 账号库不可用或查无此人均按不可转交处理（失败关闭），拒绝不存在/已停用/无权账号。
+   */
+  async function crmVerifyStaffEntry(entry) {
+    let state = null;
+    try {
+      state = await requireStore().getSessionState(entry.id);
+    } catch (error) {
+      if (error instanceof StoreError && error.code === 'NOT_CONFIGURED') throw error;
+      return null;
+    }
+    if (!state || state.exists !== true || state.disabled === true) return null;
+    const role = (state.isAdmin === true || state.role === 'admin') ? 'admin'
+      : ((state.isManager === true || state.role === 'manager') ? 'manager'
+        : (state.role === 'coach' ? 'coach' : String(state.role || '')));
+    const phone = normalizeCrmPhone(state.phone || entry.phone || '');
+    const permissionActor = {
+      role, isAdmin: role === 'admin', isManager: role === 'manager',
+      accountRole: String(state.accountRole || state.role || ''), rawRole: String(state.accountRole || state.role || ''),
+      webRole: String(state.webRole || '')
+    };
+    if (!canAccessCrmPool(permissionActor)) return null;
+    const department = role === 'admin' ? 'admin'
+      : role === 'manager' ? crmManagerDepartmentOfPhone(phone)
+        : crmStaffEntryDepartment({ ...entry, role, phone });
+    if (!['huiji', 'yongxun', 'admin'].includes(department)) return null;
+    return {
+      id: entry.id,
+      name: String(state.name || entry.name || entry.id).trim().slice(0, 80) || entry.id,
+      phone, role, department, active: true
+    };
+  }
+  async function crmActiveStaffDirectory() {
+    const verified = [];
+    for (const entry of crmStaffDirectory) {
+      const row = await crmVerifyStaffEntry(entry);
+      if (row) verified.push(row);
+    }
+    return verified;
+  }
+  /** N1：经理限本部门数组；总监/归属人本人不限部门（null）；教练动作由归属人校验约束 */
+  function crmAllowedDepartmentsForActor(actor) {
+    if (!actor || isAdminActor(actor)) return null;
+    if (isManagerActor(actor)) return [crmRequireActorDepartment(actor)];
+    return null;
   }
   function crmActorDepartment(actor) {
     if (!actor) return '';
@@ -2733,9 +2776,14 @@ export function createHandler({ store, initError = null, config = {} }) {
     return { ...dto, ...block };
   }
   function crmPagingFromQuery(searchParams) {
-    const rawPage = Number(searchParams.get('page'));
+    const pageParam = searchParams.get('page');
+    let page = 1;
+    if (pageParam !== null && String(pageParam).trim() !== '') {
+      const rawPage = Number(pageParam);
+      if (!Number.isInteger(rawPage) || rawPage < 1 || rawPage > 10000) throw crmPoolError('INVALID_PAGE');
+      page = rawPage;
+    }
     const rawSize = Number(searchParams.get('pageSize') ?? searchParams.get('page_size'));
-    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
     const pageSize = Number.isFinite(rawSize) && rawSize >= 1 ? Math.min(50, Math.floor(rawSize)) : 30;
     const source = String(searchParams.get('source') || '').trim().slice(0, 40);
     const search = String(searchParams.get('search') || '').trim().slice(0, 50);
@@ -2747,15 +2795,17 @@ export function createHandler({ store, initError = null, config = {} }) {
     const nowIso = isoFromMs(nowMs);
     const today = crmShanghaiDate(nowMs);
     const actorStats = await crmActorClaimStats(actor, nowMs);
-    const ownPage = await crmPoolStore.listPage({ status: 'all', ownerId: actor.id, pageSize: 100, now: nowIso });
-    const myLeads = ownPage.items
-      .filter((lead) => lead.owner_id === actor.id && lead.pool_status !== 'pool')
+    // N7：在库 claimed 与历史已流转（converted/invalid_stopped）分开查询，当前在库最多 20 条全量返回永不截断
+    const claimedPage = await crmPoolStore.listPage({ status: 'claimed', ownerId: actor.id, page: 1, pageSize: 100, now: nowIso });
+    const myLeads = claimedPage.items
+      .filter((lead) => lead.owner_id === actor.id && lead.pool_status === 'claimed')
       .map((lead) => toOwnedLeadDto(lead, { nowMs, followups: [] }))
-      .sort((a, b) => (a.pool_status === 'claimed' ? 0 : 1) - (b.pool_status === 'claimed' ? 0 : 1)
-        || String(a.next_followup_at || '9999').localeCompare(String(b.next_followup_at || '9999')));
+      .sort((a, b) => String(a.next_followup_at || '9999').localeCompare(String(b.next_followup_at || '9999')));
+    const historyPage = await crmPoolStore.listPage({ status: 'history', ownerId: actor.id, page: 1, pageSize: 30, now: nowIso });
+    const myHistory = historyPage.items.map((lead) => toOwnedLeadDto(lead, { nowMs, followups: [] }));
     const poolPage = await crmPoolStore.listPage({ status: 'pool', page: 1, pageSize: 30, actorId: actor.id, now: nowIso });
     const poolLeads = poolPage.items.map((lead) => crmPoolItemView(lead, { actorId: actor.id, nowMs, actorStats }));
-    const activeMine = myLeads.filter((lead) => lead.pool_status === 'claimed');
+    const activeMine = myLeads;
     const todayFollowupIds = activeMine.filter((lead) => lead.next_followup_at && crmShanghaiDate(lead.next_followup_at) <= today).map((lead) => lead.id);
     const todayAppointmentIds = activeMine.filter((lead) => lead.appointment_at && crmShanghaiDate(lead.appointment_at) === today).map((lead) => lead.id);
     const overdueLeadIds = activeMine.filter((lead) => overdueKindOf(lead, nowMs)).map((lead) => lead.id);
@@ -2770,6 +2820,8 @@ export function createHandler({ store, initError = null, config = {} }) {
       pool: poolLeads,
       poolPaging: { page: poolPage.page, pageSize: poolPage.pageSize, total: poolPage.total, hasMore: poolPage.hasMore, source: '', search: '' },
       myLeads,
+      myHistory,
+      myHistoryPaging: { page: historyPage.page, pageSize: historyPage.pageSize, total: historyPage.total, hasMore: historyPage.hasMore },
       todayFollowupIds,
       todayAppointmentIds,
       overdueLeadIds,
@@ -2786,7 +2838,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     const nowMs = nowFn();
     const nowIso = isoFromMs(nowMs);
     const paging = crmPagingFromQuery(searchParams);
-    if (!['pool', 'claimed', 'converted', 'invalid_stopped'].includes(paging.status)) {
+    if (!['pool', 'claimed', 'converted', 'invalid_stopped', 'history'].includes(paging.status)) {
       throw crmPoolError('INVALID_RESOURCE', 'status');
     }
     const actorStats = await crmActorClaimStats(actor, nowMs);
@@ -2814,14 +2866,15 @@ export function createHandler({ store, initError = null, config = {} }) {
     const nowMs = nowFn();
     const nowIso = isoFromMs(nowMs);
     const admin = isAdminActor(actor);
+    const canImport = admin;
     const dept = admin ? '' : crmActorDepartment(actor);
-    const directory = crmActiveStaffDirectory();
+    const directory = await crmActiveStaffDirectory();
     const selfEntry = { id: actor.id, name: actor.name, role: actor.role, department: admin ? 'admin' : dept };
     const scopedStaff = (admin ? directory : directory.filter((entry) => entry.department === dept))
       .filter((entry) => entry.id !== actor.id);
     const staffForActor = [selfEntry, ...scopedStaff];
     const ownerIds = admin ? null : [...new Set(staffForActor.map((entry) => entry.id))];
-    const aggregate = await crmPoolStore.aggregate({ department: dept, ownerIds, now: nowIso });
+    const aggregate = await crmPoolStore.aggregate({ department: dept, ownerIds, now: nowIso, canImport });
     const activePage = await crmPoolStore.listPage({
       status: 'active', department: dept, page: 1, pageSize: 50, now: nowIso
     });
@@ -2839,16 +2892,31 @@ export function createHandler({ store, initError = null, config = {} }) {
       dialPolicy: { ...crmDialPolicy },
       limits: { capacity: CRM_POOL_LIMIT, globalCooldownDays: 3, originalClaimerDays: 7, firstFollowupHours: 24, staleFollowupDays: 7 },
       ...aggregate,
+      // N6：导入批次明细仅总监（canImport）可见；经理概览彻底剪裁为空数组
+      batches: canImport ? (Array.isArray(aggregate.batches) ? aggregate.batches : []) : [],
       generated_at: aggregate.generated_at || nowIso,
       staff: staffForActor.map((entry) => ({ id: entry.id, name: entry.name, department: entry.department, role: entry.role })),
       activeLeads, activeTotal: activePage.total,
       scope: { department: admin ? 'all' : dept, departmentLabel: admin ? '全馆' : departmentLabel(dept), staff_count: staffForActor.length, active_total: activePage.total }
     };
   }
-  async function crmLeadDetailForActor(actor, leadId) {
+  function crmBoundedDetailPaging(searchParams, name) {
+    const raw = searchParams?.get ? searchParams.get(name) : null;
+    if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num < 0 || num > 100000) return null;
+    return num;
+  }
+  async function crmLeadDetailForActor(actor, leadId, { searchParams = null } = {}) {
     const nowMs = nowFn();
     const nowIso = isoFromMs(nowMs);
-    const detail = await crmPoolStore.getLeadDetail({ leadId, actorId: actor.id, now: nowIso });
+    const followupLimit = crmBoundedDetailPaging(searchParams, 'followupLimit') ?? 50;
+    const followupOffset = crmBoundedDetailPaging(searchParams, 'followupOffset') ?? 0;
+    const logLimit = crmBoundedDetailPaging(searchParams, 'logLimit') ?? 50;
+    const logOffset = crmBoundedDetailPaging(searchParams, 'logOffset') ?? 0;
+    const detail = await crmPoolStore.getLeadDetail({
+      leadId, actorId: actor.id, now: nowIso, followupLimit, followupOffset, logLimit, logOffset
+    });
     const lead = detail?.lead;
     if (!lead) throw crmPoolError('LEAD_NOT_FOUND');
     const isOwner = Boolean(lead.owner_id) && String(lead.owner_id) === String(actor.id);
@@ -2859,7 +2927,8 @@ export function createHandler({ store, initError = null, config = {} }) {
       const block = crmClaimBlockFor(lead, { originalBlocked, nowMs, held: actorStats.held, overdueBlocked: actorStats.overdueBlocked });
       return {
         lead: { ...dto, ...block },
-        masked: true, followups: [],
+        masked: true, followups: [], followups_total: 0, followups_has_more: false,
+        logs: [], logs_total: 0, logs_has_more: false,
         dialPolicy: { ...crmDialPolicy },
         permissions: {
           is_owner: false, can_view_phone: false, can_followup: false, can_convert: false, can_manage_lead: false,
@@ -2878,8 +2947,14 @@ export function createHandler({ store, initError = null, config = {} }) {
     const dto = toOwnedLeadDto(lead, { nowMs, followups: detail.followups || [] });
     const followups = (dto.followups || []).map(toFollowupDto);
     delete dto.followups;
+    const logs = Array.isArray(detail.logs) ? detail.logs : [];
     return {
-      lead: dto, followups, masked: false,
+      lead: dto, followups,
+      followups_total: Number(detail.followups_total) || followups.length,
+      followups_has_more: detail.followups_has_more === true,
+      logs, logs_total: Number(detail.logs_total) || logs.length,
+      logs_has_more: detail.logs_has_more === true,
+      masked: false,
       dialPolicy: { ...crmDialPolicy },
       permissions: {
         is_owner: isOwner, can_view_phone: true,
@@ -2890,14 +2965,14 @@ export function createHandler({ store, initError = null, config = {} }) {
       }
     };
   }
-  async function crmWriteLeadResponse(actor, leadId, extra = {}) {
-    const detail = await crmLeadDetailForActor(actor, leadId);
-    return { ...detail, ...extra };
+  /** N4：全部写动作只返回最小确认载荷（绝不含客户明文姓名/手机号或详情）；前端写成功后经受控 GET 详情刷新 */
+  function crmWriteAck(action, leadId, extra = {}) {
+    return { ok: true, action, leadId: String(leadId), ...extra };
   }
-  function crmResolveTransferTarget(actor, payload) {
+  async function crmResolveTransferTarget(actor, payload) {
     const { targetOwnerId } = validateTransferPayload(payload, actor);
     const targetId = String(targetOwnerId || '').trim();
-    const directory = crmActiveStaffDirectory();
+    const directory = await crmActiveStaffDirectory();
     const entry = directory.find((item) => item.id === targetId);
     if (!entry) throw crmPoolError('TARGET_NOT_ELIGIBLE', 'toOwnerId');
     if (!isAdminActor(actor)) {
@@ -2941,10 +3016,22 @@ export function createHandler({ store, initError = null, config = {} }) {
       tableCounts: counts
     };
   }
+  function crmImportCandidates(rawReport) {
+    const phones = new Set();
+    const orderKeys = new Set();
+    for (const lead of (rawReport?.leads || [])) {
+      if (lead?.phone) phones.add(String(lead.phone));
+      for (const order of (lead?.orders || [])) {
+        if (order?.dedupe_key) orderKeys.add(String(order.dedupe_key));
+      }
+    }
+    return { phones: [...phones], orderKeys: [...orderKeys] };
+  }
   async function crmImportPrecheck(actor, payload) {
     const { batchId, sourceName, rows } = parseImportFixtureRequest(payload);
-    const context = await crmPoolStore.importContext();
     const rawReport = processImportRows(rows, { batchId, sourceName });
+    // N7：仅按本批候选手机号/订单去重键做精准定向查询，绝不整表拉取历史订单
+    const context = await crmPoolStore.importContext(crmImportCandidates(rawReport));
     const report = processImportRows(rows, {
       batchId, sourceName,
       existingLeadPhones: new Set(context.phones || []),
@@ -2955,11 +3042,11 @@ export function createHandler({ store, initError = null, config = {} }) {
   }
   async function crmImportCommit(actor, payload) {
     const { fixture, batchId, sourceName, rows } = parseImportFixtureRequest(payload);
-    const context = await crmPoolStore.importContext();
-    const status = crmImportBatchStatusFromBatches(context.batches, batchId);
-    if (status === 'rolled_back') throw crmPoolError('BATCH_ROLLED_BACK');
     const rawReport = processImportRows(rows, { batchId, sourceName });
     if (!rawReport.leads.length) throw crmPoolError('EMPTY_IMPORT_BATCH');
+    const context = await crmPoolStore.importContext(crmImportCandidates(rawReport));
+    const status = crmImportBatchStatusFromBatches(context.batches, batchId);
+    if (status === 'rolled_back') throw crmPoolError('BATCH_ROLLED_BACK');
     const fingerprint = computeCrmImportFingerprint(rawReport);
     const existingImport = (context.batches || []).find((batch) => batch.action === 'import_batch' && batch.batch_id === batchId);
     if (existingImport) {
@@ -2981,31 +3068,36 @@ export function createHandler({ store, initError = null, config = {} }) {
     const insertedLeads = Number(result.insertedLeads) || 0;
     const insertedOrders = Number(result.insertedOrders) || 0;
     const summary = result.summary || {};
-    const tableCounts = result.tableCounts || {};
     const batchCounts = result.batchCounts || { leads: 0, orders: 0 };
-    const actualAddedLeads = Number(tableCounts.leadsAfter) - Number(tableCounts.leadsBefore);
-    const actualAddedOrders = Number(tableCounts.ordersAfter) - Number(tableCounts.ordersBefore);
-    const expectedLeads = idempotent ? 0 : insertedLeads;
-    const expectedOrders = idempotent ? 0 : insertedOrders;
-    const reconcileOk = actualAddedLeads === expectedLeads && actualAddedOrders === expectedOrders
-      && Number(batchCounts.leads) === Number(idempotent ? summary.leads : insertedLeads)
-      && Number(batchCounts.orders) === Number(idempotent ? summary.orders : insertedOrders)
-      && (idempotent ? (insertedLeads === 0 && insertedOrders === 0) : true);
+    const batchLeads = Number(batchCounts.leads) || 0;
+    const batchOrders = Number(batchCounts.orders) || 0;
+    const recordedLeads = Number(summary.leads) || 0;
+    const recordedOrders = Number(summary.orders) || 0;
+    // N3：纯事务内批次级对账——本批归属记录（batchCounts）对比批次导入记录（summary）与本次实写计数，不做全表跨快照差值
+    const expectedLeads = idempotent ? recordedLeads : insertedLeads;
+    const expectedOrders = idempotent ? recordedOrders : insertedOrders;
+    const reconcileOk = batchLeads === expectedLeads && batchOrders === expectedOrders
+      && (idempotent
+        ? (insertedLeads === 0 && insertedOrders === 0)
+        : (recordedLeads === insertedLeads && recordedOrders === insertedOrders));
+    const before = idempotent ? { leads: batchLeads, orders: batchOrders } : { leads: 0, orders: 0 };
+    const after = { leads: batchLeads, orders: batchOrders };
     const viewReport = idempotent
       ? {
           ...rawReport, batchId, sourceName,
-          mergedLeadCount: Number(summary.leads) || 0, mergedOrderCount: Number(summary.orders) || 0,
+          mergedLeadCount: recordedLeads, mergedOrderCount: recordedOrders,
           existingPoolLeadsSkipped: 0, existingOrdersSkipped: 0
         }
       : report;
     return {
       batchId, idempotent, insertedLeads, insertedOrders,
-      report: crmImportReportView(viewReport, idempotent ? 'already_imported' : status, tableCounts, { fingerprint: result.fingerprint || fingerprint }),
-      before: { leads: Number(tableCounts.leadsBefore) || 0, orders: Number(tableCounts.ordersBefore) || 0 },
-      after: { leads: Number(tableCounts.leadsAfter) || 0, orders: Number(tableCounts.ordersAfter) || 0 },
+      report: crmImportReportView(viewReport, idempotent ? 'already_imported' : status, after, { fingerprint: result.fingerprint || fingerprint }),
+      before,
+      after,
       reconcile: {
-        ok: reconcileOk, idempotent, expectedLeads, expectedOrders, actualAddedLeads, actualAddedOrders,
-        batchCounts: { leads: Number(batchCounts.leads) || 0, orders: Number(batchCounts.orders) || 0 }
+        ok: reconcileOk, idempotent, expectedLeads, expectedOrders,
+        batchCounts: { leads: batchLeads, orders: batchOrders },
+        recordedCounts: { leads: recordedLeads, orders: recordedOrders }
       },
       summary, fingerprint: result.fingerprint || fingerprint
     };
@@ -3039,6 +3131,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!owner || owner === 'system') throw crmPoolError('INVALID_ACTOR');
     const nowIso = isoFromMs(nowMs);
     const note = String(payload?.note ?? (action === 'transfer' ? '主管批量转交' : '离职/调岗批量回池')).trim().slice(0, 500);
+    let expectedLeadIds = null;
     if (!isAdminActor(actor)) {
       const actorDept = crmRequireActorDepartment(actor);
       // 经理批量操作仅限本部门客户：先检查源归属人名下全部在库客户部门（只读分页，不越过部门隔离）
@@ -3046,19 +3139,23 @@ export function createHandler({ store, initError = null, config = {} }) {
       if ((owned.items || []).some((lead) => String(lead.department || '') !== actorDept)) {
         throw crmPoolError('CROSS_DEPARTMENT');
       }
+      // N1：把前置检查看到的客户清单带入事务，锁后若任一客户已跨部转出/变更归属立即 403 且整批不落库
+      expectedLeadIds = (owned.items || []).map((lead) => String(lead.id));
     }
     if (action === 'transfer') {
-      const target = crmResolveTransferTarget(actor, payload);
+      const target = await crmResolveTransferTarget(actor, payload);
       if (target.targetOwnerId === owner) throw crmPoolError('TRANSFER_TO_SELF');
       const result = await crmPoolStore.ownerTransferAll({
         ownerId: owner, toOwnerId: target.targetOwnerId, toOwnerName: target.targetOwnerName,
         toOwnerDepartment: target.targetOwnerDepartment, actorId: actor.id, actorName: actor.name,
-        note: note || '主管批量转交', now: nowIso
+        note: note || '主管批量转交', now: nowIso,
+        allowedDepartments: crmAllowedDepartmentsForActor(actor), expectedLeadIds
       });
       return { ...result, action: 'transfer' };
     }
     const result = await crmPoolStore.ownerReturnAll({
-      ownerId: owner, actorId: actor.id, actorName: actor.name, note, now: nowIso
+      ownerId: owner, actorId: actor.id, actorName: actor.name, note, now: nowIso,
+      allowedDepartments: crmAllowedDepartmentsForActor(actor), expectedLeadIds
     });
     return { ...result, action: 'admin_return' };
   }
@@ -3461,7 +3558,9 @@ export function createHandler({ store, initError = null, config = {} }) {
         if (path === '/api/crm-pool/admin/recycle' && method === 'POST') {
           const actor = await resolveCrmPoolActor(request, response, { managerOnly: true });
           const department = isAdminActor(actor) ? '' : crmRequireActorDepartment(actor);
-          return ok(response, await crmPoolStore.recycleLeads({ now: crmNowIso(), department }));
+          return ok(response, await crmPoolStore.recycleLeads({
+            now: crmNowIso(), department, allowedDepartments: crmAllowedDepartmentsForActor(actor)
+          }));
         }
         const crmLeadMatch = path.match(/^\/api\/crm-pool\/leads\/([^/]+)(?:\/(claim|followups|appointment|return|stop|convert|transfer|admin-return))?$/);
         if (crmLeadMatch) {
@@ -3469,7 +3568,7 @@ export function createHandler({ store, initError = null, config = {} }) {
           const actionPath = crmLeadMatch[2] || '';
           if (!actionPath && method === 'GET') {
             const actor = await resolveCrmPoolActor(request, response);
-            return ok(response, await crmLeadDetailForActor(actor, leadId));
+            return ok(response, await crmLeadDetailForActor(actor, leadId, { searchParams: url.searchParams }));
           }
           if (actionPath === 'claim' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true });
@@ -3477,7 +3576,7 @@ export function createHandler({ store, initError = null, config = {} }) {
             await crmPoolStore.claimLead({
               leadId, actorId: actor.id, actorName: actor.name, department, now: crmNowIso()
             });
-            return ok(response, await crmWriteLeadResponse(actor, leadId));
+            return ok(response, crmWriteAck('claim', leadId, { pool_status: 'claimed' }));
           }
           if (actionPath === 'followups' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true });
@@ -3486,7 +3585,9 @@ export function createHandler({ store, initError = null, config = {} }) {
             const validated = validateFollowupPayload(payload, { nowMs: toMs(nowIso) });
             const followupId = `cpf_${randomUUID().replaceAll('-', '')}`;
             const result = await crmPoolStore.createFollowup({ id: followupId, leadId, actorId: actor.id, actorName: actor.name, ...validated, now: nowIso });
-            return ok(response, await crmWriteLeadResponse(actor, leadId, { followup: toFollowupDto(result.followup) }));
+            return ok(response, crmWriteAck('followup', leadId, {
+              followupId: result.followup?.id || followupId, kind: result.followup?.kind || 'followup'
+            }));
           }
           if (actionPath === 'appointment' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true });
@@ -3495,40 +3596,54 @@ export function createHandler({ store, initError = null, config = {} }) {
             const validated = validateFollowupPayload({ ...(payload && typeof payload === 'object' ? payload : {}), kind: 'appointment', result: '' }, { nowMs: toMs(nowIso) });
             const followupId = `cpf_${randomUUID().replaceAll('-', '')}`;
             const result = await crmPoolStore.createFollowup({ id: followupId, leadId, actorId: actor.id, actorName: actor.name, ...validated, now: nowIso });
-            return ok(response, await crmWriteLeadResponse(actor, leadId, { followup: toFollowupDto(result.followup) }));
+            return ok(response, crmWriteAck('appointment', leadId, {
+              followupId: result.followup?.id || followupId, kind: 'appointment'
+            }));
           }
           if (actionPath === 'return' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true });
             const payload = await body(request);
             const reason = validateReturnReason(payload?.reason);
-            await crmPoolStore.leadAction({ action: 'return', leadId, actorId: actor.id, actorName: actor.name, payload: { reason }, now: crmNowIso() });
-            // 写入后按实际状态映射：退回后已回到公海，仅返回脱敏公海 DTO
-            return ok(response, await crmWriteLeadResponse(actor, leadId));
+            await crmPoolStore.leadAction({
+              action: 'return', leadId, actorId: actor.id, actorName: actor.name, payload: { reason },
+              now: crmNowIso(), allowedDepartments: crmAllowedDepartmentsForActor(actor)
+            });
+            return ok(response, crmWriteAck('return', leadId, { pool_status: 'pool' }));
           }
           if (actionPath === 'stop' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true });
             const payload = await body(request);
             const reason = validateStopReason(payload?.reason);
-            await crmPoolStore.leadAction({ action: 'stop', leadId, actorId: actor.id, actorName: actor.name, payload: { reason }, now: crmNowIso() });
-            return ok(response, await crmWriteLeadResponse(actor, leadId));
+            await crmPoolStore.leadAction({
+              action: 'stop', leadId, actorId: actor.id, actorName: actor.name, payload: { reason },
+              now: crmNowIso(), allowedDepartments: crmAllowedDepartmentsForActor(actor)
+            });
+            return ok(response, crmWriteAck('stop', leadId, { pool_status: 'invalid_stopped' }));
           }
           if (actionPath === 'convert' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true });
             const payload = await body(request);
             await crmLeadDetailForActor(actor, leadId);
             const note = String(payload?.note ?? '').trim().slice(0, 500);
-            await crmPoolStore.leadAction({ action: 'convert', leadId, actorId: actor.id, actorName: actor.name, payload: { note, supervisor: canManageCrmPoolActor(actor) }, now: crmNowIso() });
-            return ok(response, await crmWriteLeadResponse(actor, leadId));
+            await crmPoolStore.leadAction({
+              action: 'convert', leadId, actorId: actor.id, actorName: actor.name,
+              payload: { note, supervisor: canManageCrmPoolActor(actor) }, now: crmNowIso(),
+              allowedDepartments: crmAllowedDepartmentsForActor(actor)
+            });
+            return ok(response, crmWriteAck('convert', leadId, { pool_status: 'converted' }));
           }
           if (actionPath === 'transfer' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true, managerOnly: true });
             const payload = await body(request);
-            // 先校验当前客户可见范围（经理跨部门 403），再校验可信目录内目标员工
+            // 先校验当前客户可见范围（经理跨部门 403），再校验可信目录内目标员工（权威账号库二次核验）
             await crmLeadDetailForActor(actor, leadId);
-            const target = crmResolveTransferTarget(actor, payload);
+            const target = await crmResolveTransferTarget(actor, payload);
             const note = String(payload?.note ?? '').trim().slice(0, 500);
-            await crmPoolStore.leadAction({ action: 'transfer', leadId, actorId: actor.id, actorName: actor.name, payload: { ...target, note }, now: crmNowIso() });
-            return ok(response, await crmWriteLeadResponse(actor, leadId));
+            await crmPoolStore.leadAction({
+              action: 'transfer', leadId, actorId: actor.id, actorName: actor.name, payload: { ...target, note },
+              now: crmNowIso(), allowedDepartments: crmAllowedDepartmentsForActor(actor)
+            });
+            return ok(response, crmWriteAck('transfer', leadId, { toOwnerId: target.targetOwnerId }));
           }
           if (actionPath === 'admin-return' && method === 'POST') {
             const actor = await resolveCrmPoolActor(request, response, { fresh: true, managerOnly: true });
@@ -3536,9 +3651,10 @@ export function createHandler({ store, initError = null, config = {} }) {
             await crmLeadDetailForActor(actor, leadId);
             await crmPoolStore.leadAction({
               action: 'admin_return', leadId, actorId: actor.id, actorName: actor.name,
-              payload: { reason: '主管回池', note: String(payload?.note ?? '').trim().slice(0, 500) }, now: crmNowIso()
+              payload: { reason: '主管回池', note: String(payload?.note ?? '').trim().slice(0, 500) },
+              now: crmNowIso(), allowedDepartments: crmAllowedDepartmentsForActor(actor)
             });
-            return ok(response, await crmWriteLeadResponse(actor, leadId));
+            return ok(response, crmWriteAck('admin_return', leadId, { pool_status: 'pool' }));
           }
         }
         throw new StoreError('NOT_FOUND', '接口不存在', 404);

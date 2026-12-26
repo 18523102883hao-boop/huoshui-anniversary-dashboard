@@ -255,7 +255,9 @@ test('公海隔离：营销角色 403；公海列表硬脱敏；未领取仅脱�
     const loserClaim = claimA.status === 200 ? claimB : claimA;
     assert.equal(loserClaim.body.code, 'LEAD_ALREADY_CLAIMED');
     assert.equal(JSON.stringify(loserClaim.body).includes('13900020001'), false, '抢单失败不得泄露明文手机号');
-    assert.equal(winnerClaim.body.data.lead.phone, '13900020001');
+    assert.equal(JSON.stringify(winnerClaim.body).includes('13900020001'), false, 'N4 领取写响应不得含明文手机号');
+    assert.equal(winnerClaim.body.data.ok, true);
+    assert.equal(winnerClaim.body.data.lead, undefined);
     // 归属人解锁明文；他人（含同组教练）403；管理员可查看
     const ownerDetail = await winner.request(`/api/crm-pool/leads/${poolItem.id}`);
     assert.equal(ownerDetail.status, 200);
@@ -304,15 +306,20 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
       method: 'POST', body: { result: 'connected', intentLevel: 'high', note: '合成跟进：客户想约周六体验课', nextFollowupAt: '2026-12-27T02:30:00.000Z' }
     });
     assert.equal(follow.status, 200, JSON.stringify(follow.body).slice(0, 200));
-    assert.equal(follow.body.data.followup.result, 'connected');
-    assert.equal(follow.body.data.lead.intent_level, 'high');
-    assert.equal(follow.body.data.lead.first_followup_at, new Date(T0).toISOString());
-    assert.equal(follow.body.data.lead.next_followup_at, '2026-12-27T02:30:00.000Z');
+    assert.equal(JSON.stringify(follow.body).includes('1390002'), false, 'N4 跟进写响应不得含明文手机号/姓名');
+    const afterFollow = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
+    assert.equal(afterFollow.status, 200);
+    assert.equal(afterFollow.body.data.lead.intent_level, 'high');
+    assert.equal(afterFollow.body.data.lead.first_followup_at, new Date(T0).toISOString());
+    assert.equal(afterFollow.body.data.lead.next_followup_at, '2026-12-27T02:30:00.000Z');
+    assert.equal(afterFollow.body.data.followups[0].result, 'connected');
     assert.equal((await coachB.request(`/api/crm-pool/leads/${ids[0]}/followups`, { method: 'POST', body: { result: 'no_answer' } })).status, 403);
     const appt = await coachA.request(`/api/crm-pool/leads/${ids[0]}/appointment`, { method: 'POST', body: { appointmentAt: '2026-12-28T07:00:00.000Z', appointmentNote: '亲子体验课，提前 10 分钟到前台' } });
     assert.equal(appt.status, 200, JSON.stringify(appt.body).slice(0, 200));
-    assert.equal(appt.body.data.lead.appointment_at, '2026-12-28T07:00:00.000Z');
-    assert.equal(appt.body.data.followup.kind, 'appointment');
+    assert.equal(JSON.stringify(appt.body).includes('1390002'), false, 'N4 预约写响应不得含明文手机号/姓名');
+    const afterAppt = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
+    assert.equal(afterAppt.body.data.lead.appointment_at, '2026-12-28T07:00:00.000Z');
+    assert.equal(afterAppt.body.data.followups.some((item) => item.kind === 'appointment'), true);
     const detail1 = await coachA.request(`/api/crm-pool/leads/${ids[0]}`);
     assert.equal(detail1.body.data.followups.length, 2, '跟进+预约两条留痕');
     assert.equal((await coachA.request(`/api/crm-pool/leads/${ids[0]}/appointment`, { method: 'POST', body: {} })).status, 400);
@@ -324,8 +331,9 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     assert.equal((await claim(coachA, ids[1])).status, 200);
     const invalidFollow = await coachA.request(`/api/crm-pool/leads/${ids[1]}/followups`, { method: 'POST', body: { result: 'invalid_number', note: '空号' } });
     assert.equal(invalidFollow.status, 200);
-    assert.equal(invalidFollow.body.data.lead.pool_status, 'invalid_stopped');
-    assert.equal(invalidFollow.body.data.lead.frozen_reason, '空号');
+    const invalidDetail = await coachA.request(`/api/crm-pool/leads/${ids[1]}`);
+    assert.equal(invalidDetail.body.data.lead.pool_status, 'invalid_stopped');
+    assert.equal(invalidDetail.body.data.lead.frozen_reason, '空号');
     assert.equal((await coachA.request('/api/crm-pool/bootstrap')).body.data.capacity.held, 0, '停联后释放库容');
     assert.equal((await coachA.request(`/api/crm-pool/leads/${ids[1]}/followups`, { method: 'POST', body: { result: 'connected' } })).status, 409);
     assert.equal((await coachA.request(`/api/crm-pool/leads/${ids[1]}/return`, { method: 'POST', body: { reason: '未接通' } })).status, 409);
@@ -334,8 +342,10 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     assert.equal(stopDirect.status, 200);
     const stopRes = await coachA.request(`/api/crm-pool/leads/${ids[2]}/stop`, { method: 'POST', body: { reason: '主动停联' } });
     assert.equal(stopRes.status, 200);
-    assert.equal(stopRes.body.data.lead.pool_status, 'invalid_stopped');
-    assert.equal(stopRes.body.data.lead.frozen_reason, '主动停联');
+    assert.equal(JSON.stringify(stopRes.body).includes('1390002'), false, 'N4 停联写响应不得含明文手机号/姓名');
+    const stopDetail = await coachA.request(`/api/crm-pool/leads/${ids[2]}`);
+    assert.equal(stopDetail.body.data.lead.pool_status, 'invalid_stopped');
+    assert.equal(stopDetail.body.data.lead.frozen_reason, '主动停联');
     // 主动停联的客户不会重新出现在任何公海列表
     assert.equal((await coachA.request('/api/crm-pool/bootstrap')).body.data.pool.some((item) => item.id === ids[1] || item.id === ids[2]), false);
 
@@ -343,7 +353,9 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     assert.equal((await claim(coachA, ids[3])).status, 200);
     const convert = await coachA.request(`/api/crm-pool/leads/${ids[3]}/convert`, { method: 'POST', body: { note: '合成成交：亲子年卡' } });
     assert.equal(convert.status, 200);
-    assert.equal(convert.body.data.lead.pool_status, 'converted');
+    assert.equal(JSON.stringify(convert.body).includes('1390002'), false, 'N4 成交写响应不得含明文手机号/姓名');
+    const convertDetail = await coachA.request(`/api/crm-pool/leads/${ids[3]}`);
+    assert.equal(convertDetail.body.data.lead.pool_status, 'converted');
     assert.equal((await coachA.request('/api/crm-pool/bootstrap')).body.data.capacity.held, 0, '成交后释放库容');
     assert.equal((await coachA.request(`/api/crm-pool/leads/${ids[3]}/convert`, { method: 'POST', body: {} })).status, 409);
     assert.equal((await coachB.request(`/api/crm-pool/leads/${ids[3]}`)).status, 403);
@@ -355,12 +367,14 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     assert.equal(badReturn.body.code, 'INVALID_REASON');
     const returned = await coachA.request(`/api/crm-pool/leads/${ids[4]}/return`, { method: 'POST', body: { reason: '暂无意向' } });
     assert.equal(returned.status, 200);
-    assert.equal(returned.body.data.lead.pool_status, 'pool');
-    assert.equal(returned.body.data.masked, true);
-    assert.equal(returned.body.data.lead.phone, undefined);
-    assert.equal(returned.body.data.lead.name, undefined);
     assert.equal(JSON.stringify(returned.body).includes('1390002'), false, '退回响应不得泄露明文手机号');
-    assert.equal(returned.body.data.lead.cooldown_until, new Date(T0 + 3 * 86400000).toISOString());
+    assert.equal(JSON.stringify(returned.body).includes('合成家长'), false, 'N4 退回写响应不得含明文姓名');
+    const returnedDetail = await coachA.request(`/api/crm-pool/leads/${ids[4]}`);
+    assert.equal(returnedDetail.body.data.lead.pool_status, 'pool');
+    assert.equal(returnedDetail.body.data.masked, true);
+    assert.equal(returnedDetail.body.data.lead.phone, undefined);
+    assert.equal(returnedDetail.body.data.lead.name, undefined);
+    assert.equal(returnedDetail.body.data.lead.cooldown_until, new Date(T0 + 3 * 86400000).toISOString());
     // 全局冷却：任何人立即领取都 409 COOLDOWN_ACTIVE
     assert.equal((await claim(coachB, ids[4])).body.code, 'COOLDOWN_ACTIVE');
     assert.equal((await claim(coachA, ids[4])).body.code, 'COOLDOWN_ACTIVE');
@@ -466,11 +480,13 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
       // 单客户转交（admin 执行）：coachA2 → coachB2
       const transferOne = await admin2.request(`/api/crm-pool/leads/${poolIds[2]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b', toOwnerName: '林教练', note: '区域调整' } });
       assert.equal(transferOne.status, 200, JSON.stringify(transferOne.body).slice(0, 200));
-      assert.equal(transferOne.body.data.lead.owner_id, 'demo_coach_b');
-      assert.equal(transferOne.body.data.lead.owner_name, '林教练');
+      assert.equal(JSON.stringify(transferOne.body).includes('1390002'), false, 'N4 转交写响应不得含明文手机号/姓名');
+      assert.equal(transferOne.body.data.toOwnerId, 'demo_coach_b');
       assert.equal((await coachA2.request(`/api/crm-pool/leads/${poolIds[2]}`)).status, 403, '转交后旧人立即撤权');
       const newOwnerDetail = await coachB2.request(`/api/crm-pool/leads/${poolIds[2]}`);
       assert.equal(newOwnerDetail.status, 200);
+      assert.equal(newOwnerDetail.body.data.lead.owner_id, 'demo_coach_b');
+      assert.equal(newOwnerDetail.body.data.lead.owner_name, '林教练');
       assert.equal(newOwnerDetail.body.data.lead.phone.startsWith('1390002'), true);
       assert.equal(newOwnerDetail.body.data.permissions.can_followup, true);
       // M2：会籍经理不可读取/操作泳训经理部门客户；转交目标仅可本部门在职员工
@@ -489,9 +505,11 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
       // 主管单客户回池（管理员对泳训部门客户操作；无冷却，立即回公海）
       const adminReturn = await admin2.request(`/api/crm-pool/leads/${poolIds[2]}/admin-return`, { method: 'POST', body: { note: '客户异议' } });
       assert.equal(adminReturn.status, 200);
-      assert.equal(adminReturn.body.data.lead.pool_status, 'pool');
-      assert.equal(adminReturn.body.data.lead.phone, undefined);
-      assert.equal(adminReturn.body.data.masked, true);
+      assert.equal(JSON.stringify(adminReturn.body).includes('1390002'), false, 'N4 主管回池写响应不得含明文手机号/姓名');
+      const adminReturnDetail = await admin2.request(`/api/crm-pool/leads/${poolIds[2]}`);
+      assert.equal(adminReturnDetail.body.data.lead.pool_status, 'pool');
+      assert.equal(adminReturnDetail.body.data.lead.phone, undefined);
+      assert.equal(adminReturnDetail.body.data.masked, true);
       const adminReturnedLead = srv2.crmPoolStore._db.leads.find((item) => item.id === poolIds[2]);
       assert.equal(adminReturnedLead.cooldown_until, null);
       // 按人员批量回池（离职）：coachB2 名下当前 0 个（刚被回池）；把 ids[3..] 转给 coachB2 再转交全部给 coachC 或回池
