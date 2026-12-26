@@ -1,7 +1,7 @@
 # 经营中枢 S4 全项目 · 隔离开发与交付报告
 
 > **交付日期**：2026-12-21（Asia/Shanghai）  
-> **工作树**：独立开发 worktree（分支 `18523102883hao-boop/dragonfish`）  
+> **工作树**：独立开发 worktree（分支 `18523102883hao-boop/dragonfish`）
 > **基线**：`origin/main` = `490a1abd841b`（与开发起点一致，未推送、未合并、未发布）  
 > **范围声明**：全部改动仅存在于 `operations-console/`；未修改线上数据库、生产配置、既有 Orca 自动化、电视大屏（`tv/`）、企微报单（`report/`、`operations-sync/`、`deploy/report-*`）与体测/CoachMate 模块；未将任何真实数据或密钥外发；未改变旧版业绩看板静态资产与原 CSP。
 

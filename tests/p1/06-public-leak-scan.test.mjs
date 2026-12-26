@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ALLOWED_PLACEHOLDER_PHONES, ALLOWED_TEST_BEARERS, PUBLIC_CLIENT_KEY_ALLOWLIST,
-  PUBLIC_GITHUB_HANDLES, SYNTHETIC_PHONE_FILES, scanRepository, scanText
+  PUBLIC_GITHUB_HANDLES, SYNTHETIC_PHONE_FILES, formatFinding, scanRepository, scanText
 } from '../../scripts/p1/public-leak-scan.mjs';
 import { ROOT } from './helpers.mjs';
 
 /**
  * 交付项 3 回归：PUBLIC 仓防泄露扫描器自检 + 清理治理（历史 .bak-* 不再入库）。
- * 反例字符串在运行时拼接，避免本测试文件自身触发扫描规则。
+ * 反例字符串在运行时拼接，避免本测试文件自身触发扫描规则；扫描器自身不再有整文件豁免。
  */
 
 const joinParts = (...parts) => parts.join('');
@@ -27,10 +28,14 @@ const FAKE_SB_PUBLISHABLE = joinParts('sb_publishable_', 'F'.repeat(16));
 const FAKE_LOCAL_PATH = joinParts('/Us', 'ers/alice/project/app.js');
 const FAKE_INTERNAL_DOC = joinParts('~/.orca/bots/', 'hermes/', 'deliverables/plan.md');
 const FAKE_BACKUP_VOLUME = joinParts('/Volumes/', 'ARCHIVE/backups/glossary.md');
+const FAKE_DOCID_S3 = joinParts('s3_', 'Q'.repeat(30));
+const FAKE_DOCID_ASSIGN = joinParts('docid = ', "'", 'r'.repeat(32), "'");
+const SCANNER_FILE = 'scripts/p1/public-leak-scan.mjs';
+const SCANNER_SOURCE = readFileSync(join(ROOT, SCANNER_FILE), 'utf8');
 
-test('扫描器能拦截四类泄露：手机号、密钥/私钥/JWT/Bearer、本机用户路径、内部文档定位符', () => {
+test('扫描器能拦截泄露：手机号、密钥/私钥/JWT/Bearer、本机用户路径、内部定位符、企微文档定位符', () => {
   const cases = [
-    ['phone', `const phone = '${FAKE_PHONE}';`],
+    ['phone', `const value = '${FAKE_PHONE}';`],
     ['phone', `电话：${FAKE_PHONE} 待核`],
     ['private_key', FAKE_PEM],
     ['jwt', FAKE_JWT],
@@ -42,12 +47,72 @@ test('扫描器能拦截四类泄露：手机号、密钥/私钥/JWT/Bearer、�
     ['secret_prefix', `const key = '${FAKE_SB_SECRET}';`],
     ['local_user_path', `const p = '${FAKE_LOCAL_PATH}';`],
     ['internal_locator', `参考 ${FAKE_INTERNAL_DOC}`],
-    ['internal_locator', `归档 ${FAKE_BACKUP_VOLUME}`]
+    ['internal_locator', `归档 ${FAKE_BACKUP_VOLUME}`],
+    ['wecom_docid', `const DEFAULT_DOCID = '${FAKE_DOCID_S3}'`],
+    ['wecom_docid', FAKE_DOCID_ASSIGN],
+    ['wecom_docid', `DOC_ID: '${'x'.repeat(30)}'`]
   ];
-  for (const [rule, text] of cases) {
-    const findings = scanText('operations-console/src/example.mjs', text);
-    assert.ok(findings.some((f) => f.rule === rule), `规则 ${rule} 必须拦截: ${text}`);
+  for (const [rule, sample] of cases) {
+    const findings = scanText('operations-console/src/example.mjs', sample);
+    assert.ok(findings.some((f) => f.rule === rule), `规则 ${rule} 必须拦截该样本`);
   }
+  // 企微文档定位符规则不误伤：环境变量名引用、合成短测试 ID 不拦截
+  assert.deepEqual(scanText('scripts/example.py', "os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', '')"), []);
+  assert.deepEqual(scanText('tests/example.test.mjs', "docid='synthetic-doc-id'"), []);
+});
+
+test('扫描器无整文件豁免：扫描器源码自身零命中，向扫描器路径注入本机路径/密钥/手机号必须真实命中', () => {
+  // 真实扫描器源码必须可以通过自身全量扫描（规则字面量已用不会自触发的等价写法）
+  assert.deepEqual(scanText(SCANNER_FILE, SCANNER_SOURCE), [], '扫描器自身源码不得豁免且必须零命中');
+
+  // 向扫描器文件注入合成本机路径与密钥样本 → 必须命中（不再因文件名为扫描器而放行）
+  const localInjected = scanText(SCANNER_FILE, `${SCANNER_SOURCE}\nconst p = '${FAKE_LOCAL_PATH}';\n`);
+  assert.ok(localInjected.some((f) => f.rule === 'local_user_path' && f.file === SCANNER_FILE), '注入本机路径必须命中');
+  const secretInjected = scanText(SCANNER_FILE, `${SCANNER_SOURCE}\nconst k = '${FAKE_SK}';\n`);
+  assert.ok(secretInjected.some((f) => f.rule === 'secret_prefix' && f.file === SCANNER_FILE), '注入密钥样本必须命中');
+  const docidInjected = scanText(SCANNER_FILE, `${SCANNER_SOURCE}\nDEFAULT_DOCID = '${FAKE_DOCID_S3}'\n`);
+  assert.ok(docidInjected.some((f) => f.rule === 'wecom_docid' && f.file === SCANNER_FILE), '注入企微文档定位符必须命中');
+  const phoneInjected = scanText(SCANNER_FILE, `${SCANNER_SOURCE}\nconst n = '${FAKE_PHONE}';\n`);
+  assert.ok(phoneInjected.some((f) => f.rule === 'phone' && f.file === SCANNER_FILE), '注入非白名单手机号必须命中');
+});
+
+test('扫描输出脱敏：finding 与 formatFinding 只含规则名/路径/行号/遮盖长度，绝不回显原值或上下文', () => {
+  const secretContext = `保密上文-${FAKE_PHONE}-保密下文`;
+  const [finding] = scanText('operations-console/src/example.mjs', secretContext);
+  assert.ok(finding, '必须产生命中');
+  assert.deepEqual(Object.keys(finding).sort(), ['file', 'line', 'redactedLength', 'rule'].sort(), 'finding 不得携带原值或上下文');
+  assert.equal(finding.redactedLength, FAKE_PHONE.length);
+  assert.equal('match' in finding, false);
+  assert.equal('excerpt' in finding, false);
+  const formatted = formatFinding(finding);
+  assert.equal(formatted, `[phone] operations-console/src/example.mjs:1 <redacted len=${FAKE_PHONE.length}>`);
+  assert.equal(formatted.includes(FAKE_PHONE), false, '格式化输出不得包含匹配原值');
+  assert.equal(formatted.includes('保密上文'), false, '格式化输出不得包含邻近明文上下文');
+  assert.equal(JSON.stringify(finding).includes(FAKE_PHONE), false);
+});
+
+test('CLI 负例：临时仓中向扫描器文件注入本机路径/密钥样本时非零退出且日志遮盖', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'p1-leak-cli-'));
+  execFileSync('git', ['init', '-q'], { cwd: fixture });
+  mkdirSync(join(fixture, 'scripts', 'p1'), { recursive: true });
+  const injectedSource = [
+    SCANNER_SOURCE,
+    `const PROBE_PATH = '${FAKE_LOCAL_PATH}';`,
+    `const PROBE_SECRET = '${FAKE_SK}';`,
+    `const PROBE_DOC = '${FAKE_DOCID_S3}';`,
+    ''
+  ].join('\n');
+  writeFileSync(join(fixture, SCANNER_FILE), injectedSource);
+  const result = spawnSync(process.execPath, [join(ROOT, SCANNER_FILE), '--root', fixture], { encoding: 'utf8' });
+  assert.notEqual(result.status, 0, '注入泄露样本后扫描器必须非零退出');
+  assert.match(result.stderr, /PUBLIC_LEAK_SCAN_FAILED/);
+  assert.match(result.stderr, /\[local_user_path\] scripts\/p1\/public-leak-scan\.mjs:\d+ <redacted len=\d+>/);
+  assert.match(result.stderr, /\[secret_prefix\] scripts\/p1\/public-leak-scan\.mjs:\d+ <redacted len=\d+>/);
+  assert.match(result.stderr, /\[wecom_docid\] scripts\/p1\/public-leak-scan\.mjs:\d+ <redacted len=\d+>/);
+  assert.equal(result.stderr.includes(FAKE_LOCAL_PATH), false, 'stderr 不得泄露本机路径原值');
+  assert.equal(result.stderr.includes(FAKE_SK), false, 'stderr 不得泄露密钥原值');
+  assert.equal(result.stderr.includes(FAKE_DOCID_S3), false, 'stderr 不得泄露文档定位符原值');
+  assert.equal(result.stdout.includes(FAKE_LOCAL_PATH), false);
 });
 
 test('白名单极窄且注明原因：仅放行精确合成占位符 + 窄路径，不误伤也不放水', () => {
@@ -72,11 +137,15 @@ test('白名单极窄且注明原因：仅放行精确合成占位符 + 窄路�
   assert.equal(scanText('cloud.js.bak', `const key = '${FAKE_SB_PUBLISHABLE}';`).length, 1, '公开 key 白名单只对 cloud.js 本身生效');
   assert.equal(scanText('cloud.js', `const key = '${FAKE_WBPK}';`).length, 1, '旧 wbpk_ 前缀不在白名单');
 
-  // 公开 GitHub 命名空间只掩码精确手柄，不放过独立手机号
+  // 公开 GitHub 命名空间仅在仓库 URL / 分支命名空间上下文放行，不做任意子串掩码
   const handle = PUBLIC_GITHUB_HANDLES[0];
   const handleDigits = handle.replace(/\D.*$/, '');
-  assert.deepEqual(scanText('README.md', `https://github.com/${handle}/repo`), []);
+  assert.deepEqual(scanText('README.md', `https://github.com/${handle}/repo`), [], '仓库 URL 上下文放行');
+  assert.deepEqual(scanText('docs/a.md', `分支 \`${handle}/dragonfish\` 已验证`), [], '分支命名空间引用放行');
+  assert.deepEqual(scanText('docs/a.json', `{"branch": "${handle}/pickerel"}`), [], 'JSON 分支引用放行');
   assert.equal(scanText('README.md', `联系 ${handleDigits} 或 github.com/${handle}/repo`).length, 1, '独立出现的手柄数字前缀仍按手机号拦截');
+  assert.equal(scanText('README.md', `x${handle}/branch`).length, 1, '嵌入其他单词的手柄子串必须拦截');
+  assert.equal(scanText('README.md', `负责人 ${handle} 请查收`).length, 1, '裸写手柄（非 URL/命名空间上下文）必须拦截');
 
   // 占位写法 /Users/<name>/ 不触发本机路径规则
   assert.deepEqual(scanText('AGENTS.md', '禁止写入 /Users/<name>/ 路径'), []);
@@ -86,9 +155,9 @@ test('当前仓库扫描零命中：git 跟踪与待入库文本文件不含泄�
   const result = scanRepository({ root: ROOT });
   assert.ok(result.scanned > 100, '必须扫描到仓库文本文件');
   assert.deepEqual(
-    result.findings,
+    result.findings.map(formatFinding),
     [],
-    `PUBLIC 仓扫描命中:\n${result.findings.map((f) => `[${f.rule}] ${f.file}:${f.line} ${f.match}`).join('\n')}`
+    `PUBLIC 仓扫描命中:\n${result.findings.map(formatFinding).join('\n')}`
   );
 });
 

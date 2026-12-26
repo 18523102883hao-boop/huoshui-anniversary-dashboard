@@ -8,7 +8,8 @@
 |---|---|---|
 | 企微智能表格原表逐单重算 | 数据源只取两张日报原表 `泳训日报数据` / `会籍日报数据` 的逐单槽位（每人每天最多 10 单），逐单累加得 `daily_amount`，与原表日报合计 `reported_amount` 对账，差额进 `daily_variance` 清单；公式汇总页/看板页损坏公式不作数据源、不采信 | `operations-sync/sync_deals.py` |
 | 锁版目标（2026-12 锁版 / 2027 锁版目标待批） | 经理单部门 100% 123,100 / 130% 160,030 / 140% 172,340 元；总监单部门基准 114,300 / 140% 160,020 元（总监内部参考线，不混入经理核账）。2027-01-01 起不沿用 2026-12 常量：经理日报按 `('year','month')` 取 2027 期间快照且 `referenceTargets=null`；2027 锁版目标尚未发布（待批），`accepting_2027` 默认关闭，2027 月度目标与正式收单启用另需审批 | `manager-reports-core.mjs`、`performance-core.mjs`、`manager-reports-upstream.mjs`、`report-upstream.sql`、`operations-sync/LOCAL-CONFIG.md` |
-| 会籍「体验课→到访」 | 智能表格会籍列 `今日到访` 映射为工作量指标键 `体验课`；泳训 `今日体验课` 同样映射为 `体验课`。业务口语的会籍「到访」与数据指标「体验课」是同一项；会籍原表无「明日预约」列 | `sync_workload.py`、`operations-sync/sync_workload.py`、`同步运维说明.md` |
+| 会籍「到访」与泳训「体验课」 | 智能表格会籍列 `今日到访` 映射为工作量指标存储键 **`到访`**；泳训列 `今日体验课` 映射为存储键 **`体验课`**。两者是不同部门的独立指标键，不得混填。兼容边界：旧大屏/旧文档曾把会籍到访按「体验课」作为历史显示标签或口语；读取历史数据时按部门区分键名（会籍读 `到访`，泳训读 `体验课`），新写入一律会籍 `到访`、泳训 `体验课`；会籍原表无「明日预约」列 | `sync_workload.py`、`operations-sync/sync_workload.py`、`operations-console/src/manager-reports-core.mjs`、`operations-console/src/tv-core.mjs`、`同步运维说明.md` |
+| 经理日报文档定位符 | 公开仓库不保存企微智能表格文档定位符。发版/定时运行前须先在受控环境配置 `WECOM_MANAGER_REPORT_DOC_ID`（或显式传 `--docid`）；缺省时同步脚本清晰报错并以非零状态退出 | `scripts/sync_manager_reports.py`、`deploy/s4-prod/RUNBOOK.md` |
 | 0 元空单防复发 | 教练未开单时会在第一单金额填 0（产品/属性/来源为空）：同步层跳过该槽位、不计入逐单成交表，但保留该行日报参与日合计对账；经营首页、业绩看板、电视大屏与参谋事实包一律过滤 `amount <= 0` 与测试账号，0 元占位行不得进入统计、排行或大屏 | `operations-sync/sync_deals.py`、`web/src/lib/s4-model.ts`、`tv/assets/tv-app.js`、`advisor-core.mjs` |
 | 报单 400 天会话 | 企微内用账号密码登录后签发持久 `report_only` 会话 Cookie：400 天有效并可在报单时续期，权限仅限本人报单；账号停用、角色资格失效或 `tokenVersion` 变更即撤销。访问管理 API 一律 403 | `server-core.mjs`、`http-app.mjs` |
 | 管理后台 12 小时会话 | 管理中枢普通登录会话 12 小时；经理与市场部首次登录必须改密后才能进入受限业务页；角色由服务端按会话与白名单实时判定 | `server-core.mjs`、`rbac-core.mjs`、`http-app.mjs` |

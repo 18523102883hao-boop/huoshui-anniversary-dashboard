@@ -36,7 +36,7 @@ npm run verify:p1                             # 等价于 node scripts/verify-p1
 npm run verify:p1 -- --with-e2e               # 附加 Playwright 全量回归
 ```
 
-启动隔离预览：`cd operations-console && node scripts/mock-server.mjs 45882`（仅 `127.0.0.1`，合成数据），浏览器打开 `http://127.0.0.1:45882/assessment/`。生产服务入口为 `node server.mjs`（默认 `127.0.0.1:4179`），未获批准不得对线上执行。
+启动隔离预览：`cd operations-console && S4_BIND_HOSTS=127.0.0.1 env -u DOUYIN_BRIDGE_URL -u MARKETING_AI_BRIDGE_URL -u MARKETING_AI_BRIDGE_TOKEN node scripts/mock-server.mjs 45882`（固定回环、清除桥接变量、合成数据），浏览器打开 `http://127.0.0.1:45882/assessment/`。生产服务入口为 `node server.mjs`（默认 `127.0.0.1:4179`），未获授权不得对线上执行；手动体检前先清除继承的上游/密钥/桥接环境变量（见 SKILL 第 ① 节）。
 
 ## 3. 任务轻重分流
 

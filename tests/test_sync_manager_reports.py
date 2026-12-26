@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 import sync_manager_reports as mod  # noqa: E402
 
 
+LEGACY_DOC = 'synthetic_legacy_doc_1'
 MARKET_USER = 'synthetic_market_id_5'
 MARKET_DOC = 'synthetic_market_id_1'
 MARKET_MAP = {MARKET_USER: {'manager_name': '示例市场经理', 'dept': '市场部'}}
@@ -74,7 +76,7 @@ class TestSyncManagerReports(unittest.TestCase):
             },
         ]
 
-        plan = mod.transform_manager_rows(raw_rows, mod.DEFAULT_MANAGER_MAP, synced_at='2026-12-21T08:00:00+08:00')
+        plan = mod.transform_manager_rows(raw_rows, mod.DEFAULT_MANAGER_MAP, synced_at='2026-12-21T08:00:00+08:00', docid=LEGACY_DOC)
         self.assertEqual(plan['record_count'], 2)
         self.assertEqual(len(plan['unknown_managers']), 1)
         self.assertEqual(plan['unknown_managers'][0]['manager_wecom_id'], 'unknown_user_xyz')
@@ -114,8 +116,8 @@ class TestSyncManagerReports(unittest.TestCase):
             },
         ]
         # 无论输入顺序如何，均取 raw_date 最大的一条为主并保留合并历史
-        plan_a = mod.transform_manager_rows(raw_rows, mod.DEFAULT_MANAGER_MAP, synced_at='2026-12-21T08:00:00+08:00')
-        plan_b = mod.transform_manager_rows(list(reversed(raw_rows)), mod.DEFAULT_MANAGER_MAP, synced_at='2026-12-21T08:00:00+08:00')
+        plan_a = mod.transform_manager_rows(raw_rows, mod.DEFAULT_MANAGER_MAP, synced_at='2026-12-21T08:00:00+08:00', docid=LEGACY_DOC)
+        plan_b = mod.transform_manager_rows(list(reversed(raw_rows)), mod.DEFAULT_MANAGER_MAP, synced_at='2026-12-21T08:00:00+08:00', docid=LEGACY_DOC)
 
         self.assertEqual(plan_a['record_count'], 1)
         self.assertEqual(plan_b['record_count'], 1)
@@ -191,10 +193,11 @@ class TestSyncManagerReports(unittest.TestCase):
             input_path.write_text(json.dumps(raw_rows, ensure_ascii=False), encoding='utf-8')
             buf = io.StringIO()
             with mock.patch('sys.stdout', buf):
-                rc = mod.main(['--all', '--dry-run', '--input-json', str(input_path), '--plan-out', str(out_path)])
+                rc = mod.main(['--all', '--dry-run', '--docid', LEGACY_DOC, '--input-json', str(input_path), '--plan-out', str(out_path)])
             self.assertEqual(rc, 0)
             saved = json.loads(out_path.read_text(encoding='utf-8'))
             self.assertEqual(saved['mode'], 'dry-run')
+            self.assertEqual(saved['source_docid'], LEGACY_DOC)
             self.assertEqual(saved['record_count'], 1)
             self.assertEqual(saved['records'][0]['report_date'], '2026-12-19')
             self.assertNotIn('13900000002', out_path.read_text(encoding='utf-8'))
@@ -384,6 +387,7 @@ class TestSyncManagerReports(unittest.TestCase):
                 days=7,
                 until_date=date(2026, 12, 24),
                 apply=True,
+                docid=LEGACY_DOC,
                 market_docid=MARKET_DOC,
             )
         q_legacy.assert_called_once()
@@ -421,7 +425,7 @@ class TestSyncManagerReports(unittest.TestCase):
                                   side_effect=[{'upserted': 1}, RuntimeError('private marker')]) as apply_mock,
             ):
                 plan, receipt = mod.run_sync(until_date=date(2026, 12, 24), apply=True,
-                                             market_docid=MARKET_DOC)
+                                             docid=LEGACY_DOC, market_docid=MARKET_DOC)
             self.assertEqual(receipt['sources']['legacy']['status'], 'applied')
             self.assertEqual(receipt['sources']['legacy']['upserted'], 1)
             self.assertEqual(plan['sources']['market']['status'], 'failed_' + phase)
@@ -435,7 +439,7 @@ class TestSyncManagerReports(unittest.TestCase):
             mock.patch.object(mod, 'apply_via_rpc', return_value={'upserted': 1, 'updated': 1}) as write,
         ):
             _, receipt = mod.run_sync(until_date=date(2026, 12, 24), apply=True,
-                                      market_docid=MARKET_DOC, market_only=True)
+                                      docid=LEGACY_DOC, market_docid=MARKET_DOC, market_only=True)
         self.assertEqual(receipt['sources']['legacy']['status'], 'skipped')
         self.assertEqual(receipt['sources']['market']['status'], 'applied')
         self.assertEqual(write.call_args.args[0][0]['manager_wecom_id'], MARKET_USER)
@@ -447,7 +451,8 @@ class TestSyncManagerReports(unittest.TestCase):
             mock.patch.object(mod, 'query_market_rows', return_value=[self._market_row()]) as market,
             mock.patch.object(mod, 'apply_via_rpc', return_value={'upserted': 1}),
         ):
-            plan, receipt = mod.run_sync(until_date=date(2026, 12, 24), apply=True, market_docid=MARKET_DOC)
+            plan, receipt = mod.run_sync(until_date=date(2026, 12, 24), apply=True,
+                                         docid=LEGACY_DOC, market_docid=MARKET_DOC)
         self.assertEqual(plan['sources']['legacy']['status'], 'failed_read')
         self.assertEqual(receipt['sources']['market']['status'], 'applied')
         market.assert_called_once()
@@ -473,7 +478,7 @@ class TestSyncManagerReports(unittest.TestCase):
             input_path.write_text(json.dumps({'rows': legacy_rows, 'market_rows': market_rows}, ensure_ascii=False), encoding='utf-8')
             buf = io.StringIO()
             with mock.patch('sys.stdout', buf):
-                rc = mod.main(['--all', '--dry-run', '--input-json', str(input_path), '--plan-out', str(out_path)])
+                rc = mod.main(['--all', '--dry-run', '--docid', LEGACY_DOC, '--input-json', str(input_path), '--plan-out', str(out_path)])
             self.assertEqual(rc, 0)
             stdout = buf.getvalue()
             self.assertIn('市场部源：日报周报表/日报', stdout)
@@ -508,6 +513,7 @@ class TestSyncManagerReports(unittest.TestCase):
             with mock.patch.object(mod, 'apply_via_rpc', return_value={'upserted': 1, 'inserted': 1, 'updated': 0}) as apply_mock:
                 plan, receipt = mod.run_sync(
                     all_rows=True,
+                    docid=LEGACY_DOC,
                     input_json_path=legacy_path,
                     market_input_json_path=market_path,
                     apply=True,
@@ -519,6 +525,39 @@ class TestSyncManagerReports(unittest.TestCase):
         self.assertEqual(receipt['upserted'], 1)
         self.assertEqual(apply_mock.call_count, 1)
         self.assertEqual(apply_mock.call_args.args[0][0]['dept'], '市场部')
+
+    def test_missing_manager_docid_fails_clearly_and_exits_nonzero(self):
+        legacy_rows = [{
+            '日期': 46379.9,
+            '填报人': [{'id': 'wo028pEAAA_LrsdDB_CUCMbDdCmA5-2w', 'name': '泳训部 示例甲'}],
+            '今日销售额': 10,
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = Path(tmp) / 'legacy.json'
+            input_path.write_text(json.dumps({'rows': legacy_rows}, ensure_ascii=False), encoding='utf-8')
+            env_clean = {'HOME': tmp, 'SALES28_ENV_FILE': str(Path(tmp) / 'missing.env')}
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                with self.assertRaises(RuntimeError) as raised:
+                    mod.run_sync(all_rows=True, input_json_path=input_path, docid=None)
+                self.assertIn('WECOM_MANAGER_REPORT_DOC_ID', str(raised.exception))
+                err = io.StringIO()
+                with mock.patch('sys.stderr', err):
+                    rc = mod.main(['--all', '--dry-run', '--input-json', str(input_path), '--docid', ''])
+                self.assertEqual(rc, 1)
+                self.assertIn('WECOM_MANAGER_REPORT_DOC_ID', err.getvalue())
+            # 真实子进程：缺省环境变量必须非零退出并给出配置指引
+            proc_env = {
+                'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+                'HOME': tmp,
+                'SALES28_ENV_FILE': str(Path(tmp) / 'missing.env'),
+            }
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / 'scripts' / 'sync_manager_reports.py'), '--all', '--dry-run', '--input-json', str(input_path)],
+                env=proc_env, capture_output=True, text=True, timeout=30,
+            )
+        self.assertNotEqual(proc.returncode, 0, '缺 WECOM_MANAGER_REPORT_DOC_ID 必须非零退出')
+        self.assertIn('WECOM_MANAGER_REPORT_DOC_ID', proc.stderr)
+        self.assertEqual(proc.stdout.strip(), '')
 
 
 if __name__ == '__main__':
