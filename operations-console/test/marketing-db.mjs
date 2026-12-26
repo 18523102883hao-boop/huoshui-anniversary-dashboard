@@ -977,6 +977,87 @@ try {
     && r302BackupGrants?.n === 0 && r302BackupRls.length === 2 && r302BackupRls.every((row) => row.relrowsecurity === true && row.policies === 0),
     JSON.stringify({ r302ReapplyError: r302ReapplyError?.message, r302ActiveRecollected, r302OldActive, r302ConflictTopic, r302ConflictTpl, r302OldTplActive, r302Idx, r302BackupGrants, r302BackupRls }));
 
+  /* ============================== R4-01 无冲突私有模板回滚重迁恢复活跃（仅真实冲突备份选题关联模板才归档） ============================== */
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by)
+    VALUES
+      ('ml_r401_nonexistent', 'R4-01 私有模板·无对应选题', 'douyin', '口播', 'general', 'active', '{"hook":"R4-01 无冲突"}'::jsonb, 'R4-01 私有正文·不存在选题', 'topic:nonexistent_r401_1', 'private', 'demo_marketing', '市场部示例'),
+      ('ml_r401_empty', 'R4-01 私有模板·空来源', 'douyin', '口播', 'general', 'active', '{}'::jsonb, 'R4-01 私有正文·空来源', '', 'private', 'demo_marketing', '市场部示例'),
+      ('ml_r401_custom', 'R4-01 私有模板·自定义来源', 'douyin', '口播', 'huiji', 'active', '{}'::jsonb, 'R4-01 私有正文·自定义来源', 'manual:custom-asset', 'private', 'demo_marketing', '市场部示例')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  const r401Snapshot = async () => JSON.stringify(await sql(`SELECT to_jsonb(t) - 'seq' AS doc FROM marketing_private.marketing_templates t
+    WHERE t.id IN ('ml_r401_nonexistent','ml_r401_empty','ml_r401_custom') ORDER BY t.id`));
+  const r401Before = await r401Snapshot();
+  await db.exec(privacyRollbackSql);
+  const r401Archived = await sql(`SELECT id, backup_reason, visibility, owner_id FROM marketing_private.marketing_templates_privacy_backup
+    WHERE id IN ('ml_r401_nonexistent','ml_r401_empty','ml_r401_custom') ORDER BY id`);
+  const r401ActiveAfterRollback = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates
+    WHERE id IN ('ml_r401_nonexistent','ml_r401_empty','ml_r401_custom')`);
+  let r401ReapplyError = null;
+  try { await db.exec(privacyMigrationSql); } catch (error) { r401ReapplyError = error; }
+  const r401After = await r401Snapshot();
+  const r401LeftBackup = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates_privacy_backup
+    WHERE id IN ('ml_r401_nonexistent','ml_r401_empty','ml_r401_custom')`);
+  check('r4_01_rollback_archives_private_templates_then_reapply_restores_active',
+    r401Archived.length === 3
+    && r401Archived.every((row) => row.backup_reason === 'private_template' && row.visibility === 'private' && row.owner_id === 'demo_marketing')
+    && r401ActiveAfterRollback?.n === 0 && r401ReapplyError === null && r401After === r401Before && r401LeftBackup?.n === 0,
+    JSON.stringify({ r401ReapplyError: r401ReapplyError?.message, r401Archived, r401ActiveAfterRollback, r401LeftBackup, same: r401After === r401Before }));
+  const r401Srv = await startServer();
+  try {
+    const owner = await loginClient(r401Srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const manager = await loginClient(r401Srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const ownerBoot = await owner.request('/api/marketing/bootstrap');
+    const managerBoot = await manager.request('/api/marketing/bootstrap');
+    const ownerIds = (ownerBoot.body.data.templates || []).map((item) => item.id);
+    const managerIds = (managerBoot.body.data.templates || []).map((item) => item.id);
+    const r401Ids = ['ml_r401_nonexistent', 'ml_r401_empty', 'ml_r401_custom'];
+    check('r4_01_restored_private_templates_visible_to_owner_only',
+      ownerBoot.status === 200 && managerBoot.status === 200
+      && r401Ids.every((id) => ownerIds.includes(id))
+      && r401Ids.every((id) => !managerIds.includes(id))
+      && r401Ids.every((id) => !managerBoot.text.includes(id) && !managerBoot.text.includes(`R4-01 私有模板`))
+      && (ownerBoot.body.data.templates || []).filter((item) => r401Ids.includes(item.id))
+        .every((item) => item.visibility === 'private' && item.owner_id === 'demo_marketing'),
+      JSON.stringify({ ownerVisible: r401Ids.filter((id) => ownerIds.includes(id)), managerVisible: r401Ids.filter((id) => managerIds.includes(id)) }));
+  } finally { await r401Srv.close(); }
+
+  /* ============================== R4-03 团队 AI 拆解参考池严守团队边界：私有手写模板标题/ID/正文零泄露 ============================== */
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+    VALUES ('ml_r403_private_manual', 'R4-03 私有手写参考标题·仅本人可见', 'douyin', '分镜', 'huiji', 'active',
+      '{"hook":"R4-03 私有结构哨兵"}'::jsonb, 'R4-03 私有手写正文哨兵', 'topic:r403-nonexistent-topic', 'private', 'demo_marketing')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  const r403Srv = await startServer();
+  try {
+    const owner = await loginClient(r403Srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(r403Srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const created = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R4-03 PGlite 团队选题拆解', source_type: 'manual', platform: 'douyin', business_line: 'huiji'
+    } });
+    const topicId = created.body?.data?.topic?.id;
+    const breakdown = topicId
+      ? await owner.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: { fallback: true } })
+      : null;
+    const tpl = breakdown?.body?.data?.template;
+    const peerBoot = await peer.request('/api/marketing/bootstrap');
+    const peerTpl = (peerBoot.body.data.templates || []).find((item) => item.id === tpl?.id);
+    const forbidden = ['ml_r403_private_manual', 'R4-03 私有手写参考标题·仅本人可见', 'R4-03 私有手写正文哨兵'];
+    const peerText = JSON.stringify(peerTpl || {});
+    const referencedRow = tpl?.structure?.meta?.referenceTemplateId
+      ? await one(`SELECT id, visibility, owner_id FROM marketing_private.marketing_templates WHERE id = $1`, [tpl.structure.meta.referenceTemplateId])
+      : null;
+    check('r4_03_pglite_team_breakdown_excludes_private_reference',
+      created.status === 200 && breakdown?.status === 200 && tpl && tpl.visibility === 'team'
+      && referencedRow?.visibility === 'team'
+      && peerTpl && peerTpl.structure?.meta?.referenceTemplateId !== 'ml_r403_private_manual'
+      && forbidden.every((value) => !String(peerTpl?.body_md || '').includes(value)
+        && !JSON.stringify(peerTpl?.structure || {}).includes(value) && !peerText.includes(value) && !peerBoot.text.includes(value)),
+      JSON.stringify({ created: created.status, breakdown: breakdown?.status, referenceTemplateId: tpl?.structure?.meta?.referenceTemplateId, peerFound: Boolean(peerTpl) }));
+  } finally { await r403Srv.close(); }
+
   /* ============================== R3-01 PGlite 真实 SQL 并发重叠 AI 拆解：撤回后同事 403 且无正文，归属人 200 私有 ============================== */
   {
     let gateSignal;

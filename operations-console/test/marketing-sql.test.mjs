@@ -195,6 +195,9 @@ test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧�
   assert.match(sql, /restore_conflict_superseded_backup/);
   assert.match(sql, /restore_conflict_archived_template/);
   assert.match(sql, /SET visibility = 'private'\s+WHERE t\.shared_at IS NULL AND t\.visibility <> 'private'/);
+  // R4-01：仅关联真实业务键冲突备份选题（restore_conflict_kept_active）的模板才归档，无冲突私有模板一律恢复活跃
+  assert.match(sql, /AND EXISTS \(\s*SELECT 1 FROM marketing_private\.marketing_topics_privacy_backup k\s+WHERE k\.id = substr\(b\.source_asset, 7\)\s+AND k\.backup_reason = 'restore_conflict_kept_active'\s*\);/);
+  assert.doesNotMatch(sql, /ELSE\s+UPDATE marketing_private\.marketing_templates_privacy_backup b\s+SET backup_reason = 'restore_conflict_archived_template'/);
   assert.match(sql, /WHERE NOT EXISTS \(SELECT 1 FROM marketing_private\.marketing_topics t WHERE t\.id = b\.id\)/);
   assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
 

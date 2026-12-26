@@ -135,7 +135,10 @@ export function createMarketingAiBridgeClient({ baseUrl = '', timeoutMs = MARKET
 
 /** 选取最适合当前选题的参考内容模板：抖音 + 分镜/口播 + 同业务线/通用优先，按 id 兜底保证确定性 */
 export function selectReferenceTemplate(topic = {}, templates = []) {
-  const active = (Array.isArray(templates) ? templates : []).filter((item) => item && item.status !== 'archived' && item.status !== 'draft' && !isAiGeneratedTemplate(item));
+  // R4-03 纵深防御：私有模板永不作为 AI 拆解参考模板（业务层参考池同样只取团队可见模板）
+  const active = (Array.isArray(templates) ? templates : []).filter((item) => item
+    && item.visibility !== 'private'
+    && item.status !== 'archived' && item.status !== 'draft' && !isAiGeneratedTemplate(item));
   if (!active.length) return null;
   const score = (item) => {
     let total = 0;

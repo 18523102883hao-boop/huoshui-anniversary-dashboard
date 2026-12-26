@@ -19,17 +19,18 @@ export function apiUrl(path: string): string {
   return new URL(path.replace(/^\//, ''), base).toString();
 }
 
-type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; silent401?: boolean };
+type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; silent401?: boolean; signal?: AbortSignal };
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, silent401 = false } = options;
+  const { method = 'GET', body, silent401 = false, signal } = options;
   let response: Response;
   try {
     response = await fetch(apiUrl(path), {
       method,
       credentials: 'same-origin',
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(signal ? { signal } : {})
     });
   } catch {
     throw new ApiError('网络连接异常，请检查网络后重试', 'NETWORK_ERROR', 0);
@@ -166,13 +167,16 @@ export const crmPoolApi = {
     const suffix = params.toString();
     return api.get<import('./types').CrmPoolPageResponse>(`/api/crm-pool/pool${suffix ? `?${suffix}` : ''}`);
   },
-  lead: (id: string, query: { followupsPage?: number; followupLimit?: number; followupOffset?: number } = {}) => {
+  lead: (id: string, query: { followupsPage?: number; followupLimit?: number; followupOffset?: number; signal?: AbortSignal } = {}) => {
     const params = new URLSearchParams();
     if (query.followupsPage !== undefined) params.set('followupsPage', String(query.followupsPage));
     if (query.followupLimit !== undefined) params.set('followupLimit', String(query.followupLimit));
     if (query.followupOffset !== undefined) params.set('followupOffset', String(query.followupOffset));
     const suffix = params.toString();
-    return api.get<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}${suffix ? `?${suffix}` : ''}`);
+    return api.get<import('./types').CrmPoolLeadDetail>(
+      `/api/crm-pool/leads/${encodeURIComponent(id)}${suffix ? `?${suffix}` : ''}`,
+      query.signal ? { signal: query.signal } : {}
+    );
   },
   claim: (id: string) => api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/claim`, {}),
   followup: (id: string, payload: Record<string, unknown>) =>

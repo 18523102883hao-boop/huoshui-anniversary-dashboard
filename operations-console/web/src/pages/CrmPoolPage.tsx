@@ -138,22 +138,48 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
   const [followupsHasMore, setFollowupsHasMore] = useState(detail.followups_has_more === true);
   const [followupsPage, setFollowupsPage] = useState(1);
   const [followupsLoading, setFollowupsLoading] = useState(false);
+  // R4-02：跟进分页请求代际号（单调递增）+ AbortController；切换客户/刷新详情/保存跟进或预约时递增并中止旧请求，
+  // 任何过期分页响应一律丢弃，绝不覆写 followupsTotal / 游标 / 列表，防止保存与加载更多重叠时漏记录
+  const followupGenerationRef = useRef(0);
+  const followupAbortRef = useRef<AbortController | null>(null);
+  const detailSnapshotRef = useRef(detail);
+  detailSnapshotRef.current = detail;
+  const invalidateFollowupRequests = useCallback(() => {
+    followupGenerationRef.current += 1;
+    const controller = followupAbortRef.current;
+    followupAbortRef.current = null;
+    controller?.abort();
+  }, []);
+
+  useEffect(() => () => {
+    followupGenerationRef.current += 1;
+    followupAbortRef.current?.abort();
+    followupAbortRef.current = null;
+  }, []);
 
   useEffect(() => {
+    invalidateFollowupRequests();
     const list = detail.followups || [];
     setFollowups(list);
     setFollowupsTotal(Math.max(list.length, Number.isFinite(Number(detail.followups_total)) ? Number(detail.followups_total) : list.length));
     setFollowupsHasMore(detail.followups_has_more === true);
     setFollowupsPage(1);
     setFollowupsLoading(false);
-  }, [detail]);
+  }, [detail, invalidateFollowupRequests]);
 
   async function loadMoreFollowups() {
     if (!owned || followupsLoading || !followupsHasMore) return;
     const nextPage = followupsPage + 1;
+    const snapshot = detail;
+    const generation = followupGenerationRef.current;
+    followupAbortRef.current?.abort();
+    const controller = new AbortController();
+    followupAbortRef.current = controller;
     setFollowupsLoading(true);
     try {
-      const next = await crmPoolApi.lead(owned.id, { followupsPage: nextPage });
+      const next = await crmPoolApi.lead(owned.id, { followupsPage: nextPage, signal: controller.signal });
+      // 过期代际/已切换快照/已中止的响应一律丢弃，不覆写总数、游标与列表
+      if (generation !== followupGenerationRef.current || detailSnapshotRef.current !== snapshot || controller.signal.aborted) return;
       const incoming = Array.isArray(next.followups) ? next.followups : [];
       setFollowups((current) => {
         const seen = new Set(current.map((item) => item.id));
@@ -165,12 +191,21 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
         }
         return merged;
       });
-      setFollowupsTotal(Number.isFinite(Number(next.followups_total)) ? Number(next.followups_total) : followupsTotal);
+      setFollowupsTotal((currentTotal) => {
+        const total = Number(next.followups_total);
+        return Number.isFinite(total) ? total : currentTotal;
+      });
       setFollowupsHasMore(next.followups_has_more === true);
       setFollowupsPage(nextPage);
     } catch (error) {
+      if (generation !== followupGenerationRef.current || controller.signal.aborted) return;
       toast(errorText(error, '历史记录加载失败，请稍后重试'), 'error');
-    } finally { setFollowupsLoading(false); }
+    } finally {
+      if (followupAbortRef.current === controller) {
+        followupAbortRef.current = null;
+        if (generation === followupGenerationRef.current) setFollowupsLoading(false);
+      }
+    }
   }
 
   useEffect(() => {
@@ -182,6 +217,9 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
   async function saveFollowup() {
     if (!owned || saving) return;
     if (!result) { toast('请先选择拨打结果', 'error'); return; }
+    // R4-02：保存跟进会刷新详情快照，先作废进行中的旧分页请求
+    invalidateFollowupRequests();
+    setFollowupsLoading(false);
     setSaving(true);
     try {
       await crmPoolApi.followup(owned.id, {
@@ -201,6 +239,9 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
     if (!owned || saving) return;
     const appointmentAt = localInputToIso(apptAt);
     if (!appointmentAt) { toast('请选择有效的到店时间', 'error'); return; }
+    // R4-02：保存预约同样刷新详情快照，先作废进行中的旧分页请求
+    invalidateFollowupRequests();
+    setFollowupsLoading(false);
     setSaving(true);
     try {
       await crmPoolApi.appointment(owned.id, { appointmentAt, appointmentNote: apptNote, nextFollowupAt: localInputToIso(nextFollowup) });
@@ -214,6 +255,9 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
 
   async function claimFromDetail() {
     if (!pool || busy) return;
+    // R4-02：领取后刷新详情，作废旧分页请求
+    invalidateFollowupRequests();
+    setFollowupsLoading(false);
     try {
       await crmPoolApi.claim(pool.id);
       toast('领取成功：已解锁完整手机号，24 小时内请完成首次跟进', 'success');

@@ -1098,6 +1098,59 @@ test('R3-04 客户详情跟进历史分页：默认与 followupsPage=1 返回前
   } finally { await srv.close(); }
 });
 
+test('R4-04 回收 CLI 严格参数解析：--department <val> 与 --department=<val> 均限定部门；空值/裸参数/拼写错误/多余位置参数退出 2 且零 RPC', async () => {
+  const stub = `globalThis.fetch = async (url, init) => {
+    const payload = JSON.parse(init?.body || '{}');
+    process.stdout.write('R404_RPC ' + JSON.stringify({
+      rpc: new URL(String(url)).pathname.split('/').filter(Boolean).at(-1),
+      department: payload.p_department,
+      allowed: payload.p_allowed_departments
+    }) + '\\n');
+    return new Response(JSON.stringify({ recycled: 0, leadIds: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };`;
+  const preload = `--import=data:text/javascript,${encodeURIComponent(stub)}`;
+  const env = {
+    PATH: process.env.PATH || '',
+    CRM_POOL_UPSTREAM_BASE: 'https://example.invalid',
+    CRM_POOL_UPSTREAM_API_KEY: 'synthetic-anon-key',
+    CRM_POOL_UPSTREAM_TOKEN: 'synthetic-bff-token'
+  };
+  const run = (args) => spawnSync(process.execPath, [preload, join(ROOT, 'scripts/crm-pool-recycle-job.mjs'), ...args], {
+    env, encoding: 'utf8', timeout: 10000
+  });
+  const rpcCalls = (child) => child.stdout.split('\n')
+    .filter((line) => line.startsWith('R404_RPC '))
+    .map((line) => JSON.parse(line.slice('R404_RPC '.length)));
+  for (const [args, expectedDepartment] of [
+    [['--department', 'huiji'], 'huiji'],
+    [['--department=huiji'], 'huiji'],
+    [['--department=yongxun'], 'yongxun'],
+    [[], '']
+  ]) {
+    const child = run(args);
+    assert.equal(child.status, 0, `${args.join(' ') || '(no args)'} exit=${child.status} stderr=${child.stderr}`);
+    const calls = rpcCalls(child);
+    assert.equal(calls.length, 1, `${args.join(' ')} 应恰好发起 1 次回收 RPC`);
+    assert.equal(calls[0].rpc, 'crm_pool_recycle');
+    assert.equal(calls[0].department, expectedDepartment, `${args.join(' ')} 应限定回收部门`);
+    assert.equal(calls[0].allowed, null);
+  }
+  for (const [args, code] of [
+    [['--department='], 'INVALID_DEPARTMENT'],
+    [['--department'], 'INVALID_DEPARTMENT'],
+    [['--department', 'bad-scope'], 'INVALID_DEPARTMENT'],
+    [['--departmnt', 'huiji'], 'INVALID_ARGUMENT'],
+    [['--department', 'huiji', 'extra'], 'INVALID_ARGUMENT'],
+    [['huiji'], 'INVALID_ARGUMENT'],
+    [['--unknown'], 'INVALID_ARGUMENT']
+  ]) {
+    const child = run(args);
+    assert.equal(child.status, 2, `${args.join(' ')} 应退出 2，实际 ${child.status} stdout=${child.stdout}`);
+    assert.match(child.stderr, new RegExp(code), `${args.join(' ')} stderr=${child.stderr}`);
+    assert.equal(rpcCalls(child).length, 0, `${args.join(' ')} 不得发起任何 RPC/网络请求`);
+  }
+});
+
 test('R3-05 顾问企微 UA 快捷报单：签发与持久会话复验统一 canAccessReport，首次及后续 /api/report 200；市场部仍 403', async () => {
   const WECOM_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 wxwork/4.1.20';
   const calls = [];

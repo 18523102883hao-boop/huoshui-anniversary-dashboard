@@ -2452,11 +2452,18 @@ export function createHandler({ store, initError = null, config = {} }) {
       return breakdownResponse(decorateTemplateForActor(actor, existingTemplate, latestTopic));
     }
     const target = targetBusinessLine || existingTemplate?.structure?.meta?.targetBusinessLine || topic.business_line;
-    // 参考模板只从当前账号可见的公共模板中选取，绝不引用他人私有拆解
+    // R4-03：参考模板严格遵守团队可见边界——仅从 visibility='team' 且未关联私有选题的模板中选取，
+    // 绝不混入任何 visibility='private' 手写/拆解模板（即使触发者是归属人或 admin），避免团队拆解公开私有参考标题/ID
+    const topicById = new Map((topicsAll || []).map((item) => [String(item.id), item]));
     const visibleTemplates = sliceMarketingTemplates(actor, templatesAll, topicsAll);
-    const referencePool = visibleTemplates.filter((item) => item
-      && [target, 'general'].includes(item.business_line)
-      && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX));
+    const referencePool = visibleTemplates.filter((item) => {
+      if (!item || isPrivateMarketingItem(item)) return false;
+      const linkedId = topicIdFromTemplate(item);
+      const linkedTopic = linkedId ? topicById.get(String(linkedId)) : null;
+      if (linkedTopic && isPrivateMarketingItem(linkedTopic)) return false;
+      return [target, 'general'].includes(item.business_line)
+        && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX);
+    });
     const sourceKey = createHash('sha256').update(String(topic.source_url || '')).digest('hex');
     const previous = existingTemplate?.structure?.meta?.sourceKey === sourceKey
       ? existingTemplate.structure.sourceMaterial : null;

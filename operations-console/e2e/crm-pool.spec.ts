@@ -665,3 +665,149 @@ test('CRM公海·R3-04 手机端历史记录：展示真实总数 120 与已加�
   await expectNoHorizontalOverflow(page);
   await shot(page, 'crm-pool-mobile-followups-after-load-more');
 });
+
+/* ============================== R4-02 手机端：保存跟进刷新使旧分页请求作废 ============================== */
+
+test('CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠：旧分页作废不覆写游标，最终 121 条唯一历史无漏号 049', async ({ page, baseURL, isMobile }) => {
+  test.skip(!isMobile, '手机端专项在 mobile 项目执行');
+  await ensureBatchImported(baseURL || '');
+  const coachB = await apiClient(baseURL || '', '13800000002', '000002');
+  let leadId = '';
+  try {
+    const boot = await coachB.get('/assessment/api/crm-pool/bootstrap');
+    expect(boot.status).toBe(200);
+    const claimed = (boot.json.data.myLeads || []).find((lead: { pool_status: string }) => lead.pool_status === 'claimed');
+    if (claimed) leadId = claimed.id;
+    else {
+      const target = (boot.json.data.pool || []).find((item: { claimable: boolean }) => item.claimable);
+      expect(target, '需要至少一个可领取客户用于 R4-02 重叠分页回归').toBeTruthy();
+      const claim = await coachB.post(`/assessment/api/crm-pool/leads/${target.id}/claim`, {});
+      expect(claim.status, claim.text.slice(0, 200)).toBe(200);
+      leadId = target.id;
+    }
+  } finally { await coachB.dispose(); }
+  expect(Boolean(leadId)).toBe(true);
+
+  const NEW_NOTE = 'R4-02 重叠保存新跟进';
+  const history = Array.from({ length: 120 }, (_, index) => {
+    const seq = String(index + 1).padStart(3, '0');
+    return {
+      id: `r402_e2e_fu_${seq}`, lead_id: leadId, kind: 'followup', result: 'connected', result_label: '已接通',
+      intent_level: 'high', intent_label: '高', note: `R4-02 历史第 ${seq} 条`, next_followup_at: null,
+      appointment_at: null, appointment_note: '', actor_id: 'demo_coach_b', actor_name: '林教练',
+      created_at: new Date(Date.UTC(2026, 11, 20, 0, 0, index + 1)).toISOString()
+    };
+  });
+  let savedFollowup: Record<string, unknown> | null = null;
+  let baseDetail: { success: boolean; data: Record<string, unknown> } | null = null;
+  let signalPage2Arrived: () => void = () => {};
+  const page2Arrived = new Promise<void>((resolve) => { signalPage2Arrived = resolve; });
+  let releasePage2: () => void = () => {};
+  const page2Release = new Promise<void>((resolve) => { releasePage2 = resolve; });
+  let signalPage2Settled: () => void = () => {};
+  const page2Settled = new Promise<void>((resolve) => { signalPage2Settled = resolve; });
+  let heldPage2 = false;
+  const requestedPages: string[] = [];
+  const snapshotFor = (pageNo: number) => {
+    const list = savedFollowup ? [savedFollowup, ...history] : history;
+    return {
+      followups: list.slice((pageNo - 1) * 50, pageNo * 50),
+      followups_total: list.length,
+      followups_has_more: list.length > pageNo * 50
+    };
+  };
+  await page.route('**/api/crm-pool/leads/**', async (route) => {
+    const requestUrl = new URL(route.request().url());
+    if (route.request().method() !== 'GET' || requestUrl.pathname !== `/assessment/api/crm-pool/leads/${leadId}`) {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const payload = await response.json();
+    if (!baseDetail) baseDetail = payload;
+    const realNew = (payload?.data?.followups || []).find((item: { note?: string }) => item?.note === NEW_NOTE);
+    if (realNew) savedFollowup = realNew;
+    const pageParam = requestUrl.searchParams.get('followupsPage');
+    const pageNo = pageParam ? Number(pageParam) : 1;
+    if (pageParam) requestedPages.push(requestUrl.searchParams.toString());
+    const data = { ...(payload?.data || {}), ...snapshotFor(pageNo) };
+    if (pageNo === 2 && !heldPage2) {
+      heldPage2 = true;
+      signalPage2Arrived();
+      await page2Release;
+      try {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...(payload || baseDetail || { success: true }), data }) });
+      } catch {
+        // 页面已按新代际中止旧分页请求，旧响应到达也被丢弃
+      } finally { signalPage2Settled(); }
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...(payload || baseDetail || { success: true }), data }) });
+  });
+
+  await loginCrm(page, '13800000002', '000002');
+  await expect(page.getByTestId('crm-employee')).toBeVisible();
+  await page.getByTestId('crm-tab-mine').click();
+  const mineItem = page.getByTestId('crm-mine-item').filter({ hasText: '跟进中' }).first();
+  await expect(mineItem).toBeVisible();
+  await mineItem.click();
+  await expect(page.getByTestId('crm-lead-detail')).toBeVisible();
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（120）');
+  await expect(page.getByTestId('crm-timeline-meta')).toContainText('已加载 50/120');
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(50);
+  const loadMore = page.getByTestId('crm-followups-load-more');
+  await expect(loadMore).toBeVisible();
+  await loadMore.scrollIntoViewIfNeeded();
+  await shot(page, 'crm-pool-mobile-r4-02-before-overlap');
+  await loadMore.click();
+  await Promise.race([page2Arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('第 2 页分页请求未发出')), 10000))]);
+
+  // 旧第 2 页请求挂起期间通过正常表单保存新跟进 → 详情刷新至 121 条，同时作废旧分页请求
+  await page.getByTestId('crm-result-connected').click();
+  await page.getByTestId('crm-intent-high').click();
+  await page.getByTestId('crm-followup-note').fill(NEW_NOTE);
+  await page.getByTestId('crm-followup-next').fill('2026-12-29T10:30');
+  const savedResponse = page.waitForResponse((res) => res.url().endsWith(`/api/crm-pool/leads/${leadId}/followups`) && res.request().method() === 'POST');
+  await page.getByTestId('crm-save-followup').click();
+  expect((await savedResponse).status()).toBe(200);
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（121）');
+  await expect(page.getByTestId('crm-timeline-meta')).toContainText('已加载 50/121');
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(50);
+  await expect(page.getByTestId('crm-timeline-item').first()).toContainText(NEW_NOTE);
+
+  // 释放旧第 2 页响应：过期响应必须被丢弃，不得覆写 followupsTotal / 游标 / 列表
+  releasePage2();
+  await page2Settled;
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（121）');
+  await expect(page.getByTestId('crm-timeline-meta')).toContainText('已加载 50/121');
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(50);
+  await expect(loadMore).toBeVisible();
+
+  // 后续翻页按新快照推进：第 2 页 → 100 条，第 3 页 → 121 条全部唯一历史
+  await loadMore.scrollIntoViewIfNeeded();
+  const nextPage2 = page.waitForResponse((res) => res.url().includes(`/api/crm-pool/leads/${leadId}?followupsPage=2`) && res.status() === 200);
+  await loadMore.click();
+  await nextPage2;
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(100);
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（121）');
+  await expect(page.getByTestId('crm-timeline-meta')).toContainText('已加载 100/121');
+  const nextPage3 = page.waitForResponse((res) => res.url().includes(`/api/crm-pool/leads/${leadId}?followupsPage=3`) && res.status() === 200);
+  await loadMore.click();
+  await nextPage3;
+  await expect(page.getByTestId('crm-followups-load-more')).toHaveCount(0);
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(121);
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（121）');
+  const texts = await page.getByTestId('crm-timeline-item').allInnerTexts();
+  expect(new Set(texts).size).toBe(121);
+  expect(texts.filter((text) => text.includes(NEW_NOTE)).length).toBe(1);
+  for (let seq = 1; seq <= 120; seq += 1) {
+    const label = `R4-02 历史第 ${String(seq).padStart(3, '0')} 条`;
+    expect(texts.some((text) => text.includes(label)), `缺少 ${label}`).toBe(true);
+  }
+  expect(texts.some((text) => text.includes('R4-02 历史第 049 条'))).toBe(true);
+  expect(requestedPages.filter((query) => query === 'followupsPage=2').length).toBeGreaterThanOrEqual(2);
+  await page.getByTestId('crm-timeline').getByRole('heading').scrollIntoViewIfNeeded();
+  await shot(page, 'crm-pool-mobile-r4-02-after-overlap');
+  await expectNoHorizontalOverflow(page);
+});

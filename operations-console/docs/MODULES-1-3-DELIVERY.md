@@ -1,4 +1,4 @@
-# 经营中枢模块 1–3 本地交付说明（2026-12-27，含 R2 复审整改 §8、R3 终审整改 §9）
+# 经营中枢模块 1–3 本地交付说明（2026-12-27，含 R2 复审整改 §8、R3 终审整改 §9、R4 终审整改 §10）
 
 > 范围：① 经营首页部门切换与口径联动；② 新媒体 AI 拆解 5 人白名单；③ 抖音收藏/拆解默认私有、主动分享进团队选题、保留分配接收与后端隔离。
 > 状态：**仅本地开发与隔离验证，未 push、未部署、未执行任何生产迁移或生产配置改动，未连接真实客户数据或生产库**。
@@ -222,3 +222,18 @@
 - 原生 PG 17.12 外盘临时实例：`native-r4.mjs` **10/10 PASS**、`native-base.mjs`（B1/M1/ACL）通过、`verify-r3.mjs` 回归 **19/19 PASS**；测完已停库并清理 data/sock。
 - Playwright 五套件：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；含新增移动端 R3-04 历史记录加载更多用例通过）**，日志 `playwright.log` 与 35 张截图见 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/`、`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r4/` 与 `MODULE-4-CRM-POOL-DELIVERY.md §13.1`。
 - `git diff --check ccc95df..HEAD` 零输出；未 `npm install`、未碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/配置/部署，未推远端未建 PR。
+
+---
+
+## 10. R4 独立终审整改记录（模块 1–3 相关：R4-01、R4-03，2026-12-27）
+
+| 编号 | 级别 | 整改内容 | 回归证据 |
+|---|---|---|---|
+| R4-01（本提交回归） | MAJOR | `sql/20261226_marketing_privacy_share.sql` 模板备份恢复条件严格限定：仅当模板 `source_asset = 'topic:<id>'` 指向 `marketing_topics_privacy_backup` 中真实发生业务键冲突（`backup_reason = 'restore_conflict_kept_active'`）且该选题未能恢复活跃时才标记 `restore_conflict_archived_template` 并记录 `kept_topic_id`；移除无选题备份表时按“不存在选题”一刀切归档的 `ELSE` 分支。无冲突私有模板（`source_asset` 为空、自定义文本或指向不存在选题如 `topic:nonexistent_r401_1`）在回滚重迁时一律恢复至活跃 `marketing_templates`，保持原归属、`visibility='private'` 与全部字段不变 | PGlite `test/marketing-db.mjs`：`r4_01_rollback_archives_private_templates_then_reapply_restores_active`（3 个无冲突私有模板：不存在选题 / 空来源 / 自定义来源；回滚后备份 3 条 `private_template`、活跃 0；重迁后活跃 3 条且逐字段快照完全一致、备份剩余 0）、`r4_01_restored_private_templates_visible_to_owner_only`（真实 BFF 归属人列表可见 3 条 `private`，经理 bootstrap 不可见任何标题/ID）；静态契约 `test/marketing-sql.test.mjs` 新增 R4-01 断言；原生 PG 17.12：`r4_01_native_private_templates_rollback_then_reapply_restore_active`（逐字段恢复、归属人可见/非归属同事不可见）；原 R3-02 冲突备份回归 `r3_02_*` 全部保留通过 |
+| R4-03（R3 已存在） | MAJOR | `src/http-app.mjs` `persistMarketingBreakdown` 参考池改为严格团队可见边界：在账号可见切片基础上再排除 `visibility='private'` 模板及关联选题为 private 的模板，仍排除 AI 拆解模板与业务线不匹配项——归属人、admin 触发的团队拆解都只参考团队可见模板；`src/marketing-ai-core.mjs` `selectReferenceTemplate` 纵深防御跳过 `visibility='private'` 模板。因此私有/后续分享选题也只会记录团队模板作为参考，团队拆解的 `body_md` 与 `structure.meta.referenceTemplateId/Name` 不含任何私有手写/拆解模板的标题、ID 或正文 | 单元 `test/marketing-ai.test.mjs`：`R4-03 团队 AI 拆解参考池严守团队可见边界…`（归属人私有手写模板为同业务线/同平台/分镜且原本评分最高：归属人生成团队拆解 `referenceTemplateId=ml_seed_douyin_oral` 且不含私有 ID/标题/正文；非归属同事读取团队拆解 `body_md`/`structure`/响应均无私有痕迹；admin 触发同样只参考团队模板；私有收藏先拆解后分享到团队，同事读取分享后的团队拆解仍零私有参考）；PGlite：`r4_03_pglite_team_breakdown_excludes_private_reference`（真实 SQL/适配器/BFF：引用模板在库 `visibility='team'`，同事读取无私有标题/ID/正文）；原生 PG 17.12：`r4_03_native_team_breakdown_excludes_private_reference`（真实 BFF + PostgREST 适配器经原生 PG：归属人可见私有手写模板、参考模板库内 `visibility='team'`、非归属同事读取团队拆解零私有参考） |
+
+### 10.1 R4 复验摘要（模块 1–3；全部隔离/合成数据，未执行 `npm install`）
+- `npm run typecheck` 通过（0 error）；`npm test` **241 tests / 241 pass / 0 fail / 0 skipped**。
+- PGlite `PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs`：**ALL PASSED: 266 checks（rpc calls 376）**；`test/crm-pool-db.mjs`：**ALL PASSED: 198 checks（rpc calls 196）**。
+- 原生 PostgreSQL 17.12 外盘临时实例（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/pg-local`，Unix socket 45998，数据库 `r5marketing`/`r5crm`/`r5verify3`）：`native-r5.mjs` **12/12 PASS**（迁移幂等、R3-01 4 项、R3-06 3 项、R3-02 2 项、R4-01、R4-03）；`native-base.mjs`（B1 四路径、M1、ACL/RLS、m6）通过；`verify-r3.mjs` 回归 **19/19 PASS**（N1 5 条行锁路径、M1、N2、N3、N7、N8、N11、N12）；营销最小权限复核 11 个 RPC 全部 `SECURITY DEFINER` + `search_path=pg_catalog` + 仅 `marketing_bff`、12 张 `marketing_private` 表（含 3 张隐私备份表）RLS 开/0 policy/0 非所有者授权、schema USAGE 泄露 0；日志均在 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/`。测完已 `pg_ctl stop`（status 确认 no server running）并删除 `pg-local/data` 与 socket 目录。
+- CRM 归属的 R4-02（跟进分页代际/中止）与 R4-04（回收 CLI 严格参数解析）见 `MODULE-4-CRM-POOL-DELIVERY.md §14` 与 §14.1；Playwright 五套件结果详见该文档 §14.1。

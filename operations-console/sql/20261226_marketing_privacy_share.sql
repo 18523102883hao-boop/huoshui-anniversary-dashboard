@@ -149,21 +149,24 @@ BEGIN
       UPDATE marketing_private.marketing_templates_privacy_backup b
         SET backup_reason = 'private_template', kept_topic_id = ''
         WHERE b.backup_reason = 'restore_conflict_archived_template';
-      -- R3-02：关联旧备份选题未能恢复（业务键冲突由活跃行取代/归档）的模板不挂回活跃表，标记归档留存并记录可追溯的活跃选题 id
+      -- R3-02 / R4-01：仅当模板 source_asset 指向真实发生业务键冲突（restore_conflict_kept_active）的备份选题且该选题未能恢复活跃时，
+      -- 才标记归档留存并记录可追溯的活跃选题 id；无冲突私有模板（含 source_asset 为空、自定义文本或指向不存在选题）一律恢复活跃。
       IF to_regclass('marketing_private.marketing_topics_privacy_backup') IS NOT NULL THEN
         UPDATE marketing_private.marketing_templates_privacy_backup b
           SET backup_reason = 'restore_conflict_archived_template',
               kept_topic_id = COALESCE((
                 SELECT k.kept_topic_id FROM marketing_private.marketing_topics_privacy_backup k
-                 WHERE k.id = substr(b.source_asset, 7) AND k.kept_topic_id <> ''
+                 WHERE k.id = substr(b.source_asset, 7)
+                   AND k.backup_reason = 'restore_conflict_kept_active'
+                   AND k.kept_topic_id <> ''
                  ORDER BY k.backup_seq DESC LIMIT 1), '')
           WHERE left(b.source_asset, 6) = 'topic:' AND length(b.source_asset) > 6
-            AND NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = substr(b.source_asset, 7));
-      ELSE
-        UPDATE marketing_private.marketing_templates_privacy_backup b
-          SET backup_reason = 'restore_conflict_archived_template', kept_topic_id = ''
-          WHERE left(b.source_asset, 6) = 'topic:' AND length(b.source_asset) > 6
-            AND NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = substr(b.source_asset, 7));
+            AND NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = substr(b.source_asset, 7))
+            AND EXISTS (
+              SELECT 1 FROM marketing_private.marketing_topics_privacy_backup k
+               WHERE k.id = substr(b.source_asset, 7)
+                 AND k.backup_reason = 'restore_conflict_kept_active'
+            );
       END IF;
       EXECUTE format(
         'INSERT INTO marketing_private.marketing_templates (%s)

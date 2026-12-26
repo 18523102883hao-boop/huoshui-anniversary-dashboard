@@ -1,6 +1,6 @@
 # 模块 4 · CRM 客户公海（方案 A 原生实现）交付说明
 
-> 日期：2026-12-27（含盲审 R1 复审一次性整改 §11、R2 复审一次性整改 N1–N13 §12、R3 终审一次性整改 R3-01～R3-06 §13）｜基线：`ccc95df`（本地 `origin/main` 引用；本轮未 push、未建 PR、未部署、未改生产配置或生产库）｜分支：`18523102883hao-boop/ops-crm-pool`（工作区 `/Users/Zhuanz/orca/workspaces/anniversary-dashboard/ops-crm-pool`）
+> 日期：2026-12-27（含盲审 R1 复审一次性整改 §11、R2 复审一次性整改 N1–N13 §12、R3 终审一次性整改 R3-01～R3-06 §13、R4 终审整改 R4-02/R4-04 §14）｜基线：`ccc95df`（本地 `origin/main` 引用；本轮未 push、未建 PR、未部署、未改生产配置或生产库）｜分支：`18523102883hao-boop/ops-crm-pool`（工作区 `/Users/Zhuanz/orca/workspaces/anniversary-dashboard/ops-crm-pool`）
 > 依据：浩哥在工单 event `e1429` 拍板三项决定（原型通过按方案 A 正式开发；入口 `/assessment/crm-pool/` 并同步 `route-owner.mjs`；确认市场部“湛娟”即“战娟”同一人，顺手更新 `docs/MODULES-1-3-DELIVERY.md` 为已确认）。
 > 红线遵守：**不碰真实客户数据/Excel（全部 100% 合成夹具与合成号段 1390001xxxx / 1390002xxxx）；不碰 `/assessment/crm-pilot/` 四人试点；不推远端、不建 PR、不改生产配置或部署上线；不复制 GPL/AGPL 源码、不引入 Java/PHP 重栈或新依赖**（`package.json` / `package-lock.json` 未改动；公海规则全部按行为原创实现）。
 
@@ -291,5 +291,29 @@
   - `verify-r3.mjs` 回归（N1 行锁内部门授权 5 条路径、M1、N2、N3、N7、N8、N11、N12）→ `native-r3-regression.log`：**19/19 PASS**。
   - 临时实例测完已 `pg_ctl stop` 并清理 `pg-local/data` 与 socket 目录。
 - Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；新增 `[mobile] CRM公海·R3-04 手机端历史记录…` 通过，`[desktop]` 按设计跳过）**；日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/playwright.log`；截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r4/`（共 35 张，含 R3-04 手机截图 `crm-pool-mobile-followups-total-load-more.png`、`crm-pool-mobile-followups-after-load-more.png`）。
+- `git diff --check ccc95df..HEAD`：零输出。
+- 红线复核：未触碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/生产配置/部署；未 `npm install`、未推远端、未建 PR；仅本地提交。
+
+---
+
+## 14. R4 独立终审整改记录（CRM 公海 R4-02 / R4-04；R4-01 / R4-03 见 `MODULES-1-3-DELIVERY.md §10`，2026-12-27）
+
+| 编号 | 级别 | 整改落点 | 自动化与实测回归 |
+|---|---|---|---|
+| R4-02（本提交回归） | MAJOR | `web/src/pages/CrmPoolPage.tsx` `LeadDetail`：为跟进历史分页维护单调递增代际号 `followupGenerationRef` 与 `followupAbortRef`（`AbortController`）。切换客户（卸载清理 effect）、详情刷新（`detail` 变化 effect）、保存跟进、保存预约、详情内领取时递增代际号并 `abort()` 旧分页请求；`loadMoreFollowups` 捕获当前代际号与 `detail` 快照，响应/异常到达时若代际已变、详情快照已切换或请求已中止一律丢弃（不覆写 `followupsTotal`、`followupsPage`、`followupsHasMore`、列表与 `followupsLoading`，也不弹错误 toast），仅新代际继续按新快照推进分页并去重合并。`web/src/lib/api.ts`：`RequestOptions` / `request` / `crmPoolApi.lead` 透传可选 `AbortSignal` | Playwright 手机端 390×844：`CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠…`（120 条历史、首屏 50 条；挂起旧第 2 页响应后在正常跟进表单保存新跟进 POST 200，详情刷新至 121 条首屏 50 条；释放旧第 2 页响应后标题仍 `历史记录（121）`、进度仍 `已加载 50/121`、列表仍 50 条、加载按钮保留，旧响应不覆写总数/游标/列表；随后按新快照加载第 2 页至 100 条、第 3 页至 121 条唯一历史，按钮消失，含 `R4-02 历史第 049 条` 与新保存跟进各 1 条；截图 `crm-pool-mobile-r4-02-before-overlap.png`、`crm-pool-mobile-r4-02-after-overlap.png`） |
+| R4-04（R3 已存在） | MAJOR | `scripts/crm-pool-recycle-job.mjs` `main`：严格解析全部 CLI 参数，仅接受 `--department <val>` 与 `--department=<val>`（部门白名单 `huiji/yongxun/admin`，空值/裸 `--department`/非法值立即退出 2 `INVALID_DEPARTMENT`）；任何未知参数、拼写错误或多余位置参数（`--departmnt huiji`、未知 `--xxx`、裸位置参数等）在解析阶段直接报 `INVALID_ARGUMENT` 并退出 2，不解析存储配置、不发起任何 RPC/网络请求；仅在无任何非法参数且未传 `--department` 时执行全馆回收；脚本头部用法说明同步更新 | 单元 `test/crm-pool-r1.test.mjs`：`R4-04 回收 CLI 严格参数解析…`（隔离进程 + `--import` fetch 替身：`--department huiji`、`--department=huiji`、`--department=yongxun` 均恰好发起 1 次 `crm_pool_recycle` 且 `p_department` 精确为限定部门、`p_allowed_departments=null`；无参数为全馆 `p_department=''`；`--department=`、裸 `--department`、`--department bad-scope` 退出 2 `INVALID_DEPARTMENT` 且零 RPC；`--departmnt huiji`、`--department huiji extra`、裸位置参数 `huiji`、`--unknown` 退出 2 `INVALID_ARGUMENT` 且零 RPC；原 `N10 回收脚本裸 --department…` 回归保留通过） |
+| R4-01 / R4-03（营销侧） | MAJOR | 见 `MODULES-1-3-DELIVERY.md §10`（无冲突私有模板回滚重迁恢复活跃；团队 AI 拆解参考池仅团队可见模板、零私有参考标题/ID/正文泄露） | 见 `MODULES-1-3-DELIVERY.md §10` 与 §10.1 |
+
+### 14.1 R4 复验证据（全部隔离/合成数据；未执行 `npm install`，复用外接盘 `node_modules` 软链）
+- `npm run typecheck`：通过（0 error）。
+- `npm test`（含 `build:web`）：**241 tests / 241 passed / 0 failed / 0 skipped**（R3 基线 239 + 本轮新增 R4-03、R4-04 两项单测）。
+- PGlite：`test/crm-pool-db.mjs` **ALL PASSED: 198 checks（rpc calls 196）**；`test/marketing-db.mjs` **ALL PASSED: 266 checks（rpc calls 376）**（新增 R4-01 回滚重迁恢复活跃/归属人可见经理不可见、R4-03 团队拆解零私有参考真实 SQL 回归）。
+- 原生 PostgreSQL 17.12（外盘临时实例 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/pg-local`，Unix socket 45998，独立数据库 `r5marketing`/`r5crm`/`r5verify3`，日志目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/`）：
+  - `native-r5.mjs` → `native-r5.log`：**12/12 PASS**（迁移两次幂等；R3-01 归属人先发/同事先发重叠撤回与事务内撤回 `transactionid` 等待 403 零写入；R3-06 手写模板不被覆盖/重做/主键占用新建 3 项；R3-02 回滚期重收藏后再正迁保留活跃行/旧备份归档/唯一索引/备份表 RLS 零 policy 零授权；R4-01 无冲突私有模板回滚重迁逐字段恢复活跃、归属人列表可见非归属同事不可见；R4-03 私有手写模板不进入团队拆解参考池、引用模板库内 `visibility='team'`、同事读取团队拆解无私有标题/ID/正文）。
+  - `native-base.mjs`（CRM B1/M1/ACL/m6）→ `native-base.log`：通过（B1 四路径 `ROLLBACK_BLOCKED` 且保留 1 主档/1 订单/0 孤立审计；M1 并发转交与批量转交等待 advisory 锁后 `CAPACITY_LIMIT_REACHED`、目标在库 20；CRM 12 个 RPC 仅 `crm_pool_bff` 可执行、4 张表 RLS 开启 0 policy 0 暴露；m6 DST/跟进结果 NULL/Unicode 160 码点一致）。
+  - `verify-r3.mjs` 回归（N1 5 条行锁内部门授权路径、M1、N2、N3、N7、N8、N11、N12）→ `native-r3-regression.log`：**19/19 PASS**。
+  - `native-marketing-acl.log`：11 个 `marketing_*` 公开 RPC 全部 `SECURITY DEFINER` + `search_path=pg_catalog` + 仅 `marketing_bff`；12 张 `marketing_private` 表（含 2 张隐私备份表与 1 张重复归并备份表）RLS 开启/0 policy/0 非所有者授权；非所有者 schema USAGE 泄露 0。
+  - 临时实例测完已 `pg_ctl stop -m fast`（`pg_ctl status` 确认 no server running），并删除 `pg-local/data` 与 socket 目录。
+- Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**21 passed / 21 skipped / 0 failed（42 tests，12.5m，exit 0；新增 `[mobile] CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠…` 通过，`[desktop]` 按设计跳过）**；日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/playwright.log`；截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r5/`（共 37 张，含 R4-02 手机截图 `crm-pool-mobile-r4-02-before-overlap.png`、`crm-pool-mobile-r4-02-after-overlap.png` 与 R3-04 两张）。
 - `git diff --check ccc95df..HEAD`：零输出。
 - 红线复核：未触碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/生产配置/部署；未 `npm install`、未推远端、未建 PR；仅本地提交。

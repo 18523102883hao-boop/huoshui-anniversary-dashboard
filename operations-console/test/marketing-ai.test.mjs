@@ -1108,3 +1108,86 @@ test('R3-06 同选题已有手写模板时触发 AI 拆解：新建 AI 模板且
     await srv.close();
   }
 });
+
+test('R4-03 团队 AI 拆解参考池严守团队可见边界：归属人私有手写模板的标题/ID/正文绝不进入团队拆解', async () => {
+  const privateId = 'ml_r403_private_manual';
+  const privateTitle = 'R4-03 私有手写参考标题·仅本人可见';
+  const privateBody = 'R4-03 私有手写正文哨兵';
+  const generated = generateTemplateFallback({ topic: { business_line: 'huiji' } });
+  const srv = await startServer({
+    wrapMarketingStore: (base) => {
+      base._db.templates.push({
+        id: privateId, name: privateTitle, platform: 'douyin', format: '分镜', business_line: 'huiji', status: 'active',
+        structure: { hook: 'R4-03 私有结构哨兵' }, body_md: privateBody, source_asset: 'topic:r403-nonexistent-private-topic',
+        visibility: 'private', owner_id: 'demo_marketing', updated_by: '市场部示例',
+        created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z', seq: 1
+      });
+      return base;
+    },
+    configOverrides: { marketingAiBridge: { async generate() { return { result: generated }; } } }
+  });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const ownerTemplates = await owner.request('/api/marketing/templates');
+    assert.equal(ownerTemplates.status, 200);
+    assert.equal((ownerTemplates.body.data.items || []).some((item) => item.id === privateId), true, '归属人本人应能看到自己的私有手写模板');
+    const assertNoPrivateReference = (template, surfaces, label) => {
+      assert.notEqual(template.structure.meta.referenceTemplateId, privateId, `${label} 不得引用私有模板 ID`);
+      assert.notEqual(template.structure.meta.referenceTemplateName, privateTitle, `${label} 不得引用私有模板标题`);
+      for (const surface of surfaces) {
+        assert.equal(String(surface).includes(privateId), false, `${label} 不得出现私有模板 ID`);
+        assert.equal(String(surface).includes(privateTitle), false, `${label} 不得出现私有模板标题`);
+        assert.equal(String(surface).includes(privateBody), false, `${label} 不得出现私有模板正文`);
+      }
+    };
+
+    // 归属人为团队选题生成 AI 拆解：私有手写模板即使同业务线同平台同分镜且语义上更匹配，也不得进入参考池
+    const teamCreated = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R4-03 团队选题 AI 拆解', source_type: 'manual', platform: 'douyin', business_line: 'huiji'
+    } });
+    assert.equal(teamCreated.status, 200, JSON.stringify(teamCreated.body).slice(0, 200));
+    const teamTopicId = teamCreated.body.data.topic.id;
+    const teamBreakdown = await owner.request(`/api/marketing/topics/${teamTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(teamBreakdown.status, 200, JSON.stringify(teamBreakdown.body).slice(0, 240));
+    const teamTpl = teamBreakdown.body.data.template;
+    assert.equal(teamTpl.visibility, 'team');
+    assert.equal(teamTpl.structure.meta.referenceTemplateId, 'ml_seed_douyin_oral', '团队拆解只能参考团队可见模板');
+    assertNoPrivateReference(teamTpl, [teamTpl.body_md, JSON.stringify(teamTpl.structure), teamBreakdown.text], '归属人生成的团队拆解');
+    const peerBoot = await peer.request('/api/marketing/bootstrap');
+    const peerTpl = (peerBoot.body.data.templates || []).find((item) => item.id === teamTpl.id);
+    assert.ok(peerTpl && peerTpl.source_asset === `topic:${teamTopicId}`, '非归属同事应可读取团队拆解');
+    assertNoPrivateReference(peerTpl, [peerTpl.body_md, JSON.stringify(peerTpl.structure), peerBoot.text], '非归属同事读取团队拆解');
+
+    // admin 触发团队选题同样只参考团队可见模板
+    const adminCreated = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R4-03 管理员触发团队拆解', source_type: 'manual', platform: 'douyin', business_line: 'huiji'
+    } });
+    assert.equal(adminCreated.status, 200);
+    const adminTopicId = adminCreated.body.data.topic.id;
+    const adminBreakdown = await admin.request(`/api/marketing/topics/${adminTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(adminBreakdown.status, 200, JSON.stringify(adminBreakdown.body).slice(0, 240));
+    assertNoPrivateReference(adminBreakdown.body.data.template, [adminBreakdown.body.data.template.body_md, JSON.stringify(adminBreakdown.body.data.template.structure), adminBreakdown.text], 'admin 触发的团队拆解');
+
+    // 私有收藏先拆解再分享到团队：分享后的团队拆解同样不暴露任何私有参考元数据
+    const privateCreated = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R4-03 私有收藏先拆解再分享', source_type: 'collection', platform: 'douyin',
+      platform_item_id: 'r4-03-private-then-share', source_url: 'https://example.com/r4/03/share', business_line: 'huiji'
+    } });
+    assert.equal(privateCreated.status, 200, JSON.stringify(privateCreated.body).slice(0, 200));
+    const privateTopicId = privateCreated.body.data.topic.id;
+    assert.equal(privateCreated.body.data.topic.visibility, 'private');
+    const privateBreakdown = await owner.request(`/api/marketing/topics/${privateTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(privateBreakdown.status, 200, JSON.stringify(privateBreakdown.body).slice(0, 240));
+    assertNoPrivateReference(privateBreakdown.body.data.template, [privateBreakdown.body.data.template.body_md, JSON.stringify(privateBreakdown.body.data.template.structure), privateBreakdown.text], '私有收藏拆解');
+    const shared = await owner.request(`/api/marketing/topics/${privateTopicId}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(shared.status, 200, JSON.stringify(shared.body).slice(0, 200));
+    const peerAfterShare = await peer.request('/api/marketing/bootstrap');
+    const sharedTpl = (peerAfterShare.body.data.templates || []).find((item) => item.source_asset === `topic:${privateTopicId}`);
+    assert.ok(sharedTpl && sharedTpl.visibility === 'team', '分享后团队同事应可读取该拆解');
+    assertNoPrivateReference(sharedTpl, [sharedTpl.body_md, JSON.stringify(sharedTpl.structure), peerAfterShare.text], '分享后的团队拆解');
+  } finally {
+    await srv.close();
+  }
+});
