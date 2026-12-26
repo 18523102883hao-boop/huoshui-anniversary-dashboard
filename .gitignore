@@ -13,3 +13,7 @@ test-results/
 
 operations-console/screenshots/
 **/__pycache__/
+
+# 历史备份文件已由 git 历史保留，不再入库
+*.bak-*
+*.bak

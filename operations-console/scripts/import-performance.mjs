@@ -2,10 +2,11 @@
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join, posix, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 
-const PREVIEWS = '/Users/Zhuanz/orca/previews';
+const PREVIEWS = join(homedir(), 'orca/previews');
 const PACKAGE = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
 const DESTINATION = join(PACKAGE, 'performance');
 const BOARD_SPECS = [

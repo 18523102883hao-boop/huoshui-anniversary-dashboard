@@ -48,7 +48,9 @@ plist_src="$script_dir/launchd/com.hao.sales28-advisor-bridge.plist"
 plist_dst="$HOME/Library/LaunchAgents/com.hao.sales28-advisor-bridge.plist"
 if [ -f "$plist_src" ]; then
   mkdir -p "$HOME/Library/LaunchAgents"
-  cp -p "$plist_src" "$plist_dst"
+  # 模板使用 __HOME__ 占位，安装时替换为当前用户主目录，避免公开仓库出现本机用户名
+  sed "s|__HOME__|$HOME|g" "$plist_src" > "$plist_dst"
+  chmod 644 "$plist_dst"
   say "已安装 launchd 配置：${plist_dst}（未自动加载）"
 fi
 

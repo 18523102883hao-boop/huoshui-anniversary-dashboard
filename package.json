@@ -1,0 +1,15 @@
+{
+  "name": "huoshui-anniversary-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "28度活水馆经营中枢与周年庆大屏：P1 历史事故回归与 PUBLIC 仓防泄露一键验证",
+  "scripts": {
+    "verify:p1": "node scripts/verify-p1.mjs",
+    "verify:leaks": "node scripts/p1/public-leak-scan.mjs",
+    "test:guardrails": "node --test tests/p1/*.test.mjs",
+    "test:unit": "npm --prefix operations-console test",
+    "typecheck": "npm --prefix operations-console run typecheck",
+    "build:web": "npm --prefix operations-console run build:web",
+    "test:e2e": "cd operations-console && E2E_USE_MOCK_SERVER=1 npx playwright test --config e2e/playwright.config.ts"
+  }
+}

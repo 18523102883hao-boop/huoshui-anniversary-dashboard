@@ -14,7 +14,7 @@
 >    - 运行 `bash deploy-s4-prod.sh` 前先完成上面的 DB 与应用发布；随后生成本机受控配置：`node mint-advisor-bridge-token.mjs --env-out ~/.config/sales28-advisor/advisor.env`（交互输入 Supabase JWT Secret 并隐藏回显；生成 `role=assessment_advisor_bridge` 令牌与 HMAC 密钥，文件 0600，不打印任何值；JWT Secret 也可经 `SUPABASE_JWT_SECRET_FILE` 指向 root-only 文件传入）。
 >    - 把该 `advisor.env` 上传到 OrcaTerm（root-only）并执行 `bash configure-advisor-env.sh --from-env-file /root/.../advisor.env`：脚本自动备份 `/etc/coachmate-operations.env`、仅写入 `ADVISOR_BRIDGE_TOKEN`/`ADVISOR_BRIDGE_HMAC_SECRET`、重启 `coachmate-operations.service`、核对 `advisorBridge=true` 且未签名 `bridge/claim` 返回 403；失败自动恢复。
 >    - 本机执行 `bash install-local-runtime.sh --load-launchd`：加载 `com.hao.sales28-advisor-bridge`，默认 `--responder orca` 调用本机 Orca 托管 Claude CLI（`-p --bare --tools "" --json-schema`，无工具、无会话落盘、仅发送脱敏事实包，超时默认 120s，本地再次校验快照绑定/证据白名单/禁全绿）。
->    - 现有两项 Orca 自动化（周复盘 `943aac4e-128c-4639-8ae7-c82fb82eaa72`、晨报 `29f0b7b9-bfa0-4e6d-b62a-948a9c4c3b94`）的 precheck 已改为 `run_sales28_refresh_and_ingest.py`（保留原聊天输出，不新增自动化；`run_key` 幂等；未配置 ADVISOR_* 时 ingest 状态为 `skipped_not_configured` 且 precheck 仍返回 0，不阻断简报）。若在其它主机执行，按同样命令用 `orca automations edit <id> --precheck '<python> /Users/Zhuanz/.local/share/huoshui-sync/run_sales28_refresh_and_ingest.py --mode daily|weekly --days 14' --precheck-timeout 180` 更新。
+>    - 现有两项 Orca 自动化（周复盘 `943aac4e-128c-4639-8ae7-c82fb82eaa72`、晨报 `29f0b7b9-bfa0-4e6d-b62a-948a9c4c3b94`）的 precheck 已改为 `run_sales28_refresh_and_ingest.py`（保留原聊天输出，不新增自动化；`run_key` 幂等；未配置 ADVISOR_* 时 ingest 状态为 `skipped_not_configured` 且 precheck 仍返回 0，不阻断简报）。若在其它主机执行，按同样命令用 `orca automations edit <id> --precheck '<python> ~/.local/share/huoshui-sync/run_sales28_refresh_and_ingest.py --mode daily|weekly --days 14' --precheck-timeout 180` 更新。
 >    - 核验：总监在经营首页提问应 `202 → succeeded` 且答复来自真实模型（带需核对警示/证据/预览建议），`/assessment/api/advisor/briefs/latest?kind=morning` 在首份简报写入后返回 `brief` 非空；经理/教练 `/api/advisor/*` 与 `/assessment/manager-reports` 仍 403；`journalctl -u coachmate-operations --since ... -o cat | grep console.started` 仅出现布尔 `advisorUpstream:true, advisorBridge:true`，无明文秘密。
 >    - 回滚：`bash configure-advisor-env.sh --remove`（等价 L1，重启 4179 后 `advisorBridge=false`、未签名 bridge 503）并 `launchctl bootout gui/$(id -u)/com.hao.sales28-advisor-bridge`；如需撤销 DB 权限变更按 `08-revoke` 备份/回退策略执行，恢复匿名权限前须先回滚脚本到旧版并评估旧站点依赖。
 >
@@ -58,7 +58,7 @@
 ## 1. 上传上线包到 OrcaTerm
 
 本地文件路径（本机）：
-`/Users/Zhuanz/orca/workspaces/anniversary-dashboard/kaluga/operations-console/.release/s4-prod-75f297c8dd1f.tar.gz`
+`<本机工作区>/operations-console/.release/s4-prod-75f297c8dd1f.tar.gz`
 （对应 `.sha256` 同目录；解压产物目录 `s4-prod-75f297c8dd1f/`）
 
 1. 在腾讯云 OrcaTerm 文件管理上传 `s4-prod-75f297c8dd1f.tar.gz` 到 `/root/`（上传后先核对 SHA-256 与本地一致）。

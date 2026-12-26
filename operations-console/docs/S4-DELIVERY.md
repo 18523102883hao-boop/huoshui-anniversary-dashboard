@@ -1,7 +1,7 @@
 # 经营中枢 S4 全项目 · 隔离开发与交付报告
 
 > **交付日期**：2026-12-21（Asia/Shanghai）  
-> **工作树**：`/Users/Zhuanz/orca/workspaces/anniversary-dashboard/dragonfish`（分支 `18523102883hao-boop/dragonfish`，独立 worktree）  
+> **工作树**：独立开发 worktree（分支 `18523102883hao-boop/dragonfish`）  
 > **基线**：`origin/main` = `490a1abd841b`（与开发起点一致，未推送、未合并、未发布）  
 > **范围声明**：全部改动仅存在于 `operations-console/`；未修改线上数据库、生产配置、既有 Orca 自动化、电视大屏（`tv/`）、企微报单（`report/`、`operations-sync/`、`deploy/report-*`）与体测/CoachMate 模块；未将任何真实数据或密钥外发；未改变旧版业绩看板静态资产与原 CSP。
 
@@ -11,7 +11,7 @@
 
 | 项目 | 实测结果 |
 | --- | --- |
-| 实际运行引擎 | Node `v22.23.1`（`/Users/Zhuanz/.local/bin/node`）、npm `10.9.8`；Orca `1.4.316` |
+| 实际运行引擎 | Node `v22.23.1`、npm `10.9.8`；Orca `1.4.316` |
 | Git 起始状态 | `git status` 干净；`origin/main = 490a1abd841b`；开发始于独立 worktree `dragonfish` |
 | 既有预览保护 | 45894 静态原型（PID 31003，绑定 `100.100.1.1 / 192.168.68.213 / 192.168.8.42 / 127.0.0.1`）全程存活并返回 200，未重启、未改动 |
 | 既有 Orca 自动化（只读核实） | `Sales 28 每周经营复盘（周一 09:00）` id `943aac4e-128c-4639-8ae7-c82fb82eaa72`，`rrule 0 9 * * 1`，`enabled:true`，`agentId:claude`，`lastRunAt` 非空；`Sales 28 每日作战简报（周二至周日 08:30）` id `29f0b7b9-bfa0-4e6d-b62a-948a9c4c3b94`，`rrule 30 8 * * 0,2-6`，`enabled:true`，`lastRunAt:null`（首跑计划 2026-12-22 08:30，尚未到达） |

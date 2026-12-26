@@ -134,17 +134,26 @@ test.describe('S4 经营首页与旧版看板保留', () => {
   test('经理：默认经营首页零总监泄漏，Sales 28 / 经理日报 API 与页面均 403', async ({ page, isMobile }) => {
     test.skip(isMobile, '桌面端执行一次经理硬隔离校验');
     const phone = '13800000004';
-    await page.goto('/assessment/');
-    await expect(page.locator('.login-card')).toBeVisible();
-    await page.getByLabel('手机号').fill(phone);
-    await page.getByLabel('密码', { exact: true }).fill('000004');
-    await page.getByRole('button', { name: '登录', exact: true }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await page.getByLabel('当前密码').fill('000004');
-    await page.getByLabel('新密码', { exact: true }).fill('SyntheticManager2026');
-    await page.getByLabel('确认新密码').fill('SyntheticManager2026');
-    await page.getByRole('button', { name: '修改并进入' }).click();
-    await expect(page.getByRole('dialog')).toBeHidden();
+    const initialPassword = '000004';
+    const newPassword = 'SyntheticManager2026';
+    // 前序用例（原业绩看板/经理日报）可能已把同一隔离经理账号改密且未复位；两种状态都要能进入经理校验
+    const tryChanged = await page.request.post('/assessment/api/auth/login', { data: { phone, password: newPassword } });
+    if (tryChanged.ok()) {
+      await page.goto('/assessment/');
+      await expect(page.locator('.app-main')).toBeVisible();
+    } else {
+      await page.goto('/assessment/');
+      await expect(page.locator('.login-card')).toBeVisible();
+      await page.getByLabel('手机号').fill(phone);
+      await page.getByLabel('密码', { exact: true }).fill(initialPassword);
+      await page.getByRole('button', { name: '登录', exact: true }).click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await page.getByLabel('当前密码').fill(initialPassword);
+      await page.getByLabel('新密码', { exact: true }).fill(newPassword);
+      await page.getByLabel('确认新密码').fill(newPassword);
+      await page.getByRole('button', { name: '修改并进入' }).click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+    }
     try {
       await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
       await expect(page.getByTestId('s4-home')).toBeVisible();

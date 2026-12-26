@@ -62,9 +62,18 @@ const handler = createHandler({
 
 const bindHosts = String(process.env.S4_BIND_HOSTS || '127.0.0.1')
   .split(',').map((host) => host.trim()).filter(Boolean);
+// 与生产统一入口 src/edge.mjs 保持一致：根路径 308 跳转到 /assessment/ 经营首页
+const withRootRedirect = (req, res) => {
+  const url = new URL(req.url || '/', 'http://localhost');
+  if (url.pathname === '/') {
+    res.writeHead(308, { Location: `/assessment/${url.search}`, 'Cache-Control': 'no-store' }).end();
+    return;
+  }
+  return handler(req, res);
+};
 for (const host of bindHosts) {
   try {
-    createServer(handler).listen(port, host, () => {
+    createServer(withRootRedirect).listen(port, host, () => {
       console.log(JSON.stringify({ event: 'mock.started', port, host, mode: 'local-demo', data: 'synthetic' }));
     }).on('error', (error) => {
       console.error(JSON.stringify({ event: 'mock.bind_failed', port, host, code: error?.code || 'ERROR' }));
