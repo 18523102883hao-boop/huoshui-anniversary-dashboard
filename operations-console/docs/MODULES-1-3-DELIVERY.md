@@ -1,4 +1,4 @@
-# 经营中枢模块 1–3 本地交付说明（2026-12-26，含 R2 复审整改 §8）
+# 经营中枢模块 1–3 本地交付说明（2026-12-27，含 R2 复审整改 §8、R3 终审整改 §9）
 
 > 范围：① 经营首页部门切换与口径联动；② 新媒体 AI 拆解 5 人白名单；③ 抖音收藏/拆解默认私有、主动分享进团队选题、保留分配接收与后端隔离。
 > 状态：**仅本地开发与隔离验证，未 push、未部署、未执行任何生产迁移或生产配置改动，未连接真实客户数据或生产库**。
@@ -203,3 +203,22 @@
 - PGlite `test/marketing-db.mjs`：**257 checks（rpc calls 321）**；原生 PG 同套件：**257 checks（rpc calls 321）**（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/native-marketingdb.log`）。
 - 原生 PG 自建 R3 验证脚本 19/19 通过（含 M1/N2/N11 等），日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify.log`；临时 PG 17.12 实例测完已停止并清理数据目录与 socket。
 - Playwright 完整套件：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志与截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/`（见 `MODULE-4-CRM-POOL-DELIVERY.md §12.1`）。
+
+---
+
+## 9. R3 独立终审整改记录（模块 1–3 相关，2026-12-27）
+
+| 编号 | 整改内容 | 回归证据 |
+|---|---|---|
+| R3-01 / N11（BLOCKER） | `operations-console/src/http-app.mjs` AI 拆解并发合并与复用路径改为“共享执行、不共享鉴权结论”：每个等待者及执行者在交付前经 `marketingStore.getTopic` 最新 `visibility`/`owner_id` 复核选题与模板可见性（`deliverBreakdownForActor` / `reviewBreakdownTopicForActor`），撤回为私有后非归属人/非管理员一律 `403 TOPIC_ACCESS_REVOKED` 且不返回模板/正文；执行保存者因撤回被拒时归属人/管理员等待者以自身身份重试一次；初始请求命中已撤回私有选题同样 `403 TOPIC_ACCESS_REVOKED` | 单元 `test/marketing-ai.test.mjs`：`R3-01 归属人与非归属同事并发合并同一 AI 拆解…`、`R3-01 复用已有拆解返回路径…`；PGlite `test/marketing-db.mjs`：`r3_01_pglite_overlap_revoke_peer_403_no_body_owner_200_private`；原生 PG 17.12：`native-r4.mjs` 归属人先发/同事先发/事务内撤回（`transactionid` 等待）4 项 PASS，日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/native-r4.log` |
+| R3-02 / N2 | `sql/20261226_marketing_privacy_share.sql` 恢复隔离备份时协调业务唯一键 `(platform, platform_item_id, owner_id)`（`platform_item_id <> ''`）：活跃行优先（回滚期同归属人重收藏的同作品保留活跃行，未分享强制 `private`），冲突旧备份选题标记 `restore_conflict_kept_active` 留存备份表，多条备份同键仅保留最新一条（`restore_conflict_superseded_backup`），关联旧备份模板标记 `restore_conflict_archived_template` 归档并记录 `kept_topic_id`；新唯一索引 `marketing_topics_platform_item_owner_uidx` 100% 可建，备份表保持 RLS 零 policy + 全撤权 | PGlite：`r3_02_rollback_quarantines_and_old_version_recollects_same_item`、`r3_02_reapply_keeps_active_recollection_and_archives_old_backup`；原生 PG：`r3_02_native_rollback_quarantine_and_old_version_recollect`、`r3_02_native_reapply_keeps_active_archives_old_backup_and_index_builds` |
+| R3-06（新引入） | `marketing_save_breakdown` 更新既有模板仅匹配同选题 AI 拆解模板（`source_asset = 'topic:' || p_topic_id AND left(name,5) = 'AI拆解·'`），主键回查同样限定；目标主键被手写模板占用时自动生成新 `ml_ai_*` 主键新建；`src/marketing-store.mjs` 内存 `saveBreakdownTemplate` 使用 `isAiGeneratedTemplate` + 同选题 `source_asset` 同口径并处理主键占用 | 单元：`R3-06 同选题已有手写模板时触发 AI 拆解…`（HTTP，逐字段 deepEqual）、`R3-06 内存 store saveBreakdownTemplate…`；PGlite：`r3_06_ai_save_creates_new_ai_template_not_overwrite_manual`、`r3_06_ai_redo_updates_ai_template_only_manual_unchanged`、`r3_06_ai_save_pk_collision_with_manual_creates_new_pk`；原生 PG（真实 BFF + 适配器）：`r3_06_native_bff_*` 3 项 PASS |
+| R3-05 / N9（跨模块共享登录/报单会话） | `src/http-app.mjs` `resolveActor` 持久报单会话复验改用 `canAccessReport`（与签发同口径），顾问企微 UA 快捷报单首次/后续 `/api/report` 均 200；市场部仍不签发且 403 | 单元 `test/crm-pool-r1.test.mjs`：`R3-05 顾问企微 UA 快捷报单…` |
+| R3-03 / N5、R3-04 / N7（CRM 归属模块） | 转交目录归一化与详情跟进分页/前端加载更多见 `MODULE-4-CRM-POOL-DELIVERY.md §13` | 同上 §13 回归与 Playwright 手机端 R3-04 用例 |
+
+### 9.1 R3 复验摘要（模块 1–3）
+- `npm run typecheck` 通过；`npm test` **239/239 通过**（0 失败 0 跳过）。
+- PGlite `test/marketing-db.mjs`：**ALL PASSED: 263 checks（rpc calls 342）**（含 R3-01/R3-02/R3-06 真实 SQL/适配器/BFF 回归）；`test/crm-pool-db.mjs`：**198 checks（rpc calls 196）**。
+- 原生 PG 17.12 外盘临时实例：`native-r4.mjs` **10/10 PASS**、`native-base.mjs`（B1/M1/ACL）通过、`verify-r3.mjs` 回归 **19/19 PASS**；测完已停库并清理 data/sock。
+- Playwright 五套件：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；含新增移动端 R3-04 历史记录加载更多用例通过）**，日志 `playwright.log` 与 35 张截图见 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/`、`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r4/` 与 `MODULE-4-CRM-POOL-DELIVERY.md §13.1`。
+- `git diff --check ccc95df..HEAD` 零输出；未 `npm install`、未碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/配置/部署，未推远端未建 PR。

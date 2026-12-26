@@ -540,3 +540,59 @@ test('营销 BFF 令牌签发脚本：输出 0600 凭据文件、role=marketing_
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('R3-06 内存 store saveBreakdownTemplate 仅匹配同选题 AI 拆解模板，同选题手写模板逐字段不变', () => {
+  const store = createMarketingStore();
+  const topic = store.createTopic({
+    id: 'mt_r306_unit', title: 'R3-06 手写保护', source_type: 'manual', platform: 'douyin',
+    business_line: 'general', status: 'idea', visibility: 'team', owner_id: 'u_owner'
+  });
+  const manual = store.createTemplate({
+    id: 'ml_manual_r306', name: '手写模板（非AI）', platform: 'douyin', format: '口播', business_line: 'general',
+    status: 'active', structure: { hook: '手写结构' }, body_md: '手写正文不得覆盖',
+    source_asset: 'topic:mt_r306_unit', visibility: 'team', owner_id: 'u_owner', updated_by: 'u_owner'
+  });
+  const before = structuredClone(store.getTemplate(manual.id));
+  const saved = store.saveBreakdownTemplate({
+    topicId: topic.id,
+    templateId: 'ml_ai_r306_a',
+    template: { name: 'AI拆解·R3-06 新模板', source_asset: 'topic:mt_r306_unit', body_md: 'AI 生成正文', structure: { generated: true }, updated_by: 'u_owner' },
+    actor: { id: 'u_owner', role: 'marketing' }
+  });
+  assert.equal(saved.created, true);
+  assert.notEqual(saved.template.id, manual.id);
+  assert.equal(saved.template.id, 'ml_ai_r306_a');
+  assert.equal(saved.template.visibility, 'team');
+  assert.deepEqual(store.getTemplate(manual.id), before, '手写模板逐字段不变');
+  const updated = store.saveBreakdownTemplate({
+    topicId: topic.id,
+    templateId: saved.template.id,
+    template: { name: 'AI拆解·R3-06 重做', source_asset: 'topic:mt_r306_unit', body_md: 'AI 重做正文', structure: { generated: true } },
+    actor: { id: 'u_owner', role: 'marketing' }
+  });
+  assert.equal(updated.created, false);
+  assert.equal(updated.template.id, saved.template.id);
+  assert.equal(updated.template.body_md, 'AI 重做正文');
+  assert.deepEqual(store.getTemplate(manual.id), before, '重做 AI 拆解仍不触碰手写模板');
+  // 手写模板占用了目标主键时也不覆盖：新建独立 AI 模板主键
+  const collisionTopic = store.createTopic({
+    id: 'mt_r306_collision', title: 'R3-06 主键冲突', source_type: 'manual', platform: 'douyin',
+    business_line: 'general', status: 'idea', visibility: 'team', owner_id: 'u_owner'
+  });
+  const collidingManual = store.createTemplate({
+    id: 'ml_ai_r306_b', name: '手写模板占用主键', platform: 'douyin', format: '口播', business_line: 'general',
+    status: 'active', structure: {}, body_md: '占用主键的手写正文', source_asset: 'topic:mt_r306_collision',
+    visibility: 'team', owner_id: 'u_owner'
+  });
+  const collidingBefore = structuredClone(store.getTemplate(collidingManual.id));
+  const created = store.saveBreakdownTemplate({
+    topicId: collisionTopic.id,
+    templateId: 'ml_ai_r306_b',
+    template: { name: 'AI拆解·另一版本', source_asset: 'topic:mt_r306_collision', body_md: '第二份 AI 正文', structure: {} },
+    actor: { id: 'u_owner', role: 'marketing' }
+  });
+  assert.equal(created.created, true);
+  assert.notEqual(created.template.id, collidingManual.id);
+  assert.match(created.template.id, /^ml_ai_/);
+  assert.deepEqual(store.getTemplate(collidingManual.id), collidingBefore, '占用主键的手写模板逐字段不变');
+});

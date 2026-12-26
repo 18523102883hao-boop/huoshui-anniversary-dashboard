@@ -129,6 +129,49 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
   const [apptAt, setApptAt] = useState(() => toLocalInput(owned?.appointment_at) || defaultFutureInput(27));
   const [apptNote, setApptNote] = useState('');
   const [saving, setSaving] = useState(false);
+  // R3-04：跟进历史按页读取（每页 50 条），标题展示真实总数；加载更多去重追加且不重置滚动位置
+  const [followups, setFollowups] = useState<CrmPoolFollowup[]>(() => detail.followups || []);
+  const [followupsTotal, setFollowupsTotal] = useState<number>(() => {
+    const list = detail.followups || [];
+    return Math.max(list.length, Number.isFinite(Number(detail.followups_total)) ? Number(detail.followups_total) : list.length);
+  });
+  const [followupsHasMore, setFollowupsHasMore] = useState(detail.followups_has_more === true);
+  const [followupsPage, setFollowupsPage] = useState(1);
+  const [followupsLoading, setFollowupsLoading] = useState(false);
+
+  useEffect(() => {
+    const list = detail.followups || [];
+    setFollowups(list);
+    setFollowupsTotal(Math.max(list.length, Number.isFinite(Number(detail.followups_total)) ? Number(detail.followups_total) : list.length));
+    setFollowupsHasMore(detail.followups_has_more === true);
+    setFollowupsPage(1);
+    setFollowupsLoading(false);
+  }, [detail]);
+
+  async function loadMoreFollowups() {
+    if (!owned || followupsLoading || !followupsHasMore) return;
+    const nextPage = followupsPage + 1;
+    setFollowupsLoading(true);
+    try {
+      const next = await crmPoolApi.lead(owned.id, { followupsPage: nextPage });
+      const incoming = Array.isArray(next.followups) ? next.followups : [];
+      setFollowups((current) => {
+        const seen = new Set(current.map((item) => item.id));
+        const merged = [...current];
+        for (const item of incoming) {
+          if (!item || seen.has(item.id)) continue;
+          seen.add(item.id);
+          merged.push(item);
+        }
+        return merged;
+      });
+      setFollowupsTotal(Number.isFinite(Number(next.followups_total)) ? Number(next.followups_total) : followupsTotal);
+      setFollowupsHasMore(next.followups_has_more === true);
+      setFollowupsPage(nextPage);
+    } catch (error) {
+      toast(errorText(error, '历史记录加载失败，请稍后重试'), 'error');
+    } finally { setFollowupsLoading(false); }
+  }
 
   useEffect(() => {
     setResult(''); setIntent(owned?.intent_level || ''); setNote('');
@@ -180,8 +223,6 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
       await onReload();
     }
   }
-
-  const followups: CrmPoolFollowup[] = detail.followups || [];
 
   return (
     <div className="crm-detail" data-testid="crm-lead-detail">
@@ -339,11 +380,14 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
 
       {owned ? (
         <section className="card crm-detail-card" data-testid="crm-timeline">
-          <div className="crm-card-head"><h3>历史记录（{followups.length}）</h3><span className="crm-muted">跟进、预约与流转全程留痕</span></div>
+          <div className="crm-card-head">
+            <h3 data-testid="crm-timeline-title">历史记录（{followupsTotal}）</h3>
+            <span className="crm-muted" data-testid="crm-timeline-meta">{followups.length < followupsTotal ? `已加载 ${followups.length}/${followupsTotal} 条 · ` : ''}跟进、预约与流转全程留痕</span>
+          </div>
           {followups.length === 0 ? <div className="crm-empty">暂无跟进记录。{owned.pool_status === 'claimed' ? '24 小时内请完成首次跟进。' : ''}</div> : (
             <ol className="crm-timeline">
               {followups.map((item) => (
-                <li key={item.id} className={`crm-timeline-item${item.kind === 'appointment' ? ' is-appt' : ''}${item.result === 'invalid_number' || item.result === 'refused' ? ' is-danger' : ''}`}>
+                <li key={item.id} data-testid="crm-timeline-item" className={`crm-timeline-item${item.kind === 'appointment' ? ' is-appt' : ''}${item.result === 'invalid_number' || item.result === 'refused' ? ' is-danger' : ''}`}>
                   <time>{formatDateTime(item.created_at)} · {item.actor_name || item.actor_id}</time>
                   <strong>
                     {item.kind === 'appointment' ? `预约到店 · ${formatDateTime(item.appointment_at)}` : `${item.result_label || item.result}${item.intent_level ? ` · 意向${item.intent_label}` : ''}`}
@@ -355,6 +399,13 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
               ))}
             </ol>
           )}
+          {followupsHasMore ? (
+            <div className="crm-timeline-more">
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-block" data-testid="crm-followups-load-more" disabled={followupsLoading} onClick={() => void loadMoreFollowups()}>
+                {followupsLoading ? '加载中…' : '加载更多历史记录'}
+              </button>
+            </div>
+          ) : null}
         </section>
       ) : null}
     </div>

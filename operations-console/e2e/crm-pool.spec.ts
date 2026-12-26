@@ -576,3 +576,92 @@ test('CRM公海·路由一致：/assessment/crm-pool 与 /assessment/#/crm-pool 
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page.getByTestId('crm-tab-pool')).toBeVisible();
 });
+
+/* ============================== R3-04 手机端：跟进历史真实总数与加载更多 ============================== */
+
+test('CRM公海·R3-04 手机端历史记录：展示真实总数 120 与已加载进度，点击加载更多追加第 2 页且不丢滚动位置', async ({ page, baseURL, isMobile }) => {
+  test.skip(!isMobile, '手机端专项在 mobile 项目执行');
+  await ensureBatchImported(baseURL || '');
+  const coachB = await apiClient(baseURL || '', '13800000002', '000002');
+  let leadId = '';
+  try {
+    const boot = await coachB.get('/assessment/api/crm-pool/bootstrap');
+    expect(boot.status).toBe(200);
+    const claimed = (boot.json.data.myLeads || []).find((lead: { pool_status: string }) => lead.pool_status === 'claimed');
+    if (claimed) leadId = claimed.id;
+    else {
+      const target = (boot.json.data.pool || []).find((item: { claimable: boolean }) => item.claimable);
+      expect(target, '需要至少一个可领取客户用于历史分页回归').toBeTruthy();
+      const claim = await coachB.post(`/assessment/api/crm-pool/leads/${target.id}/claim`, {});
+      expect(claim.status, claim.text.slice(0, 200)).toBe(200);
+      leadId = target.id;
+    }
+  } finally { await coachB.dispose(); }
+  expect(Boolean(leadId)).toBe(true);
+
+  await loginCrm(page, '13800000002', '000002');
+  await expect(page.getByTestId('crm-employee')).toBeVisible();
+  const buildFollowups = (pageNum: number) => Array.from({ length: 50 }, (_, index) => {
+    const seq = (pageNum - 1) * 50 + index + 1;
+    return {
+      id: `r304_e2e_fu_${seq}`, lead_id: leadId, kind: 'followup', result: 'connected', result_label: '已接通',
+      intent_level: 'high', intent_label: '高', note: `R3-04 历史第 ${seq} 条`, next_followup_at: null,
+      appointment_at: null, appointment_note: '', actor_id: 'demo_coach_b', actor_name: '林教练',
+      created_at: new Date(Date.UTC(2026, 11, 20, 0, 0, seq)).toISOString()
+    };
+  });
+  let baseDetail: { success: boolean; data: Record<string, unknown> } | null = null;
+  const requestedQueries: string[] = [];
+  await page.route(`**/api/crm-pool/leads/${leadId}*`, async (route) => {
+    const url = new URL(route.request().url());
+    const pageParam = url.searchParams.get('followupsPage');
+    if (!pageParam) {
+      const response = await route.fetch();
+      baseDetail = await response.json();
+      const data = { ...(baseDetail?.data || {}), followups: buildFollowups(1), followups_total: 120, followups_has_more: true };
+      await route.fulfill({ status: response.status(), contentType: 'application/json', body: JSON.stringify({ ...(baseDetail || { success: true }), data }) });
+      return;
+    }
+    requestedQueries.push(url.searchParams.toString());
+    const pageNum = Number(pageParam);
+    expect(pageNum).toBeGreaterThanOrEqual(2);
+    const data = { ...(baseDetail?.data || {}), followups: buildFollowups(pageNum), followups_total: 120, followups_has_more: pageNum < 3 };
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...(baseDetail || { success: true }), data }) });
+  });
+
+  await page.getByTestId('crm-tab-mine').click();
+  const mineItem = page.getByTestId('crm-mine-item').filter({ hasText: '跟进中' }).first();
+  await expect(mineItem).toBeVisible();
+  await mineItem.click();
+  await expect(page.getByTestId('crm-lead-detail')).toBeVisible();
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（120）');
+  await expect(page.getByTestId('crm-timeline-meta')).toContainText('已加载 50/120');
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(50);
+  await expect(page.getByTestId('crm-timeline-item').first()).toContainText('R3-04 历史第 1 条');
+  await expect(page.getByTestId('crm-timeline-item').nth(49)).toContainText('R3-04 历史第 50 条');
+  const loadMore = page.getByTestId('crm-followups-load-more');
+  await expect(loadMore).toBeVisible();
+  await expect(loadMore).toHaveText('加载更多历史记录');
+  await expectNoHorizontalOverflow(page);
+  await loadMore.scrollIntoViewIfNeeded();
+  const scrollBefore = await page.evaluate(() => window.scrollY);
+  expect(scrollBefore).toBeGreaterThan(80);
+  await shot(page, 'crm-pool-mobile-followups-total-load-more');
+
+  const page2Response = page.waitForResponse((res) => res.url().includes(`/api/crm-pool/leads/${leadId}?followupsPage=2`) && res.status() === 200);
+  await loadMore.click();
+  await page2Response;
+  await expect(page.getByTestId('crm-timeline-item')).toHaveCount(100);
+  await expect(page.getByTestId('crm-timeline-title')).toHaveText('历史记录（120）');
+  await expect(page.getByTestId('crm-timeline-meta')).toContainText('已加载 100/120');
+  await expect(page.getByTestId('crm-timeline-item').nth(50)).toContainText('R3-04 历史第 51 条');
+  await expect(page.getByTestId('crm-timeline-item').nth(99)).toContainText('R3-04 历史第 100 条');
+  expect(requestedQueries.some((query) => query === 'followupsPage=2')).toBe(true);
+  const texts = await page.getByTestId('crm-timeline-item').allInnerTexts();
+  expect(new Set(texts).size).toBe(100);
+  const scrollAfter = await page.evaluate(() => window.scrollY);
+  expect(Math.abs(scrollAfter - scrollBefore)).toBeLessThanOrEqual(4);
+  await expect(loadMore).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await shot(page, 'crm-pool-mobile-followups-after-load-more');
+});

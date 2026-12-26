@@ -166,7 +166,14 @@ export const crmPoolApi = {
     const suffix = params.toString();
     return api.get<import('./types').CrmPoolPageResponse>(`/api/crm-pool/pool${suffix ? `?${suffix}` : ''}`);
   },
-  lead: (id: string) => api.get<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}`),
+  lead: (id: string, query: { followupsPage?: number; followupLimit?: number; followupOffset?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (query.followupsPage !== undefined) params.set('followupsPage', String(query.followupsPage));
+    if (query.followupLimit !== undefined) params.set('followupLimit', String(query.followupLimit));
+    if (query.followupOffset !== undefined) params.set('followupOffset', String(query.followupOffset));
+    const suffix = params.toString();
+    return api.get<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}${suffix ? `?${suffix}` : ''}`);
+  },
   claim: (id: string) => api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/claim`, {}),
   followup: (id: string, payload: Record<string, unknown>) =>
     api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/followups`, payload),

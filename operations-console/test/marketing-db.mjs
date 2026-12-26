@@ -876,6 +876,156 @@ try {
     && dupKeptAfter?.visibility === 'private'
     && (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics WHERE platform='douyin' AND platform_item_id='dup-rollback-item'`)).n === 2,
     JSON.stringify(dupKeptAfter));
+
+  /* ============================== R3-06 手写模板不被 AI 拆解保存覆盖（PGlite SQL RPC） ============================== */
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, business_line, status)
+    VALUES ('mt_r306_manual', 'R3-06 手写模板保护选题', 'manual', 'douyin', 'r3-06-manual-item', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by)
+    VALUES ('ml_r306_manual', '手写参考模板（非AI）', 'douyin', '口播', 'general', 'active', '{"hook":"手写钩子","cta":"手写行动"}'::jsonb, '手写原正文：R3-06 不得覆盖', 'topic:mt_r306_manual', 'team', 'demo_marketing', 'demo_marketing')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  const manualBeforeR306 = JSON.stringify(await one(`SELECT to_jsonb(t) AS doc FROM marketing_private.marketing_templates t WHERE t.id='ml_r306_manual'`));
+  const r306Doc = {
+    name: 'AI拆解·R3-06 新建 AI 模板', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { hook3s: ['R3-06 钩子'] }, body_md: 'R3-06 AI 生成正文', source_asset: 'topic:mt_r306_manual',
+    updated_by: 'demo_marketing', updated_at: new Date(NOW_MS).toISOString()
+  };
+  const r306Save = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+    'mt_r306_manual', 'ml_ai_r306_new', JSON.stringify(r306Doc), JSON.stringify({ id: 'demo_marketing', role: 'marketing' })
+  ]));
+  const manualAfterR306 = JSON.stringify(await one(`SELECT to_jsonb(t) AS doc FROM marketing_private.marketing_templates t WHERE t.id='ml_r306_manual'`));
+  check('r3_06_ai_save_creates_new_ai_template_not_overwrite_manual', r306Save.r?.created === true
+    && r306Save.r?.template?.id === 'ml_ai_r306_new' && r306Save.r?.template?.name === 'AI拆解·R3-06 新建 AI 模板'
+    && r306Save.r?.template?.source_asset === 'topic:mt_r306_manual' && r306Save.r?.template?.body_md === 'R3-06 AI 生成正文'
+    && manualAfterR306 === manualBeforeR306,
+    JSON.stringify({ created: r306Save.r?.created, id: r306Save.r?.template?.id, manualEqual: manualAfterR306 === manualBeforeR306 }));
+  const r306Redo = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+    'mt_r306_manual', 'ml_ai_r306_new', JSON.stringify({ ...r306Doc, body_md: 'R3-06 AI 重做正文' }), JSON.stringify({ id: 'demo_marketing', role: 'marketing' })
+  ]));
+  const manualAfterRedo = JSON.stringify(await one(`SELECT to_jsonb(t) AS doc FROM marketing_private.marketing_templates t WHERE t.id='ml_r306_manual'`));
+  check('r3_06_ai_redo_updates_ai_template_only_manual_unchanged', r306Redo.r?.created === false
+    && r306Redo.r?.template?.id === 'ml_ai_r306_new' && r306Redo.r?.template?.body_md === 'R3-06 AI 重做正文'
+    && manualAfterRedo === manualBeforeR306, JSON.stringify({ created: r306Redo.r?.created, id: r306Redo.r?.template?.id, manualEqual: manualAfterRedo === manualBeforeR306 }));
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, business_line, status)
+    VALUES ('mt_r306_collision', 'R3-06 主键占用选题', 'manual', 'douyin', 'r3-06-collision-item', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+    VALUES ('ml_ai_r306_collision', '手写占用主键模板', 'douyin', '口播', 'general', 'active', '{}'::jsonb, '手写占用主键正文', 'topic:mt_r306_collision', 'team', 'demo_marketing')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  const collisionBefore = JSON.stringify(await one(`SELECT to_jsonb(t) AS doc FROM marketing_private.marketing_templates t WHERE t.id='ml_ai_r306_collision'`));
+  const collisionSave = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+    'mt_r306_collision', 'ml_ai_r306_collision', JSON.stringify({ ...r306Doc, source_asset: 'topic:mt_r306_collision', name: 'AI拆解·主键占用时新建' }), JSON.stringify({ id: 'demo_marketing', role: 'marketing' })
+  ]));
+  const collisionAfter = JSON.stringify(await one(`SELECT to_jsonb(t) AS doc FROM marketing_private.marketing_templates t WHERE t.id='ml_ai_r306_collision'`));
+  check('r3_06_ai_save_pk_collision_with_manual_creates_new_pk', collisionSave.r?.created === true
+    && collisionSave.r?.template?.source_asset === 'topic:mt_r306_collision'
+    && /^ml_ai_/.test(String(collisionSave.r?.template?.id || '')) && collisionSave.r?.template?.id !== 'ml_ai_r306_collision'
+    && collisionAfter === collisionBefore, JSON.stringify({ id: collisionSave.r?.template?.id, manualEqual: collisionAfter === collisionBefore }));
+
+  /* ============================== R3-02 回滚期同归属人重收藏后再次正迁：保留活跃行与旧备份，唯一索引成功 ============================== */
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, source_url, business_line, status)
+    VALUES ('mt_r302_private', 'R3-02 回滚前私有收藏', 'collection', 'douyin', 'r3-02-recollect-item', 'u_r302', 'private', 'u_r302', '回滚前归属人', 'u_r302', '回滚前归属人', 'https://example.com/r3/02/old', 'general', 'idea')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+    VALUES ('ml_r302_tpl', 'AI拆解·R3-02 旧私有模板', 'douyin', '分镜', 'general', 'active', '{"hook3s":["旧私有钩子"]}'::jsonb, 'R3-02 旧私有正文', 'topic:mt_r302_private', 'private', 'u_r302')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  await db.exec(privacyRollbackSql);
+  const r302BackupTopic = await one(`SELECT id, owner_id, visibility, title FROM marketing_private.marketing_topics_privacy_backup WHERE id='mt_r302_private'`);
+  const r302BackupTpl = await one(`SELECT id, owner_id, visibility, body_md FROM marketing_private.marketing_templates_privacy_backup WHERE id='ml_r302_tpl'`);
+  const r302ActiveAfterRollback = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics WHERE id='mt_r302_private'`);
+  const r302Recollected = await withRole('marketing_bff', () => one(`SELECT public.marketing_create('topics', $1::jsonb) AS r`, [JSON.stringify({
+    id: 'mt_r302_recollected', title: 'R3-02 回滚期同归属人重收藏', source_type: 'collection', platform: 'douyin',
+    platform_item_id: 'r3-02-recollect-item', created_by: 'u_r302', created_by_name: '回滚前归属人', captured_by: 'u_r302', captured_by_name: '回滚前归属人',
+    source_url: 'https://example.com/r3/02/new', business_line: 'general', status: 'idea'
+  })]));
+  check('r3_02_rollback_quarantines_and_old_version_recollects_same_item', r302BackupTopic?.id === 'mt_r302_private'
+    && r302BackupTopic?.owner_id === 'u_r302' && r302BackupTopic?.visibility === 'private'
+    && r302BackupTpl?.id === 'ml_r302_tpl' && r302BackupTpl?.body_md === 'R3-02 旧私有正文'
+    && r302ActiveAfterRollback?.n === 0 && r302Recollected.r?.id === 'mt_r302_recollected',
+    JSON.stringify({ r302BackupTopic, r302BackupTpl, r302ActiveAfterRollback, recollected: r302Recollected.r?.id }));
+  let r302ReapplyError = null;
+  try { await db.exec(privacyMigrationSql); } catch (error) { r302ReapplyError = error; }
+  await db.exec(privacyMigrationSql); // 幂等重跑
+  const r302ActiveRecollected = await one(`SELECT id, title, visibility, owner_id, shared_at FROM marketing_private.marketing_topics WHERE id='mt_r302_recollected'`);
+  const r302OldActive = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics WHERE id='mt_r302_private'`);
+  const r302ConflictTopic = await one(`SELECT id, title, owner_id, visibility, backup_reason, kept_topic_id FROM marketing_private.marketing_topics_privacy_backup WHERE id='mt_r302_private'`);
+  const r302ConflictTpl = await one(`SELECT id, body_md, visibility, owner_id, backup_reason, kept_topic_id FROM marketing_private.marketing_templates_privacy_backup WHERE id='ml_r302_tpl'`);
+  const r302OldTplActive = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates WHERE id='ml_r302_tpl'`);
+  const r302Idx = await one(`SELECT to_regclass('marketing_private.marketing_topics_platform_item_owner_uidx') AS idx,
+    (SELECT count(*)::int FROM marketing_private.marketing_topics WHERE platform='douyin' AND platform_item_id='r3-02-recollect-item') AS active_rows`);
+  const r302BackupGrants = await one(`SELECT count(*)::int AS n FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) r(role)
+    WHERE has_table_privilege(r.role, 'marketing_private.marketing_topics_privacy_backup', 'SELECT')
+       OR has_table_privilege(r.role, 'marketing_private.marketing_templates_privacy_backup', 'SELECT')`);
+  const r302BackupRls = await sql(`SELECT c.relname, c.relrowsecurity, (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid=c.oid) AS policies
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private'
+      AND c.relname IN ('marketing_topics_privacy_backup','marketing_templates_privacy_backup') ORDER BY 1`);
+  check('r3_02_reapply_keeps_active_recollection_and_archives_old_backup', r302ReapplyError === null
+    && r302ActiveRecollected?.id === 'mt_r302_recollected' && r302ActiveRecollected?.visibility === 'private'
+    && r302ActiveRecollected?.owner_id === 'u_r302' && r302ActiveRecollected?.shared_at === null
+    && r302OldActive?.n === 0 && r302OldTplActive?.n === 0
+    && r302ConflictTopic?.backup_reason === 'restore_conflict_kept_active' && r302ConflictTopic?.kept_topic_id === 'mt_r302_recollected'
+    && r302ConflictTopic?.owner_id === 'u_r302' && r302ConflictTopic?.visibility === 'private' && r302ConflictTopic?.title === 'R3-02 回滚前私有收藏'
+    && r302ConflictTpl?.backup_reason === 'restore_conflict_archived_template' && r302ConflictTpl?.kept_topic_id === 'mt_r302_recollected'
+    && r302ConflictTpl?.body_md === 'R3-02 旧私有正文' && r302ConflictTpl?.visibility === 'private' && r302ConflictTpl?.owner_id === 'u_r302'
+    && r302Idx?.idx !== null && r302Idx?.active_rows === 1
+    && r302BackupGrants?.n === 0 && r302BackupRls.length === 2 && r302BackupRls.every((row) => row.relrowsecurity === true && row.policies === 0),
+    JSON.stringify({ r302ReapplyError: r302ReapplyError?.message, r302ActiveRecollected, r302OldActive, r302ConflictTopic, r302ConflictTpl, r302OldTplActive, r302Idx, r302BackupGrants, r302BackupRls }));
+
+  /* ============================== R3-01 PGlite 真实 SQL 并发重叠 AI 拆解：撤回后同事 403 且无正文，归属人 200 私有 ============================== */
+  {
+    let gateSignal;
+    let gateRelease;
+    const gatewayArrived = new Promise((resolve) => { gateSignal = resolve; });
+    const gateway = new Promise((resolve) => { gateRelease = resolve; });
+    let aiCalls = 0;
+    const r301Bridge = { async generate() {
+      aiCalls += 1;
+      gateSignal();
+      await gateway;
+      return { result: { hook3s: ['R3-01 合成开场'], structure: ['R3-01 合成结构'], douyinScript: { oralScript: 'R3-01 合成口播' } } };
+    } };
+    const r301Srv = await startServer(r301Bridge);
+    try {
+      const owner = await loginClient(r301Srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r301Srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      const created = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R3-01 PGlite 重叠撤回', source_type: 'collection', platform: 'douyin',
+        platform_item_id: 'r3-01-pglite-overlap', source_url: 'https://example.com/r3/01/pglite', business_line: 'general'
+      } });
+      const topicId = created.body?.data?.topic?.id;
+      const shared = topicId ? await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: true } }) : null;
+      const path = `/api/marketing/topics/${topicId}/ai-breakdown`;
+      const beforePeerRpc = rpcCalls;
+      const ownerPending = owner.request(path, { method: 'POST', body: { fallback: true, manualTranscript: 'R3-01 PGlite 重叠文本' } });
+      await Promise.race([gatewayArrived, new Promise((_, reject) => setTimeout(() => reject(new Error('R3-01 bridge not reached')), 4000))]);
+      const peerPending = peer.request(path, { method: 'POST', body: { fallback: true, manualTranscript: 'R3-01 PGlite 重叠文本' } });
+      for (let i = 0; i < 200 && rpcCalls === beforePeerRpc; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const aiCallsBeforeRevoke = aiCalls;
+      const unshare = await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: false } });
+      gateRelease();
+      const [ownerRes, peerRes] = await Promise.all([ownerPending, peerPending]);
+      const tplRows = await sql(`SELECT id, visibility, owner_id, body_md FROM marketing_private.marketing_templates WHERE source_asset=$1`, [`topic:${topicId}`]);
+      check('r3_01_pglite_overlap_revoke_peer_403_no_body_owner_200_private', created.status === 200 && shared?.status === 200
+        && aiCallsBeforeRevoke === 1 && unshare.status === 200 && unshare.body?.data?.topic?.visibility === 'private'
+        && ownerRes.status === 200 && ownerRes.body?.data?.template?.visibility === 'private'
+        && ownerRes.body?.data?.template?.owner_id === 'demo_marketing' && String(ownerRes.body?.data?.template?.body_md || '').length > 0
+        && peerRes.status === 403 && peerRes.body?.code === 'TOPIC_ACCESS_REVOKED' && peerRes.body?.data === undefined
+        && !peerRes.text.includes('AI拆解·') && !peerRes.text.includes('body_md') && !peerRes.text.includes('hook3s')
+        && tplRows.length === 1 && tplRows[0].visibility === 'private' && tplRows[0].owner_id === 'demo_marketing',
+        JSON.stringify({ created: created.status, shared: shared?.status, aiCallsBeforeRevoke, unshare: unshare.status, owner: ownerRes.status, peer: peerRes.status, peerCode: peerRes.body?.code, tplRows: tplRows.map((r) => ({ id: r.id, visibility: r.visibility, owner_id: r.owner_id })) }));
+    } finally {
+      gateRelease();
+      await r301Srv.close();
+    }
+  }
+
   await db.exec(rollbackSql);
   await db.exec(rollbackSql);
   const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);

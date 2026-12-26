@@ -64,18 +64,72 @@ BEGIN
             AND b.column_name = a.column_name
         );
     IF v_cols IS NOT NULL THEN
+      -- 已恢复到活跃表的同主键备份行清理
+      DELETE FROM marketing_private.marketing_topics_privacy_backup b
+        WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = b.id);
+      -- R3-02：每次按当前活跃表重新评估冲突标记（幂等，不丢失历史备份）
+      UPDATE marketing_private.marketing_topics_privacy_backup b
+        SET backup_reason = 'private_or_unassigned_topic', kept_topic_id = ''
+        WHERE b.backup_reason IN ('restore_conflict_kept_active', 'restore_conflict_superseded_backup');
+      -- 业务唯一键 (platform, platform_item_id, owner_id) 与活跃行冲突：保留活跃行（回滚期重新收藏），旧备份行标记留存不硬插
+      UPDATE marketing_private.marketing_topics_privacy_backup b
+        SET backup_reason = 'restore_conflict_kept_active', kept_topic_id = c.kept_id
+        FROM (
+          SELECT b2.backup_seq,
+                 (SELECT t2.id FROM marketing_private.marketing_topics t2
+                   WHERE t2.platform = b2.platform
+                     AND t2.platform_item_id = b2.platform_item_id
+                     AND t2.id <> b2.id
+                     AND t2.owner_id = COALESCE(NULLIF(btrim(b2.owner_id), ''), NULLIF(btrim(b2.created_by), ''), NULLIF(btrim(b2.captured_by), ''), 'legacy_unassigned')
+                   ORDER BY t2.created_at ASC NULLS LAST, t2.id ASC
+                   LIMIT 1) AS kept_id
+            FROM marketing_private.marketing_topics_privacy_backup b2
+           WHERE b2.platform_item_id <> ''
+        ) c
+        WHERE b.backup_seq = c.backup_seq AND c.kept_id IS NOT NULL;
+      -- 同一业务键仅存在于多条备份（多次回滚累积）时保留最新一条，其余归档留存，确保新唯一索引 100% 可建
+      UPDATE marketing_private.marketing_topics_privacy_backup b
+        SET backup_reason = 'restore_conflict_superseded_backup', kept_topic_id = p.winner_id
+        FROM (
+          SELECT backup_seq,
+                 FIRST_VALUE(id) OVER (PARTITION BY platform, platform_item_id, owner_key ORDER BY backup_seq DESC, id ASC) AS winner_id,
+                 ROW_NUMBER() OVER (PARTITION BY platform, platform_item_id, owner_key ORDER BY backup_seq DESC, id ASC) AS rn
+          FROM (
+            SELECT b2.backup_seq, b2.id, b2.platform, b2.platform_item_id,
+                   COALESCE(NULLIF(btrim(b2.owner_id), ''), NULLIF(btrim(b2.created_by), ''), NULLIF(btrim(b2.captured_by), ''), 'legacy_unassigned') AS owner_key
+              FROM marketing_private.marketing_topics_privacy_backup b2
+             WHERE b2.platform_item_id <> ''
+               AND b2.backup_reason = 'private_or_unassigned_topic'
+               AND NOT EXISTS (
+                 SELECT 1 FROM marketing_private.marketing_topics t2
+                  WHERE t2.platform = b2.platform AND t2.platform_item_id = b2.platform_item_id
+                    AND t2.id <> b2.id
+                    AND t2.owner_id = COALESCE(NULLIF(btrim(b2.owner_id), ''), NULLIF(btrim(b2.created_by), ''), NULLIF(btrim(b2.captured_by), ''), 'legacy_unassigned')
+               )
+          ) ranked
+        ) p
+        WHERE b.backup_seq = p.backup_seq AND p.rn > 1;
+      -- 与旧备份冲突后保留的活跃行：未主动分享时必须保持 private，零隐私回退
+      UPDATE marketing_private.marketing_topics t
+        SET visibility = 'private'
+        WHERE t.shared_at IS NULL AND t.visibility <> 'private'
+          AND t.id IN (
+            SELECT b.kept_topic_id FROM marketing_private.marketing_topics_privacy_backup b
+             WHERE b.backup_reason = 'restore_conflict_kept_active' AND b.kept_topic_id <> ''
+          );
       EXECUTE format(
         'INSERT INTO marketing_private.marketing_topics (%s)
          SELECT DISTINCT ON (b.id) %s
          FROM marketing_private.marketing_topics_privacy_backup b
          WHERE NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = b.id)
+           AND b.backup_reason NOT IN (''restore_conflict_kept_active'', ''restore_conflict_superseded_backup'')
          ORDER BY b.id, b.backup_seq
          ON CONFLICT (id) DO NOTHING',
         v_cols, v_cols
       );
+      DELETE FROM marketing_private.marketing_topics_privacy_backup b
+        WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = b.id);
     END IF;
-    DELETE FROM marketing_private.marketing_topics_privacy_backup b
-      WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = b.id);
   END IF;
 
   IF to_regclass('marketing_private.marketing_templates_privacy_backup') IS NOT NULL THEN
@@ -90,18 +144,40 @@ BEGIN
             AND b.column_name = a.column_name
         );
     IF v_cols IS NOT NULL THEN
+      DELETE FROM marketing_private.marketing_templates_privacy_backup b
+        WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = b.id);
+      UPDATE marketing_private.marketing_templates_privacy_backup b
+        SET backup_reason = 'private_template', kept_topic_id = ''
+        WHERE b.backup_reason = 'restore_conflict_archived_template';
+      -- R3-02：关联旧备份选题未能恢复（业务键冲突由活跃行取代/归档）的模板不挂回活跃表，标记归档留存并记录可追溯的活跃选题 id
+      IF to_regclass('marketing_private.marketing_topics_privacy_backup') IS NOT NULL THEN
+        UPDATE marketing_private.marketing_templates_privacy_backup b
+          SET backup_reason = 'restore_conflict_archived_template',
+              kept_topic_id = COALESCE((
+                SELECT k.kept_topic_id FROM marketing_private.marketing_topics_privacy_backup k
+                 WHERE k.id = substr(b.source_asset, 7) AND k.kept_topic_id <> ''
+                 ORDER BY k.backup_seq DESC LIMIT 1), '')
+          WHERE left(b.source_asset, 6) = 'topic:' AND length(b.source_asset) > 6
+            AND NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = substr(b.source_asset, 7));
+      ELSE
+        UPDATE marketing_private.marketing_templates_privacy_backup b
+          SET backup_reason = 'restore_conflict_archived_template', kept_topic_id = ''
+          WHERE left(b.source_asset, 6) = 'topic:' AND length(b.source_asset) > 6
+            AND NOT EXISTS (SELECT 1 FROM marketing_private.marketing_topics t WHERE t.id = substr(b.source_asset, 7));
+      END IF;
       EXECUTE format(
         'INSERT INTO marketing_private.marketing_templates (%s)
          SELECT DISTINCT ON (b.id) %s
          FROM marketing_private.marketing_templates_privacy_backup b
          WHERE NOT EXISTS (SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = b.id)
+           AND b.backup_reason <> ''restore_conflict_archived_template''
          ORDER BY b.id, b.backup_seq
          ON CONFLICT (id) DO NOTHING',
         v_cols, v_cols
       );
+      DELETE FROM marketing_private.marketing_templates_privacy_backup b
+        WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = b.id);
     END IF;
-    DELETE FROM marketing_private.marketing_templates_privacy_backup b
-      WHERE EXISTS (SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = b.id);
   END IF;
 END
 $restore_privacy_backups$;
@@ -315,13 +391,23 @@ BEGIN
   IF NOT v_allowed THEN
     RAISE EXCEPTION 'TOPIC_ACCESS_REVOKED' USING ERRCODE = 'P0001';
   END IF;
-  -- 同一选题的拆解写入按 topic 行锁串行化；按 source_asset 查找已有模板（含遗留 id）
+  -- 同一选题的拆解写入按 topic 行锁串行化；R3-06：仅匹配该选题的 AI 拆解模板（source_asset=topic:<id> 且标题以 AI拆解· 开头），绝不覆盖手写模板
   SELECT * INTO v_existing FROM marketing_private.marketing_templates t
     WHERE t.source_asset = 'topic:' || v_topic_id
+      AND left(t.name, 5) = 'AI拆解·'
     ORDER BY t.created_at ASC, t.id ASC LIMIT 1 FOR UPDATE;
   IF v_existing.id IS NULL THEN
     SELECT * INTO v_existing FROM marketing_private.marketing_templates t
-      WHERE t.id = v_template_id FOR UPDATE;
+      WHERE t.id = v_template_id
+        AND t.source_asset = 'topic:' || v_topic_id
+        AND left(t.name, 5) = 'AI拆解·'
+      FOR UPDATE;
+  END IF;
+  IF v_existing.id IS NULL AND EXISTS (
+    SELECT 1 FROM marketing_private.marketing_templates t WHERE t.id = v_template_id
+  ) THEN
+    -- 目标主键已被非 AI 手写模板占用时改用新主键，避免覆盖或主键冲突
+    v_template_id := 'ml_ai_' || md5(v_topic_id || clock_timestamp()::text || v_template_id);
   END IF;
   IF v_topic.visibility = 'private' THEN
     v_final_visibility := 'private';

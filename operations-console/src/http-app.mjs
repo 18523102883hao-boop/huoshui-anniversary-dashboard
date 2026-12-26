@@ -470,8 +470,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     const role = resolveRoleFor(state, { webRole: state.webRole, phone: state.phone });
     const department = actorDepartmentFor(role, state.phone);
     if (persistentReport) {
-      const actor = { role, webRole: state.webRole, isAdmin: role === 'admin', isManager: role === 'manager', isDefaultPassword: state.isDefaultPassword === true };
-      if (!canUseBusinessModules(actor) || mustChangePasswordBeforeUse(actor)) {
+      // R3-05：持久报单会话的签发与复验统一走 canAccessReport（与业绩上报权限同口径，不再依赖体测能力）
+      const actor = {
+        role, webRole: state.webRole, isAdmin: role === 'admin', isManager: role === 'manager',
+        isDefaultPassword: state.isDefaultPassword === true,
+        accountRole: String(state.accountRole || state.role || ''), rawRole: String(state.accountRole || state.role || '')
+      };
+      if (!canAccessReport(actor) || mustChangePasswordBeforeUse(actor)) {
         response.setHeader('Set-Cookie', clearAllSessionCookies(request));
         throw new StoreError('AUTH_REQUIRED', '登录状态已失效，请重新登录', 401);
       }
@@ -2351,6 +2356,24 @@ export function createHandler({ store, initError = null, config = {} }) {
   function marketingAiUnavailableError() {
     return new StoreError('MARKETING_AI_UNAVAILABLE', 'AI 通道暂不可用，请稍后重试，或使用模板降级生成', 503);
   }
+  function breakdownAccessRevokedError() {
+    return new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+  }
+  /** R3-01：按选题最新持久化状态（visibility / owner_id）复核当前请求者的可见与拆解权限 */
+  async function reviewBreakdownTopicForActor(actor, topicId) {
+    const latestTopic = await marketingStore.getTopic(topicId);
+    if (!latestTopic || !canActorViewMarketingItem(actor, latestTopic, 'business_line')) throw breakdownAccessRevokedError();
+    return latestTopic;
+  }
+  /** R3-01：共享/复用的拆解结果必须对每个独立请求者按最新选题状态重新鉴权后再交付（撤回后非归属人 403 且无正文） */
+  async function deliverBreakdownForActor(actor, topicId, result) {
+    const latestTopic = await reviewBreakdownTopicForActor(actor, topicId);
+    if (!result || !result.template) throw new StoreError('UPSTREAM_UNAVAILABLE', 'AI 拆解保存服务响应异常，请稍后再试', 502);
+    if (!canActorViewTemplate(actor, result.template, latestTopic)) throw breakdownAccessRevokedError();
+    return breakdownResponse(decorateTemplateForActor(actor, result.template, latestTopic), {
+      updated: result.updated === true, warning: result.warning || ''
+    });
+  }
   /**
    * AI 拆解选题：仅 AI 拆解白名单账号（张浩/傅岩珂/冯迪/冉梦婷/湛娟，可配置；教练与其他账号 403）；
    * 张浩可查看并拆解全部（含他人私有收藏）；其他白名单账号仅可拆解自己可见的选题（含本人私有收藏）。
@@ -2361,7 +2384,11 @@ export function createHandler({ store, initError = null, config = {} }) {
     requireMarketingAiBreakdown(actor);
     const topic = await marketingStore.getTopic(id);
     if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
-    if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
+    if (!canActorViewMarketingItem(actor, topic, 'business_line')) {
+      // R3-01：已撤回为私有的选题对非归属人统一 403 TOPIC_ACCESS_REVOKED，不泄露正文或模板
+      if (isPrivateMarketingItem(topic)) throw breakdownAccessRevokedError();
+      throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
+    }
     const input = payload && typeof payload === 'object' ? payload : {};
     const allowFallback = input.fallback === true;
     if (input.targetBusinessLine !== undefined && !BUSINESS_LINES.includes(input.targetBusinessLine)) {
@@ -2379,13 +2406,26 @@ export function createHandler({ store, initError = null, config = {} }) {
       return marketingTopicAiBreakdown(actor, id, input, nowMs);
     }
     if (pending) {
-      try {
-        return await pending.promise;
-      } catch (error) {
-        if (!allowFallback || pending.allowFallback) throw error;
-        if (pendingBreakdowns.get(topic.id) === pending) pendingBreakdowns.delete(topic.id);
-        return marketingTopicAiBreakdown(actor, id, input, nowMs);
+      // R3-01：合并 promise 仅共享执行，不共享鉴权结论——每个等待者按自身账号与最新选题状态复核
+      let settled = null;
+      let failure = null;
+      try { settled = await pending.promise; }
+      catch (error) { failure = error; }
+      if (!failure) return deliverBreakdownForActor(actor, topic.id, settled);
+      const error = failure;
+      if (error instanceof StoreError && error.code === 'TOPIC_ACCESS_REVOKED') {
+        // 执行者因撤回被拒时，归属人/管理员等仍有权等待者以自身身份重试一次；无权者一律 403
+        let latestTopic = null;
+        try { latestTopic = await marketingStore.getTopic(topic.id); } catch { latestTopic = null; }
+        if (latestTopic && canActorViewMarketingItem(actor, latestTopic, 'business_line')) {
+          if (pendingBreakdowns.get(topic.id) === pending) pendingBreakdowns.delete(topic.id);
+          return marketingTopicAiBreakdown(actor, id, input, nowMs);
+        }
+        throw breakdownAccessRevokedError();
       }
+      if (!allowFallback || pending.allowFallback) throw error;
+      if (pendingBreakdowns.get(topic.id) === pending) pendingBreakdowns.delete(topic.id);
+      return marketingTopicAiBreakdown(actor, id, input, nowMs);
     }
 
     const promise = persistMarketingBreakdown(actor, topic, {
@@ -2395,7 +2435,8 @@ export function createHandler({ store, initError = null, config = {} }) {
     const attempt = { promise, allowFallback, intent };
     pendingBreakdowns.set(topic.id, attempt);
     try {
-      return await promise;
+      const result = await promise;
+      return await deliverBreakdownForActor(actor, topic.id, result);
     } finally {
       if (pendingBreakdowns.get(topic.id) === attempt) pendingBreakdowns.delete(topic.id);
     }
@@ -2404,7 +2445,12 @@ export function createHandler({ store, initError = null, config = {} }) {
   async function persistMarketingBreakdown(actor, topic, { allowFallback, regenerate, manualTranscript, targetBusinessLine, nowMs }) {
     const [templatesAll, topicsAll] = await Promise.all([marketingStore.listTemplates(), marketingStore.listTopics()]);
     const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
-    if (existingTemplate && !regenerate) return breakdownResponse(decorateTemplateForActor(actor, existingTemplate, topic));
+    if (existingTemplate && !regenerate) {
+      // R3-01：复用已有拆解同样按最新选题状态复核，撤回为私有后非归属人不得读到旧正文
+      const latestTopic = await reviewBreakdownTopicForActor(actor, topic.id);
+      if (!canActorViewTemplate(actor, existingTemplate, latestTopic)) throw breakdownAccessRevokedError();
+      return breakdownResponse(decorateTemplateForActor(actor, existingTemplate, latestTopic));
+    }
     const target = targetBusinessLine || existingTemplate?.structure?.meta?.targetBusinessLine || topic.business_line;
     // 参考模板只从当前账号可见的公共模板中选取，绝不引用他人私有拆解
     const visibleTemplates = sliceMarketingTemplates(actor, templatesAll, topicsAll);
@@ -2676,12 +2722,13 @@ export function createHandler({ store, initError = null, config = {} }) {
       return null;
     }
     if (!state || state.exists !== true || state.disabled === true) return null;
-    const role = (state.isAdmin === true || state.role === 'admin') ? 'admin'
-      : ((state.isManager === true || state.role === 'manager') ? 'manager'
-        : (state.role === 'coach' ? 'coach' : String(state.role || '')));
+    // R3-03：与登录 handleLogin / resolveActor 完全一致的归一化（WEB_ADMIN/MANAGER/MARKETING_PHONES、WEB_MANAGER_DEPARTMENTS、webRole 覆盖）
     const phone = normalizeCrmPhone(state.phone || entry.phone || '');
+    const role = resolveRoleFor({ ...state, phone }, { webRole: state.webRole, phone });
     const permissionActor = {
-      role, isAdmin: role === 'admin', isManager: role === 'manager',
+      id: entry.id, name: state.name || entry.name || entry.id,
+      role, isAdmin: role === 'admin', isManager: role === 'manager', isMarketing: role === 'marketing',
+      department: role === 'manager' ? crmManagerDepartmentOfPhone(phone) : (role === 'admin' ? 'admin' : crmStaffEntryDepartment({ ...entry, phone, role: 'coach' })),
       accountRole: String(state.accountRole || state.role || ''), rawRole: String(state.accountRole || state.role || ''),
       webRole: String(state.webRole || '')
     };
@@ -2907,11 +2954,15 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!Number.isInteger(num) || num < 0 || num > 100000) return null;
     return num;
   }
+  const CRM_FOLLOWUP_PAGE_SIZE = 50;
   async function crmLeadDetailForActor(actor, leadId, { searchParams = null } = {}) {
     const nowMs = nowFn();
     const nowIso = isoFromMs(nowMs);
-    const followupLimit = crmBoundedDetailPaging(searchParams, 'followupLimit') ?? 50;
-    const followupOffset = crmBoundedDetailPaging(searchParams, 'followupOffset') ?? 0;
+    // R3-04：详情跟进历史按页读取（followupsPage=1 起，每页固定 50 条，RPC 保持有界）；兼容旧 followupLimit/Offset
+    const followupsPage = crmBoundedDetailPaging(searchParams, 'followupsPage');
+    const pagedFollowups = followupsPage !== null && followupsPage >= 1;
+    const followupLimit = pagedFollowups ? CRM_FOLLOWUP_PAGE_SIZE : (crmBoundedDetailPaging(searchParams, 'followupLimit') ?? CRM_FOLLOWUP_PAGE_SIZE);
+    const followupOffset = pagedFollowups ? (followupsPage - 1) * CRM_FOLLOWUP_PAGE_SIZE : (crmBoundedDetailPaging(searchParams, 'followupOffset') ?? 0);
     const logLimit = crmBoundedDetailPaging(searchParams, 'logLimit') ?? 50;
     const logOffset = crmBoundedDetailPaging(searchParams, 'logOffset') ?? 0;
     const detail = await crmPoolStore.getLeadDetail({

@@ -11,6 +11,7 @@ import {
   selectReferenceTemplate, playableScriptIssues, isPlayableVoiceover, MARKETING_AI_STRUCTURE_BUDGET, MARKETING_AI_FALLBACK_LABEL, MARKETING_AI_TEMPLATE_PREFIX
 } from '../src/marketing-ai-core.mjs';
 import { createHandler } from '../src/http-app.mjs';
+import { createMarketingStore } from '../src/marketing-store.mjs';
 import { createMemoryStore } from './support/memory-store.mjs';
 import { demoSeed, DEMO_ACCOUNTS } from './support/demo-seed.mjs';
 import { hashPassword } from '../src/auth-core.mjs';
@@ -34,8 +35,9 @@ function buildSeed() {
 // 合成 AI 拆解白名单：admin(张浩) + 会籍经理(傅岩珂) + 泳训经理(冯迪) + 市场部(冉梦婷/湛娟) 五类账号
 const TEST_AI_PHONES = ['13800000000', '13800000004', '13800000005', '13800000006', '13800000007'];
 
-async function startServer({ configOverrides = {} } = {}) {
+async function startServer({ configOverrides = {}, wrapMarketingStore = null } = {}) {
   const store = createMemoryStore(buildSeed());
+  const marketingStore = wrapMarketingStore ? wrapMarketingStore(createMarketingStore()) : null;
   const handler = createHandler({
     store,
     config: {
@@ -48,6 +50,7 @@ async function startServer({ configOverrides = {} } = {}) {
       managerDepartments: '13800000004=huiji,13800000005=yongxun',
       localPublicMount: true,
       sessionCacheTtlMs: 0,
+      ...(marketingStore ? { marketingStore } : {}),
       ...configOverrides
     }
   });
@@ -902,6 +905,206 @@ test('N11 进行中的 AI 拆解跨越选题撤回边界：暂停期间归属人
     assert.equal(generateCalls >= 1, true);
   } finally {
     releaseBridge();
+    await srv.close();
+  }
+});
+
+test('R3-01 归属人与非归属同事并发合并同一 AI 拆解：中途撤回后同事 403 无正文，归属人 200 私有模板', async () => {
+  const generated = generateTemplateFallback({ topic: { business_line: 'general' } });
+  let gate = { arrived: Promise.resolve(), signal: () => {}, release: () => {} };
+  const makeGate = () => {
+    let signal;
+    let release;
+    const arrived = new Promise((resolve) => { signal = resolve; });
+    const promise = new Promise((resolve) => { release = resolve; });
+    gate = { arrived, signal, release, promise };
+    return gate;
+  };
+  let generateCalls = 0;
+  const srv = await startServer({ configOverrides: {
+    marketingAiBridge: {
+      async generate() {
+        generateCalls += 1;
+        const current = gate;
+        current.signal();
+        await current.promise;
+        return { result: generated };
+      }
+    }
+  } });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    async function setUpTopic(suffix) {
+      const created = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: `R3-01 并发撤回 ${suffix}`, source_type: 'collection', platform: 'douyin',
+        platform_item_id: `r3-01-${suffix}`, source_url: `https://example.com/r3/01/${suffix}`, business_line: 'general'
+      } });
+      assert.equal(created.status, 200, JSON.stringify(created.body).slice(0, 200));
+      const topicId = created.body.data.topic.id;
+      assert.equal((await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: true } })).status, 200);
+      return topicId;
+    }
+    const breakdown = (client, topicId) => client.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+
+    // 场景 A：归属人先发（执行保存者=归属人），同事合并同一 promise；撤回后同事不得拿到私有模板与正文
+    const topicA = await setUpTopic('owner-first');
+    const gateA = makeGate();
+    const ownerA = breakdown(owner, topicA);
+    await Promise.race([gateA.arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('owner bridge not reached')), 4000))]);
+    const peerA = breakdown(peer, topicA);
+    await new Promise((resolve) => setTimeout(resolve, 40)); // 等待同事请求合并到进行中的 pending promise
+    const unshareA = await owner.request(`/api/marketing/topics/${topicA}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(unshareA.status, 200);
+    assert.equal(unshareA.body.data.topic.visibility, 'private');
+    gateA.release();
+    const [ownerResA, peerResA] = await Promise.all([ownerA, peerA]);
+    assert.equal(ownerResA.status, 200, JSON.stringify(ownerResA.body).slice(0, 240));
+    assert.equal(ownerResA.body.data.template.visibility, 'private');
+    assert.equal(ownerResA.body.data.template.owner_id, 'demo_marketing');
+    assert.ok(ownerResA.body.data.template.body_md.length > 0);
+    assert.equal(peerResA.status, 403, JSON.stringify(peerResA.body).slice(0, 240));
+    assert.equal(peerResA.body.code, 'TOPIC_ACCESS_REVOKED');
+    assert.equal(peerResA.body.data, undefined);
+    assert.equal(peerResA.text.includes('AI拆解·'), false);
+    assert.equal(peerResA.text.includes('body_md'), false);
+    assert.equal(peerResA.text.includes('hook3s'), false);
+    assert.equal(generateCalls, 1);
+    const ownerTplsA = await owner.request('/api/marketing/templates');
+    const savedA = (ownerTplsA.body.data.items || []).filter((item) => item.source_asset === `topic:${topicA}`);
+    assert.equal(savedA.length, 1);
+    assert.equal(savedA[0].visibility, 'private');
+    assert.equal(savedA[0].owner_id, 'demo_marketing');
+
+    // 场景 B：非归属同事先发（执行保存者=同事），归属人合并同一 promise；撤回后同事 403，归属人以自身身份重试得到 200 私有模板
+    const topicB = await setUpTopic('peer-first');
+    const gateB = makeGate();
+    const peerB = breakdown(peer, topicB);
+    await Promise.race([gateB.arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('peer bridge not reached')), 4000))]);
+    const ownerB = breakdown(owner, topicB);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const unshareB = await owner.request(`/api/marketing/topics/${topicB}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(unshareB.status, 200);
+    gateB.release();
+    const [peerResB, ownerResB] = await Promise.all([peerB, ownerB]);
+    assert.equal(peerResB.status, 403, JSON.stringify(peerResB.body).slice(0, 240));
+    assert.equal(peerResB.body.code, 'TOPIC_ACCESS_REVOKED');
+    assert.equal(peerResB.body.data, undefined);
+    assert.equal(peerResB.text.includes('AI拆解·'), false);
+    assert.equal(peerResB.text.includes('body_md'), false);
+    assert.equal(ownerResB.status, 200, JSON.stringify(ownerResB.body).slice(0, 240));
+    assert.equal(ownerResB.body.data.template.visibility, 'private');
+    assert.equal(ownerResB.body.data.template.owner_id, 'demo_marketing');
+    assert.ok(ownerResB.body.data.template.body_md.length > 0);
+    assert.equal(generateCalls, 3, '场景A 1 次 + 场景B同事执行 1 次 + 归属人重试 1 次，不写入同事视角的过期响应');
+    const ownerTplsB = await owner.request('/api/marketing/templates');
+    const savedB = (ownerTplsB.body.data.items || []).filter((item) => item.source_asset === `topic:${topicB}`);
+    assert.equal(savedB.length, 1);
+    assert.equal(savedB[0].visibility, 'private');
+    assert.equal(savedB[0].owner_id, 'demo_marketing');
+  } finally {
+    gate.release();
+    await srv.close();
+  }
+});
+
+test('R3-01 复用已有拆解返回路径按最新选题状态复核：撤回后非归属同事 403 不返回旧正文，归属人 200', async () => {
+  let pause = null;
+  const srv = await startServer({ wrapMarketingStore: (base) => ({
+    ...base,
+    async listTemplates() {
+      if (pause) {
+        const current = pause;
+        pause = null;
+        current.entered();
+        await current.promise;
+      }
+      return base.listTemplates();
+    }
+  }) });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const created = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R3-01 复用路径撤回', source_type: 'collection', platform: 'douyin',
+      platform_item_id: 'r3-01-reuse', source_url: 'https://example.com/r3/01/reuse', business_line: 'general'
+    } });
+    assert.equal(created.status, 200);
+    const topicId = created.body.data.topic.id;
+    assert.equal((await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: true } })).status, 200);
+    const first = await owner.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+    assert.equal(first.status, 200, JSON.stringify(first.body).slice(0, 240));
+    const templateId = first.body.data.template.id;
+    const firstBody = first.body.data.template.body_md;
+    assert.ok(firstBody.length > 0);
+    let entered;
+    let release;
+    const enteredPromise = new Promise((resolve) => { entered = resolve; });
+    const gatePromise = new Promise((resolve) => { release = resolve; });
+    pause = { entered, promise: gatePromise };
+    const peerPending = peer.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+    await Promise.race([enteredPromise, new Promise((_, reject) => setTimeout(() => reject(new Error('reuse path not paused')), 4000))]);
+    const unshare = await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(unshare.status, 200);
+    assert.equal(unshare.body.data.topic.visibility, 'private');
+    release();
+    const peerRes = await peerPending;
+    assert.equal(peerRes.status, 403, JSON.stringify(peerRes.body).slice(0, 240));
+    assert.equal(peerRes.body.code, 'TOPIC_ACCESS_REVOKED');
+    assert.equal(peerRes.body.data, undefined);
+    assert.equal(peerRes.text.includes('AI拆解·'), false);
+    assert.equal(peerRes.text.includes('body_md'), false);
+    assert.equal(peerRes.text.includes(firstBody.slice(0, 24)), false, '撤回后不得回传已存私有拆解正文');
+    const ownerRes = await owner.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(ownerRes.status, 200, JSON.stringify(ownerRes.body).slice(0, 240));
+    assert.equal(ownerRes.body.data.template.id, templateId);
+    assert.equal(ownerRes.body.data.template.visibility, 'private');
+    assert.equal(ownerRes.body.data.template.body_md, firstBody);
+    assert.equal(ownerRes.body.data.updated, false);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('R3-06 同选题已有手写模板时触发 AI 拆解：新建 AI 模板且手写模板逐字段保持不变', async () => {
+  const srv = await startServer();
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const createdTopic = await marketing.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R3-06 手写模板保护', source_type: 'manual', platform: 'douyin', business_line: 'general'
+    } });
+    assert.equal(createdTopic.status, 200, JSON.stringify(createdTopic.body).slice(0, 200));
+    const topicId = createdTopic.body.data.topic.id;
+    const manualCreated = await marketing.request('/api/marketing/templates', { method: 'POST', body: {
+      name: '手写口播模板（非AI）', platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+      source_asset: `topic:${topicId}`, body_md: '手写原正文：不得被 AI 拆解覆盖', structure: { hook: '手写结构', cta: '手写行动引导' }
+    } });
+    assert.equal(manualCreated.status, 200, JSON.stringify(manualCreated.body).slice(0, 200));
+    const manualId = manualCreated.body.data.template.id;
+    const listBefore = await marketing.request('/api/marketing/templates');
+    const manualBefore = (listBefore.body.data.items || []).find((item) => item.id === manualId);
+    assert.ok(manualBefore);
+    assert.equal(manualBefore.name, '手写口播模板（非AI）');
+    const breakdown = await marketing.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+    assert.equal(breakdown.status, 200, JSON.stringify(breakdown.body).slice(0, 240));
+    const aiTemplate = breakdown.body.data.template;
+    assert.notEqual(aiTemplate.id, manualId, 'AI 拆解必须新建独立模板，不得复用/覆盖手写模板');
+    assert.equal(aiTemplate.name.startsWith(MARKETING_AI_TEMPLATE_PREFIX), true);
+    assert.equal(aiTemplate.source_asset, `topic:${topicId}`);
+    const listAfter = await marketing.request('/api/marketing/templates');
+    const manualAfter = (listAfter.body.data.items || []).find((item) => item.id === manualId);
+    assert.deepEqual(manualAfter, manualBefore, '手写模板所有字段必须保持不变');
+    const aiItems = (listAfter.body.data.items || []).filter((item) => item.source_asset === `topic:${topicId}` && item.name.startsWith(MARKETING_AI_TEMPLATE_PREFIX));
+    assert.equal(aiItems.length, 1);
+    assert.equal(aiItems[0].id, aiTemplate.id);
+    // 再次重做 AI 拆解只更新 AI 模板，仍不触碰手写模板
+    const redo = await marketing.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: { fallback: true, regenerate: true } });
+    assert.equal(redo.status, 200);
+    assert.equal(redo.body.data.updated, true);
+    assert.equal(redo.body.data.template.id, aiTemplate.id);
+    const listFinal = await marketing.request('/api/marketing/templates');
+    assert.deepEqual((listFinal.body.data.items || []).find((item) => item.id === manualId), manualBefore, '重做 AI 拆解后手写模板仍逐字段不变');
+  } finally {
     await srv.close();
   }
 });

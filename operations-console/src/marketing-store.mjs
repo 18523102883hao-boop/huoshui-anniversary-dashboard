@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { buildMarketingSeed } from './marketing-seed.mjs';
+import { isAiGeneratedTemplate } from './marketing-ai-core.mjs';
 import { StoreError } from './store-utils.mjs';
 
 /**
@@ -116,16 +117,21 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
       else if (isManager) allowed = ['general', String(actor?.department || '')].includes(String(topic.business_line || 'general'));
       if (!allowed) throw new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
 
-      let index = db.templates.findIndex((row) => String(row.source_asset || '') === `topic:${String(topic.id)}`);
-      if (index < 0) index = db.templates.findIndex((row) => String(row.id) === String(templateId));
+      // R3-06：仅更新同一选题的 AI 拆解模板（与 marketing-ai-core 同口径），绝不覆盖手写模板
+      const topicAsset = `topic:${String(topic.id)}`;
+      const isTopicAiTemplate = (row) => row && isAiGeneratedTemplate(row) && String(row.source_asset || '') === topicAsset;
+      let index = db.templates.findIndex((row) => isTopicAiTemplate(row));
+      if (index < 0) index = db.templates.findIndex((row) => String(row.id) === String(templateId) && isTopicAiTemplate(row));
       const existing = index >= 0 ? db.templates[index] : null;
       const isPrivate = topic.visibility === 'private';
       const visibility = isPrivate ? 'private' : 'team';
       const ownerId = isPrivate ? topicOwner : (existing?.owner_id || topicOwner || actorId);
       const nowIso = new Date(now()).toISOString();
+      let resolvedId = existing?.id || String(templateId);
+      if (!existing && db.templates.some((row) => String(row.id) === resolvedId)) resolvedId = newId('ml_ai');
       const doc = {
         ...(template && typeof template === 'object' ? clone(template) : {}),
-        id: existing?.id || String(templateId),
+        id: resolvedId,
         visibility,
         owner_id: ownerId,
         updated_at: template?.updated_at || nowIso,

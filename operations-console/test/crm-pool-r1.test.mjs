@@ -1001,3 +1001,136 @@ test('N13 弹层打开自动清场旧 toast 且层级高于非关键 toast（错
   assert.ok(overlayZ > toastZ, `弹层层级 ${overlayZ} 应高于 toast ${toastZ}`);
   assert.match(page, /data-testid="crm-sheet-error"/);
 });
+
+test('R3-03 转交目录与资格校验走与登录一致的角色归一化：原始 coach 命中市场名单覆盖为 marketing 后剔除且转交 400；webRole 覆盖生效', async () => {
+  const staffDirectory = [
+    ...STAFF_DIRECTORY,
+    { id: 'demo_coach_mask_marketing', name: '名单覆盖教练', phone: '13800000021', role: 'coach', department: 'huiji', active: true },
+    { id: 'demo_coach_mask_webrole', name: '网页角色经理', phone: '13800000022', role: 'coach', department: 'huiji', active: true }
+  ];
+  const srv = await startServer({
+    staffDirectory,
+    extraConfig: {
+      marketingPhones: ['13800000006', '13800000021'],
+      managerDepartments: '13800000004=huiji,13800000005=yongxun,13800000022=yongxun'
+    },
+    mutateSeed: (seed) => {
+      seed.users.push({ _id: 'demo_coach_mask_marketing', name: '名单覆盖教练', phone: '13800000021', role: 'coach' });
+      seed.users.push({ _id: 'demo_coach_mask_webrole', name: '网页角色经理', phone: '13800000022', role: 'coach' });
+      seed.auth.demo_coach_mask_marketing = { ...seed.auth.demo_admin, webRole: '', isDefaultPassword: false, tokenVersion: 1 };
+      seed.auth.demo_coach_mask_webrole = { ...seed.auth.demo_admin, webRole: 'manager', isDefaultPassword: false, tokenVersion: 1 };
+    }
+  });
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    await importFixture(admin);
+    const leadId = await firstPoolId(coachA, 0);
+    assert.equal((await coachA.request(`/api/crm-pool/leads/${leadId}/claim`, { method: 'POST', body: {} })).status, 200);
+    // 名单覆盖账号实际登录后 crmPool 能力为 false，与转交目录判定同口径
+    const maskedLogin = await loginClient(srv.base, '13800000021', TEST_PASSWORD);
+    assert.equal(maskedLogin.user.capabilities.crmPool, false);
+    assert.equal(maskedLogin.user.role, 'marketing');
+    assert.equal((await maskedLogin.request('/api/crm-pool/bootstrap')).status, 403);
+    // 目录剔除市场名单覆盖账号；保留 webRole=manager + WEB_MANAGER_DEPARTMENTS 归一化后的经理
+    const overview = await admin.request('/api/crm-pool/admin/overview');
+    assert.equal(overview.status, 200);
+    const staff = overview.body.data.staff;
+    assert.equal(staff.some((item) => item.id === 'demo_coach_mask_marketing'), false, '命中市场名单覆盖为 marketing 的账号必须从转交目录剔除');
+    const webManager = staff.find((item) => item.id === 'demo_coach_mask_webrole');
+    assert.ok(webManager, 'webRole=manager 覆盖账号应作为经理进入目录');
+    assert.equal(webManager.role, 'manager');
+    assert.equal(webManager.department, 'yongxun');
+    // 直调转交：市场名单覆盖账号 400 TARGET_NOT_ELIGIBLE
+    const blocked = await admin.request(`/api/crm-pool/leads/${leadId}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_mask_marketing' } });
+    assert.equal(blocked.status, 400, blocked.text.slice(0, 160));
+    assert.equal(blocked.body.code, 'TARGET_NOT_ELIGIBLE');
+    // 经理转交到本部门？会籍经理（huiji）转给归一化后的泳训经理应 403 跨部门；总监转交按归一化部门 200
+    const manager = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone);
+    const cross = await manager.request(`/api/crm-pool/leads/${leadId}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_mask_webrole' } });
+    assert.equal(cross.status, 403);
+    assert.equal(cross.body.code, 'TARGET_OUT_OF_DEPARTMENT');
+    const okTransfer = await admin.request(`/api/crm-pool/leads/${leadId}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_mask_webrole' } });
+    assert.equal(okTransfer.status, 200, okTransfer.text.slice(0, 200));
+  } finally { await srv.close(); }
+});
+
+test('R3-04 客户详情跟进历史分页：默认与 followupsPage=1 返回前 50 条及真实总数，第 2/3 页不重叠追加且 RPC 有界', async () => {
+  const srv = await startServer();
+  try {
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    const coachA = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    await importFixture(admin);
+    const leadId = await firstPoolId(coachA, 0);
+    assert.equal((await coachA.request(`/api/crm-pool/leads/${leadId}/claim`, { method: 'POST', body: {} })).status, 200);
+    const seeded = Array.from({ length: 120 }, (_, i) => ({
+      id: `r304_fu_${String(i + 1).padStart(3, '0')}`, lead_id: leadId, kind: 'followup', result: 'connected',
+      intent_level: 'high', note: `第 ${i + 1} 条合成跟进`, next_followup_at: null, appointment_at: null,
+      appointment_note: '', actor_id: 'demo_coach_a', actor_name: '陈教练',
+      created_at: new Date(T0 - (i + 1) * 60_000).toISOString()
+    }));
+    srv.crmPoolStore._db.followups.push(...seeded);
+    const page1 = await coachA.request(`/api/crm-pool/leads/${leadId}?followupsPage=1`);
+    assert.equal(page1.status, 200, page1.text.slice(0, 160));
+    assert.equal(page1.body.data.followups_total, 120);
+    assert.equal(page1.body.data.followups_has_more, true);
+    assert.equal(page1.body.data.followups.length, 50);
+    const page2 = await coachA.request(`/api/crm-pool/leads/${leadId}?followupsPage=2&followupLimit=500`);
+    assert.equal(page2.status, 200);
+    assert.equal(page2.body.data.followups_total, 120);
+    assert.equal(page2.body.data.followups_has_more, true);
+    assert.equal(page2.body.data.followups.length, 50, '每页固定 50 条，有界读取');
+    const page3 = await coachA.request(`/api/crm-pool/leads/${leadId}?followupsPage=3`);
+    assert.equal(page3.status, 200);
+    assert.equal(page3.body.data.followups_total, 120);
+    assert.equal(page3.body.data.followups_has_more, false);
+    assert.equal(page3.body.data.followups.length, 20);
+    const ids1 = page1.body.data.followups.map((item) => item.id);
+    const ids2 = page2.body.data.followups.map((item) => item.id);
+    const ids3 = page3.body.data.followups.map((item) => item.id);
+    assert.equal(ids1[0], 'r304_fu_001');
+    assert.equal(ids2[0], 'r304_fu_051');
+    assert.equal(ids3[0], 'r304_fu_101');
+    assert.equal(new Set([...ids1, ...ids2, ...ids3]).size, 120, '三页并集 120 条无重复');
+    const legacyOffset = await coachA.request(`/api/crm-pool/leads/${leadId}?followupOffset=50&followupLimit=50`);
+    assert.equal(legacyOffset.status, 200);
+    assert.deepEqual(legacyOffset.body.data.followups.map((item) => item.id), ids2);
+  } finally { await srv.close(); }
+});
+
+test('R3-05 顾问企微 UA 快捷报单：签发与持久会话复验统一 canAccessReport，首次及后续 /api/report 200；市场部仍 403', async () => {
+  const WECOM_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 wxwork/4.1.20';
+  const calls = [];
+  const srv = await startServer({ extraConfig: { reportUpstream: {
+    async operate(action, actorId) { calls.push([action, actorId]); return { action, actorId, products: [], records: [] }; }
+  } } });
+  try {
+    const loginRes = await fetch(`${srv.base}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': WECOM_UA },
+      body: JSON.stringify({ phone: '13800000011', password: TEST_PASSWORD, report: true })
+    });
+    assert.equal(loginRes.status, 200, await loginRes.text());
+    const setCookies = loginRes.headers.getSetCookie ? loginRes.headers.getSetCookie() : [loginRes.headers.get('set-cookie') || ''];
+    const persistentHeader = setCookies.find((item) => item.startsWith('ac_session=')) || '';
+    assert.match(persistentHeader, /Max-Age=34560000/);
+    assert.match(persistentHeader, /Path=\/assessment/i);
+    const persistentCookie = persistentHeader.split(';')[0];
+    const first = await fetch(`${srv.base}/api/report`, { headers: { cookie: persistentCookie } });
+    assert.equal(first.status, 200, await first.text());
+    const second = await fetch(`${srv.base}/api/report`, { headers: { cookie: persistentCookie } });
+    assert.equal(second.status, 200, await second.text());
+    assert.deepEqual(calls, [['context', 'demo_advisor'], ['context', 'demo_advisor']]);
+    assert.equal((await fetch(`${srv.base}/api/crm-pool/bootstrap`, { headers: { cookie: persistentCookie } })).status, 403);
+    // 市场部：不签发 report_only 持久会话，/api/report 仍 403
+    const mkLogin = await fetch(`${srv.base}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': WECOM_UA },
+      body: JSON.stringify({ phone: '13800000006', password: TEST_PASSWORD, report: true })
+    });
+    assert.equal(mkLogin.status, 200);
+    const mkCookies = mkLogin.headers.getSetCookie ? mkLogin.headers.getSetCookie() : [mkLogin.headers.get('set-cookie') || ''];
+    const mkHeader = mkCookies.find((item) => item.startsWith('ac_session=')) || '';
+    assert.equal(/Max-Age=34560000/.test(mkHeader), false, '市场部不得获得 400 天报单会话');
+    const mkReport = await fetch(`${srv.base}/api/report`, { headers: { cookie: mkHeader.split(';')[0] } });
+    assert.equal(mkReport.status, 403);
+  } finally { await srv.close(); }
+});

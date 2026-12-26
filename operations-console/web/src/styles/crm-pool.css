@@ -119,6 +119,7 @@ button.crm-lead-row:active { background: #fafafc; }
 .crm-timeline-item:last-child::after { display: none; }
 .crm-timeline-item.is-appt::before { background: #0a58a8; }
 .crm-timeline-item.is-danger::before { background: #d92d20; }
+.crm-timeline-more { margin-top: 6px; }
 .crm-timeline-item time { display: block; font-size: 10.5px; color: #6e6e73; margin-bottom: 1px; }
 .crm-timeline-item strong { font-weight: 650; }
 

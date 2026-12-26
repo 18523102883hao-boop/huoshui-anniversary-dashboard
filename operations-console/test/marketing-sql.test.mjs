@@ -186,6 +186,16 @@ test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧�
   assert.match(sql, /NULLIF\(btrim\(captured_by\), ''\), 'legacy_unassigned'\)/);
   // M13：原子分享 RPC 存在、SECURITY DEFINER + 固定 search_path
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.marketing_topic_share\(p_topic_id text, p_topic_patch jsonb, p_template_patch jsonb\)/);
+  // R3-06：AI 拆解保存仅匹配同选题 AI 模板（source_asset=topic:<id> 且标题以 AI拆解· 开头），不覆盖手写模板
+  assert.match(sql, /SELECT \* INTO v_existing FROM marketing_private\.marketing_templates t\s+WHERE t\.source_asset = 'topic:' \|\| v_topic_id\s+AND left\(t\.name, 5\) = 'AI拆解·'\s+ORDER BY t\.created_at ASC, t\.id ASC LIMIT 1 FOR UPDATE;/);
+  assert.match(sql, /AND t\.source_asset = 'topic:' \|\| v_topic_id\s+AND left\(t\.name, 5\) = 'AI拆解·'\s+FOR UPDATE;/);
+  assert.match(sql, /v_template_id := 'ml_ai_' \|\| md5\(v_topic_id \|\| clock_timestamp\(\)::text \|\| v_template_id\)/);
+  // R3-02：回滚期同归属人重收藏后再次正迁保留活跃行、冲突旧备份标记留存且关联模板归档，不硬插触发 23505
+  assert.match(sql, /restore_conflict_kept_active/);
+  assert.match(sql, /restore_conflict_superseded_backup/);
+  assert.match(sql, /restore_conflict_archived_template/);
+  assert.match(sql, /SET visibility = 'private'\s+WHERE t\.shared_at IS NULL AND t\.visibility <> 'private'/);
+  assert.match(sql, /WHERE NOT EXISTS \(SELECT 1 FROM marketing_private\.marketing_topics t WHERE t\.id = b\.id\)/);
   assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
 
   // 增量回滚：恢复旧函数与旧索引并删除新列，幂等；M9 冲突重复收藏隔离备份 + 引用归并
