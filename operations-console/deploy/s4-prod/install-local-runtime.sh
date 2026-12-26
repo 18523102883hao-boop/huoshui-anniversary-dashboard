@@ -17,6 +17,12 @@ load_launchd=0
 say() { printf '%s\n' "$*"; }
 die() { printf '\n[中止] %s\n' "$*" >&2; exit 1; }
 
+# HOME 必须是以 / 开头的绝对路径（launchd 与后续脚本均依赖绝对路径，不接受相对路径或空值）
+case "${HOME:-}" in
+  /*) ;;
+  *) die "HOME 必须是以 / 开头的绝对路径" ;;
+esac
+
 [ -d "$src_local/sales28-advisor" ] || die "上线包缺少 local/sales28-advisor（请用 build-s4-prod-package.sh 构建完整包）"
 stamp="$(date +%Y%m%d-%H%M%S)"
 runtime="$HOME/.local/share/sales28-advisor"
@@ -72,9 +78,19 @@ def replace(node):
 with open(dst, 'wb') as fh:
     plistlib.dump(replace(template), fh, fmt=plistlib.FMT_XML, sort_keys=False)
 PY
-  if command -v plutil >/dev/null 2>&1; then
-    plutil -lint "$plist_tmp" >/dev/null || die "launchd plist 未通过 plutil -lint 校验，已保留原配置"
+  # plutil 校验为 fail-closed 硬门禁：支持 PLUTIL_BIN 覆盖；未指定时按 command -v plutil -> /usr/bin/plutil 查找；
+  # 找不到可执行 plutil 或 lint 失败都必须立即中止，绝不替换旧 plist、绝不调用 launchctl。
+  plutil_bin="${PLUTIL_BIN:-}"
+  if [ -z "$plutil_bin" ]; then
+    plutil_bin="$(command -v plutil 2>/dev/null || true)"
   fi
+  if [ -z "$plutil_bin" ] && [ -x /usr/bin/plutil ]; then
+    plutil_bin=/usr/bin/plutil
+  fi
+  if [ -z "$plutil_bin" ] || [ ! -x "$plutil_bin" ]; then
+    die "缺少可执行的 plutil（可用 PLUTIL_BIN 指定），已保留原配置"
+  fi
+  "$plutil_bin" -lint "$plist_tmp" >/dev/null || die "launchd plist 未通过 plutil -lint 校验，已保留原配置"
   python3 - "$plist_tmp" "$HOME" <<'PY' || die "launchd plist 读回校验失败，已保留原配置"
 import os, plistlib, sys
 path, home = sys.argv[1], sys.argv[2]

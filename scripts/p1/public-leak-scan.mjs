@@ -120,9 +120,13 @@ function lineOf(text, index) {
 function isAllowedPublicHandleContext(text, index) {
   for (const handle of PUBLIC_GITHUB_HANDLES) {
     if (!text.startsWith(handle, index)) continue;
-    const before = text.slice(Math.max(0, index - 40), index);
-    if (/github\.com[:/]$/.test(before)) return true;
-    const boundaryBefore = index === 0 || !/[A-Za-z0-9_-]/.test(text[index - 1]);
+    const before = text.slice(Math.max(0, index - 80), index);
+    // 1) 完整仓库 URL：https?://(www.)?github.com/<handle>，要求严格域名边界（前面不能是其他域名字符）
+    if (/(?:^|[^A-Za-z0-9._-])https?:\/\/(?:www\.)?github\.com\/$/.test(before)) return true;
+    // 2) 起始/空白/引号/括号后的裸域名 github.com/<handle>，不接受 notgithub.com 等伪装后缀
+    if (/(?:^|[\s`'"(])github\.com\/$/.test(before)) return true;
+    // 3) 明确分支/命名空间引用：边界前（排除 / . - 字母数字）+ <handle>/<branch>
+    const boundaryBefore = index === 0 || !/[A-Za-z0-9._/-]/.test(text[index - 1]);
     const after = text.slice(index + handle.length, index + handle.length + 100);
     if (boundaryBefore && /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*/.test(after)) return true;
   }

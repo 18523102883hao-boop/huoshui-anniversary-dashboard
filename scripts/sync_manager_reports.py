@@ -567,9 +567,10 @@ def transform_manager_rows(raw_rows, manager_map, since_date=None, until_date=No
     同日多条合并规则：按 (raw_date_sort, source_index) 升序排列，
     取最新一条作为主记录覆盖全部业务字段，同时在 raw_record.merged_records 中保留完整历史，
     并在 warnings 中记录 duplicate_same_day 告警，确保多次执行结果完全一致。
-    docid 必须由调用方显式传入（生产来自 WECOM_MANAGER_REPORT_DOC_ID，测试传合成值）。
+    docid 必须由调用方显式传入（生产来自 WECOM_MANAGER_REPORT_DOC_ID，测试传合成值）；
+    空行集合（如 --market-only 跳过原源时的占位计划）不强制解析原源定位符。
     """
-    effective_docid = resolve_manager_docid(docid)
+    effective_docid = resolve_manager_docid(docid) if raw_rows else str(docid or '').strip()
     synced_iso = synced_at or datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds')
     grouped = {}
     unknown_managers = []
@@ -1117,9 +1118,10 @@ def run_sync(
         raise ValueError('--since 不能晚于 --until')
 
     synced_iso = datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds')
-    effective_docid = resolve_manager_docid(docid, file_env=load_env_file(env_file))
     if skip_market and market_only:
         raise ValueError('--skip-market 与 --market-only 互斥')
+    # --market-only 时原源不参与本次同步，不强制解析原源文档定位符（原源保持 skipped）；其余场景必须配置
+    effective_docid = '' if market_only else resolve_manager_docid(docid, file_env=load_env_file(env_file))
 
     attempted_at = datetime.now(SHANGHAI_TZ).isoformat()
     legacy_status = 'failed_config'
@@ -1277,11 +1279,13 @@ def main(argv=None):
     if args.days is not None and args.days < 0:
         parser.error('--days 不能为负数')
 
-    try:
-        resolved_docid = resolve_manager_docid(args.docid, file_env=load_env_file(args.env_file))
-    except RuntimeError as exc:
-        print(f'经理日报同步失败：{redact_secrets(str(exc))}', file=sys.stderr)
-        return 1
+    resolved_docid = None
+    if not args.market_only:
+        try:
+            resolved_docid = resolve_manager_docid(args.docid, file_env=load_env_file(args.env_file))
+        except RuntimeError as exc:
+            print(f'经理日报同步失败：{redact_secrets(str(exc))}', file=sys.stderr)
+            return 1
 
     _, _, _, secrets = resolve_sync_credentials(env_file=args.env_file)
     try:

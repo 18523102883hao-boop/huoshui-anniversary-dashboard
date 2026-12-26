@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ROOT } from './helpers.mjs';
@@ -58,7 +58,7 @@ function makeFixture({ template = null, home = null, existingTarget = null } = {
 }
 
 function runInstaller(fixture, { args = [], extraEnv = {} } = {}) {
-  return spawnSync('bash', [join(fixture.pkg, 'install-local-runtime.sh'), ...args], {
+  return spawnSync('/bin/bash', [join(fixture.pkg, 'install-local-runtime.sh'), ...args], {
     env: {
       PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
       HOME: fixture.home,
@@ -210,4 +210,103 @@ test('--load-launchd 只在替换成功后执行；替换失败时绝不触碰 l
   assert.match(calls, /bootstrap gui\/\d+ /);
   assert.ok(calls.includes(`${ok.home}/Library/Logs/sales28-advisor-bridge.log`), 'bootstrap 时读取到的 plist 必须已是替换后的新内容');
   assert.equal(calls.includes('__HOME__'), false, '替换后不得再出现 __HOME__ 占位');
+});
+
+function findHostTool(name) {
+  for (const dir of (process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(':')) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** 构造受限 PATH：只含安装器必需的常用工具 + launchctl 桩；plutil 可选真实/失败/缺失 */
+function makeRestrictedBin(base, { plutil = null } = {}) {
+  const bin = join(base, 'restricted-bin');
+  mkdirSync(bin, { recursive: true });
+  for (const name of ['python3', 'mktemp', 'mkdir', 'cp', 'chmod', 'rm', 'date', 'dirname', 'grep', 'id']) {
+    const target = findHostTool(name);
+    assert.ok(target, `本机缺少测试所需工具: ${name}`);
+    symlinkSync(target, join(bin, name));
+  }
+  const launchctl = join(bin, 'launchctl');
+  writeFileSync(launchctl, '#!/bin/sh\necho "$@" >> "$LAUNCHCTL_LOG"\nexit 0\n');
+  chmodSync(launchctl, 0o755);
+  if (plutil === 'failing') {
+    const fake = join(bin, 'plutil');
+    writeFileSync(fake, '#!/bin/sh\nexit 1\n');
+    chmodSync(fake, 0o755);
+  } else if (plutil === 'real') {
+    const target = findHostTool('plutil');
+    assert.ok(target, '本机缺少 plutil');
+    symlinkSync(target, join(bin, 'plutil'));
+  }
+  return bin;
+}
+
+function writeAdvisorEnvForTest(home) {
+  const envDir = join(home, '.config', 'sales28-advisor');
+  mkdirSync(envDir, { recursive: true });
+  writeFileSync(join(envDir, 'advisor.env'), [
+    'ADVISOR_BRIDGE_BASE=https://example.invalid/assessment',
+    `ADVISOR_BRIDGE_HMAC_SECRET=${'s'.repeat(48)}`,
+    ''
+  ].join('\n'));
+}
+
+function assertRejectedWithoutSideEffects(fixture, oldPlist, launchctlLog, expectedError) {
+  assert.notEqual(fixture.result.status, 0, '必须非零退出');
+  assert.match(fixture.result.stderr, expectedError, '必须输出明确错误');
+  const current = readFileSync(fixture.plistDst);
+  assert.equal(current.equals(Buffer.from(oldPlist, 'utf8')), true, '旧 plist 必须逐字节保持不变');
+  assert.deepEqual(readdirSync(fixture.launchDir), [PLIST_NAME], '不得残留临时文件或备份');
+  assert.equal(existsSync(launchctlLog), false, 'launchctl 桩调用次数必须为 0');
+}
+
+test('plutil fail-closed：缺可执行 plutil 时中止，旧 plist 逐字节不变、无残留、不调用 launchctl', () => {
+  const oldPlist = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${OLD_SENTINEL}</string></dict></plist>\n`;
+  const fixture = makeFixture({ existingTarget: oldPlist });
+  writeAdvisorEnvForTest(fixture.home);
+  const restricted = makeRestrictedBin(fixture.base, { plutil: null });
+  const launchctlLog = join(fixture.base, 'launchctl-missing-plutil.log');
+  fixture.result = runInstaller(fixture, {
+    args: ['--load-launchd'],
+    extraEnv: {
+      PATH: restricted,
+      PLUTIL_BIN: '/nonexistent/plutil',
+      LAUNCHCTL_LOG: launchctlLog
+    }
+  });
+  assertRejectedWithoutSideEffects(fixture, oldPlist, launchctlLog, /plutil/);
+});
+
+test('plutil fail-closed：plutil -lint 返回非零时中止，旧 plist 逐字节不变、无残留、不调用 launchctl', () => {
+  const oldPlist = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${OLD_SENTINEL}</string></dict></plist>\n`;
+  const fixture = makeFixture({ existingTarget: oldPlist });
+  writeAdvisorEnvForTest(fixture.home);
+  const restricted = makeRestrictedBin(fixture.base, { plutil: 'failing' });
+  const launchctlLog = join(fixture.base, 'launchctl-failing-plutil.log');
+  fixture.result = runInstaller(fixture, {
+    args: ['--load-launchd'],
+    extraEnv: {
+      PATH: restricted,
+      LAUNCHCTL_LOG: launchctlLog
+    }
+  });
+  assertRejectedWithoutSideEffects(fixture, oldPlist, launchctlLog, /未通过 plutil -lint 校验/);
+});
+
+test('HOME 必须是绝对路径：非绝对 HOME 直接失败，不触碰旧 plist 与 launchctl', () => {
+  const oldPlist = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${OLD_SENTINEL}</string></dict></plist>\n`;
+  const fixture = makeFixture({ existingTarget: oldPlist });
+  const launchctlLog = join(fixture.base, 'launchctl-relative-home.log');
+  fixture.result = runInstaller(fixture, {
+    args: ['--load-launchd'],
+    extraEnv: {
+      HOME: 'relative/home',
+      LAUNCHCTL_LOG: launchctlLog
+    }
+  });
+  assertRejectedWithoutSideEffects(fixture, oldPlist, launchctlLog, /HOME 必须是以 \/ 开头的绝对路径/);
 });

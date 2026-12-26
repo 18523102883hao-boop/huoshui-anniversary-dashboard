@@ -145,6 +145,9 @@ test('白名单极窄且注明原因：仅放行精确合成占位符 + 窄路�
   assert.deepEqual(scanText('docs/a.json', `{"branch": "${handle}/pickerel"}`), [], 'JSON 分支引用放行');
   assert.equal(scanText('README.md', `联系 ${handleDigits} 或 github.com/${handle}/repo`).length, 1, '独立出现的手柄数字前缀仍按手机号拦截');
   assert.equal(scanText('README.md', `x${handle}/branch`).length, 1, '嵌入其他单词的手柄子串必须拦截');
+  assert.equal(scanText('README.md', `https://notgithub.com/${handle}/repo`).length, 1, '伪装子域 notgithub.com 必须拦截');
+  assert.equal(scanText('README.md', `notgithub.com/${handle}/repo`).length, 1, '裸 notgithub.com 必须拦截');
+  assert.equal(scanText('README.md', `https://github.com.evil.example/${handle}/repo`).length, 1, 'github.com 前缀伪装域名必须拦截');
   assert.equal(scanText('README.md', `负责人 ${handle} 请查收`).length, 1, '裸写手柄（非 URL/命名空间上下文）必须拦截');
 
   // 占位写法 /Users/<name>/ 不触发本机路径规则

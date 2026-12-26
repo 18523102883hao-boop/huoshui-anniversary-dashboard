@@ -559,6 +559,43 @@ class TestSyncManagerReports(unittest.TestCase):
         self.assertIn('WECOM_MANAGER_REPORT_DOC_ID', proc.stderr)
         self.assertEqual(proc.stdout.strip(), '')
 
+    def test_market_only_cli_succeeds_without_manager_docid(self):
+        market_rows = [
+            self._market_row(),
+            self._market_row(负责人=[{'id': 'other2', 'name': '示例填报人2', 'corp_name': ''}]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            market_path = Path(tmp) / 'market.json'
+            out_path = Path(tmp) / 'plan.json'
+            market_path.write_text(json.dumps(market_rows, ensure_ascii=False), encoding='utf-8')
+            env_clean = {
+                'HOME': tmp,
+                'SALES28_ENV_FILE': str(Path(tmp) / 'missing.env'),
+                'MARKET_REPORT_MAP_JSON': json.dumps(MARKET_MAP),
+            }
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                self.assertNotIn('WECOM_MANAGER_REPORT_DOC_ID', os.environ)
+                buf = io.StringIO()
+                with mock.patch('sys.stdout', buf):
+                    rc = mod.main([
+                        '--dry-run', '--market-only',
+                        '--market-input-json', str(market_path),
+                        '--market-docid', MARKET_DOC,
+                        '--plan-out', str(out_path),
+                    ])
+            self.assertEqual(rc, 0, '--market-only 不应因缺原源 WECOM_MANAGER_REPORT_DOC_ID 而失败')
+            stdout = buf.getvalue()
+            self.assertIn('市场部源：日报周报表/日报（读取 2 行 → 归一化 1 条', stdout)
+            saved = json.loads(out_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['mode'], 'dry-run')
+            self.assertEqual(saved['legacy']['status'], 'skipped')
+            self.assertEqual(saved['sources']['legacy']['status'], 'skipped')
+            self.assertEqual(saved['market']['status'], 'offline')
+            self.assertEqual(saved['legacy_record_count'], 0)
+            self.assertEqual(saved['market_record_count'], 1)
+            self.assertEqual(saved['market_ignored_non_target'], 1)
+            self.assertEqual(saved['records'][0]['dept'], '市场部')
+
 
 if __name__ == '__main__':
     unittest.main()
