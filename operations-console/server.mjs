@@ -19,6 +19,8 @@ import { createMarketingPostgrestStore } from './src/marketing-postgrest-store.m
 import { buildMarketingSeed } from './src/marketing-seed.mjs';
 import { StoreError } from './src/store-utils.mjs';
 import { createDouyinBridgeClient, parseDouyinAccountMap, DOUYIN_BRIDGE_TIMEOUT_MS } from './src/douyin-core.mjs';
+import { createCrmPoolMemoryStore, createUnavailableCrmPoolStore } from './src/crm-pool-store.mjs';
+import { createCrmPoolPostgrestStore } from './src/crm-pool-postgrest-store.mjs';
 
 /**
  * 28° 活水泳训 · 网页端管理中枢 v2.0 —— Node 20+ 原生 HTTP BFF。
@@ -202,6 +204,46 @@ try {
   console.error(JSON.stringify({ event: 'marketing.store_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
 }
 
+/*
+ * 模块 4 · CRM 客户公海数据持久化（与营销中心同款策略）：
+ * - CRM_POOL_STORE_MODE=auto（默认）：配置 CRM_POOL_UPSTREAM_TOKEN 时走 PostgREST 最小权限 RPC，否则进程内 store（仅隔离预览）；
+ * - CRM_POOL_STORE_MODE=postgrest：强制真实持久化，配置缺失/不合法时失败关闭（仅客户公海接口 503，不影响其他模块）；
+ * - CRM_POOL_STORE_MODE=memory：显式进程内模式（仅隔离预览）。
+ * 令牌独立（JWT role=crm_pool_bff），绝不复用营销/总监/经理/参谋令牌；不打印令牌。
+ */
+const crmPoolMode = String(env.CRM_POOL_STORE_MODE || 'auto').trim().toLowerCase() || 'auto';
+const crmPoolBase = String(env.CRM_POOL_UPSTREAM_BASE || env.PERFORMANCE_UPSTREAM_BASE || '').trim();
+const crmPoolApiKey = String(env.CRM_POOL_UPSTREAM_API_KEY || env.PERFORMANCE_UPSTREAM_API_KEY || '').trim();
+const crmPoolToken = String(env.CRM_POOL_UPSTREAM_TOKEN || '').trim();
+let crmPoolStore = null;
+let crmPoolStoreMode = 'unavailable';
+try {
+  if (crmPoolMode === 'memory') {
+    crmPoolStore = createCrmPoolMemoryStore();
+    crmPoolStoreMode = 'memory';
+  } else if (crmPoolMode === 'postgrest' || (crmPoolMode === 'auto' && crmPoolToken)) {
+    if (!crmPoolBase || !crmPoolApiKey || !crmPoolToken) {
+      throw new StoreError('NOT_CONFIGURED', '客户公海数据持久化上游未配置', 503);
+    }
+    crmPoolStore = createCrmPoolPostgrestStore({
+      baseUrl: crmPoolBase,
+      apiKey: crmPoolApiKey,
+      token: crmPoolToken,
+      timeoutMs: Number(env.CRM_POOL_UPSTREAM_TIMEOUT_MS) || 8000
+    });
+    crmPoolStoreMode = 'postgrest';
+  } else if (crmPoolMode === 'auto') {
+    crmPoolStore = createCrmPoolMemoryStore();
+    crmPoolStoreMode = 'memory';
+  } else {
+    throw new StoreError('NOT_CONFIGURED', 'CRM_POOL_STORE_MODE 配置无效', 503);
+  }
+} catch (error) {
+  crmPoolStore = createUnavailableCrmPoolStore(error);
+  crmPoolStoreMode = 'unavailable';
+  console.error(JSON.stringify({ event: 'crm_pool.store_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+}
+
 // 抖音收藏同步（手动触发）：桥仅监听腾讯云回环 127.0.0.1:18881（SSH 反向隧道到 Mac mini）；映射按手机号→slot 注入，不打印手机号
 const douyinBridgeUrl = String(env.DOUYIN_BRIDGE_URL || '').trim();
 const douyinAccountMap = String(env.DOUYIN_ACCOUNT_MAP || '').trim();
@@ -238,6 +280,7 @@ const config = {
   tvUpstream,
   wecomSso,
   marketingStore,
+  crmPoolStore,
   douyinBridge,
   douyinBridgeUrl,
   douyinAccountMap,
@@ -272,6 +315,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(!marketingAiDisabled && marketingAiBridgeUrl), marketingAiWhitelist: marketingAiPhones.length }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, crmPoolStore: crmPoolStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(!marketingAiDisabled && marketingAiBridgeUrl), marketingAiWhitelist: marketingAiPhones.length }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

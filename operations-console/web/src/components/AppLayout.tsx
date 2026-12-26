@@ -32,7 +32,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   const [passwordOpen, setPasswordOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|marketing|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
+  const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|marketing|crm-pool|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
   const activeRoute = physicalMatch && !window.location.hash ? '/' + physicalMatch[1] : (window.location.pathname.replace(/^\/assessment\/?$/, '/') || '/');
 
   useEffect(() => {
@@ -64,6 +64,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     { to: '/performance', label: '业绩看板', shortLabel: '业绩', icon: <BarChart3 size={17} />, roles: ['admin', 'manager'] },
     { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager'] },
     { to: '/marketing', label: '营销增长', shortLabel: '营销', icon: <Megaphone size={17} />, roles: ['admin', 'manager', 'marketing'] },
+    { to: '/crm-pool', label: '客户公海', shortLabel: '公海', icon: <Users size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/manager-reports', label: '经理日报', shortLabel: '日报', icon: <FileText size={17} />, roles: ['admin'] },
     { to: '/social-media', label: '社媒管理', shortLabel: '社媒', icon: <Share2 size={17} />, roles: ['admin', 'manager', 'marketing'] },
     { to: '/tv-control', label: '电视大屏', shortLabel: '大屏', icon: <Tv size={17} />, roles: ['admin', 'manager'] },
@@ -84,14 +85,18 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     ? '总监口径（全馆可见）'
     : isMarketingRole
       ? '市场部口径（营销库可编辑）'
-      : `经理口径（${user?.departmentLabel || '通用'} · 本部门隔离）`;
+      : user?.role === 'coach'
+        ? '员工口径（仅本人客户）'
+        : `经理口径（${user?.departmentLabel || '通用'} · 本部门隔离）`;
   const currentItem = visibleItems.find((item) => item.to === activeRoute) || (home ? visibleItems[0] : undefined);
 
   const mobilePrimary: NavItem[] = isMarketingRole
     ? (['/marketing', '/social-media'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
-    : isDirector
-      ? (['/', '/tasks', '/manager-reports'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
-      : (['/', '/tasks', '/performance'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item));
+    : user?.role === 'coach'
+      ? (['/crm-pool', '/overview', '/assessment'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+      : isDirector
+        ? (['/', '/tasks', '/manager-reports'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+        : (['/', '/tasks', '/performance'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item));
 
   function hrefFor(item: NavItem): string {
     return item.to === '/' ? '/assessment/' : `/assessment${item.to}`;

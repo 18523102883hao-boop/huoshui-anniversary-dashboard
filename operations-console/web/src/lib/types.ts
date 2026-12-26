@@ -1050,3 +1050,245 @@ export interface MarketingDouyinSyncResult {
   expiresAt?: string | null;
   items: MarketingDouyinSyncItem[];
 }
+
+/* ------------------------------ 模块 4 · CRM 客户公海 ------------------------------ */
+export type CrmPoolStatus = 'pool' | 'claimed' | 'converted' | 'invalid_stopped';
+
+export interface CrmPoolActor {
+  id: string;
+  name: string;
+  role: Role;
+  roleLabel: string;
+  isAdmin: boolean;
+  isManager: boolean;
+  canManage: boolean;
+  canImport: boolean;
+  department: string;
+  departmentLabel: string;
+}
+
+export interface CrmPoolLimits {
+  capacity: number;
+  globalCooldownDays: number;
+  originalClaimerDays: number;
+  firstFollowupHours: number;
+  staleFollowupDays: number;
+}
+
+export interface CrmPoolLeadPoolItem {
+  id: string;
+  pool_status: 'pool';
+  name_masked: string;
+  phone_masked: string;
+  source_channel: string;
+  order_count: number;
+  last_visit_at: string | null;
+  ticket_types: string[];
+  cooldown_until: string | null;
+  cooldown_active: boolean;
+  original_claimer_blocked: boolean;
+  reason: string;
+  claimable?: boolean;
+  claim_block_reason?: string;
+  claim_block_message?: string;
+}
+
+export interface CrmPoolFollowup {
+  id: string;
+  lead_id: string;
+  kind: 'followup' | 'appointment';
+  result: string;
+  result_label: string;
+  intent_level: string;
+  intent_label: string;
+  note: string;
+  next_followup_at: string | null;
+  appointment_at: string | null;
+  appointment_note: string;
+  actor_id: string;
+  actor_name: string;
+  created_at: string;
+}
+
+export interface CrmPoolLeadOwned {
+  id: string;
+  pool_status: CrmPoolStatus;
+  pool_status_label: string;
+  name: string;
+  name_masked: string;
+  phone: string;
+  phone_masked: string;
+  source_channel: string;
+  owner_id: string;
+  owner_name: string;
+  claimed_at: string | null;
+  first_followup_at: string | null;
+  last_followup_at: string | null;
+  next_followup_at: string | null;
+  appointment_at: string | null;
+  appointment_note: string;
+  intent_level: string;
+  intent_label: string;
+  order_count: number;
+  last_visit_at: string | null;
+  ticket_types: string[];
+  frozen_reason: string;
+  unfreeze_at: string | null;
+  cooldown_until: string | null;
+  last_pool_reason: string;
+  import_batch_id: string;
+  overdue: boolean;
+  overdue_kind: string;
+  created_at: string | null;
+  updated_at: string | null;
+  followups?: CrmPoolFollowup[];
+}
+
+export interface CrmPoolBootstrap {
+  actor: CrmPoolActor;
+  today: string;
+  serverNow: string;
+  limits: CrmPoolLimits;
+  capacity: { held: number; limit: number; remaining: number };
+  overdue: { noFirst: number; noFollowup: number; total: number; blocked: boolean };
+  pool: CrmPoolLeadPoolItem[];
+  myLeads: CrmPoolLeadOwned[];
+  todayFollowupIds: string[];
+  todayAppointmentIds: string[];
+  overdueLeadIds: string[];
+  dictionaries: {
+    returnReasons: string[];
+    stopReasons: string[];
+    intentLevels: { value: string; label: string }[];
+    followupResults: { value: string; label: string }[];
+    poolStatusLabels: Record<string, string>;
+  };
+}
+
+export interface CrmPoolLeadDetail {
+  lead: CrmPoolLeadPoolItem | CrmPoolLeadOwned;
+  masked: boolean;
+  followups: CrmPoolFollowup[];
+  permissions: {
+    is_owner: boolean;
+    can_view_phone: boolean;
+    can_followup: boolean;
+    can_convert: boolean;
+    can_manage_lead: boolean;
+    can_claim: boolean;
+  };
+}
+
+export interface CrmPoolOwnerStat {
+  owner_id: string;
+  owner_name: string;
+  claimed_total: number;
+  first_followup_24h: number;
+  intent_total: number;
+  appointment_total: number;
+  converted_total: number;
+  returned_total: number;
+  overdue_total: number;
+  holding: number;
+}
+
+export interface CrmPoolBatchSummary {
+  batch_id: string;
+  action: 'import_batch' | 'rollback_batch' | string;
+  actor_name: string;
+  detail: { leads?: number; orders?: number; source?: string };
+  created_at: string;
+}
+
+export interface CrmPoolActiveLead {
+  id: string;
+  name: string;
+  name_masked: string;
+  phone_masked: string;
+  pool_status: CrmPoolStatus;
+  pool_status_label: string;
+  owner_id: string;
+  owner_name: string;
+  claimed_at: string | null;
+  next_followup_at: string | null;
+  appointment_at: string | null;
+  intent_level: string;
+  overdue: boolean;
+  frozen_reason: string;
+  order_count: number;
+}
+
+export interface CrmPoolAdminOverview {
+  actor: CrmPoolActor;
+  today: string;
+  serverNow: string;
+  limits: CrmPoolLimits;
+  generated_at: string;
+  totals: {
+    leads_total: number;
+    pool_remaining: number;
+    pool_cooldown: number;
+    held: number;
+    converted: number;
+    invalid_stopped: number;
+    overdue: number;
+    appointment: number;
+    intent: number;
+    claimed_total: number;
+    returned_total: number;
+    first_followup_24h: number;
+    followups_total: number;
+  };
+  owners: CrmPoolOwnerStat[];
+  staff: { id: string; name: string }[];
+  batches: CrmPoolBatchSummary[];
+  activeLeads: CrmPoolActiveLead[];
+}
+
+export interface CrmPoolImportBatchPayload {
+  batchId: string;
+  sourceName?: string;
+  rows: Record<string, unknown>[];
+}
+
+export interface CrmPoolImportReport {
+  batchId: string;
+  sourceName: string;
+  batchStatus: 'new' | 'already_imported' | 'rolled_back';
+  totalRows: number;
+  usedScheduleRows: number;
+  validFormatRows: number;
+  invalidFormatRows: number;
+  excluded: { existing_member: number; has_owner: number; do_not_contact: number; authorization_unverified: number };
+  excludedTotal: number;
+  eligibleRows: number;
+  mergedLeadCount: number;
+  mergedOrderCount: number;
+  duplicatePhoneRows: number;
+  existingPoolLeadsSkipped: number;
+  existingOrdersSkipped: number;
+  tableCounts: { leads: number; orders: number; followups: number; logs: number };
+}
+
+export interface CrmPoolImportCommitResult {
+  batchId: string;
+  idempotent: boolean;
+  insertedLeads: number;
+  insertedOrders: number;
+  report: CrmPoolImportReport;
+  before: { leads: number; orders: number };
+  after: { leads: number; orders: number };
+  reconcile: { ok: boolean; idempotent: boolean; expectedLeads: number; expectedOrders: number; actualAddedLeads: number; actualAddedOrders: number };
+  summary: { leads?: number; orders?: number; source?: string };
+}
+
+export interface CrmPoolImportRollbackResult {
+  batchId: string;
+  idempotent: boolean;
+  alreadyRolledBack: boolean;
+  removedLeads: number;
+  removedOrders: number;
+  before: { leads: number; orders: number };
+  after: { leads: number; orders: number };
+  reconcile: { ok: boolean };
+}

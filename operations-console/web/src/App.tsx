@@ -15,6 +15,7 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 const ManagerReportsPage = lazy(() => import('./pages/ManagerReportsPage'));
 const HomePage = lazy(() => import('./pages/HomePage'));
 const MarketingPage = lazy(() => import('./pages/MarketingPage'));
+const CrmPoolPage = lazy(() => import('./pages/CrmPoolPage'));
 
 function CrossSurface({ path }: { path: string }) {
   useEffect(() => {
@@ -109,16 +110,20 @@ export function App() {
       return;
     }
     if (user.role !== 'coach') return;
-    if (location.pathname.startsWith('/coaches')) {
+    // HashRouter 下 useLocation().pathname 恒为 '/'；直接访问 /assessment/crm-pool 等物理路径时以真实地址栏路径为准
+    const actualPath = window.location.pathname.startsWith('/assessment/')
+      ? (window.location.pathname.slice('/assessment'.length) || '/')
+      : location.pathname;
+    if (actualPath.startsWith('/coaches')) {
       toast('「教练团队」仅总监与经理可访问', 'error');
       if (window.location.pathname !== '/assessment/overview') window.location.replace('/assessment/overview');
     } else if (
-      location.pathname === '/' ||
-      location.pathname.startsWith('/performance') ||
-      location.pathname.startsWith('/tasks') ||
-      location.pathname.startsWith('/marketing') ||
-      location.pathname.startsWith('/social-media') ||
-      location.pathname.startsWith('/tv-control')
+      actualPath === '/' ||
+      actualPath.startsWith('/performance') ||
+      actualPath.startsWith('/tasks') ||
+      actualPath.startsWith('/marketing') ||
+      actualPath.startsWith('/social-media') ||
+      actualPath.startsWith('/tv-control')
     ) {
       toast('当前账号无权访问该模块', 'error');
       if (window.location.pathname !== '/assessment/overview') window.location.replace('/assessment/overview');
@@ -133,19 +138,21 @@ export function App() {
   const isMarketing = role === 'marketing';
   const hasVenueAccess = isDirector || role === 'manager';
   const hasMarketingAccess = hasVenueAccess || isMarketing;
-  const publicRoute = /^\/assessment\/(performance|tasks|manager-reports|social-media|marketing|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
+  const publicRoute = /^\/assessment\/(performance|tasks|manager-reports|social-media|marketing|crm-pool|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
   const route = publicRoute && !window.location.hash ? '/' + publicRoute[1] : location.pathname;
   const home = hasVenueAccess ? '/' : (isMarketing ? '/marketing' : '/overview');
-  const ownRoutes = ['/', '/performance', '/tasks', '/manager-reports', '/social-media', '/marketing', '/tv-control'];
-  const allRoutes = ['/', '/performance', '/tasks', '/manager-reports', '/social-media', '/marketing', '/tv-control', '/overview', '/assessment', '/students', '/coaches'];
+  const ownRoutes = ['/', '/performance', '/tasks', '/manager-reports', '/social-media', '/marketing', '/crm-pool', '/tv-control'];
+  const allRoutes = ['/', '/performance', '/tasks', '/manager-reports', '/social-media', '/marketing', '/crm-pool', '/tv-control', '/overview', '/assessment', '/students', '/coaches'];
   const destination = allRoutes.includes(route) ? route : home;
   const allowed = destination === '/manager-reports'
     ? isDirector
     : destination === '/marketing'
       ? hasMarketingAccess
-      : destination === '/social-media' && isMarketing
-        ? true
-        : (hasVenueAccess || ['/overview', '/assessment', '/students'].includes(destination));
+      : destination === '/crm-pool'
+        ? (hasVenueAccess || role === 'coach')
+        : destination === '/social-media' && isMarketing
+          ? true
+          : (hasVenueAccess || ['/overview', '/assessment', '/students'].includes(destination));
   const nextRoute = allowed ? destination : home;
 
   if ((role === 'manager' || role === 'marketing') && user.isDefaultPassword) {
@@ -196,6 +203,10 @@ export function App() {
       <Route
         path="/social-media"
         element={hasMarketingAccess ? <AppLayout fullBleed><SocialMediaPage key={user.id} accountId={user.id} /></AppLayout> : <Navigate to={home} replace />}
+      />
+      <Route
+        path="/crm-pool"
+        element={(hasVenueAccess || role === 'coach') ? <AppLayout><Suspense fallback={<BootSplash />}><CrmPoolPage /></Suspense></AppLayout> : <Navigate to={home} replace />}
       />
       <Route
         path="/tv-control"

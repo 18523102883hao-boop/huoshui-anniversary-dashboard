@@ -27,6 +27,14 @@ import {
   TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
   SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES, isValidHttpUrl
 } from './marketing-core.mjs';
+import { createCrmPoolMemoryStore } from './crm-pool-store.mjs';
+import {
+  CRM_POOL_LIMIT, CRM_MAX_BATCH_ROWS, CRM_BATCH_ID_PATTERN, CRM_POOL_ERRORS, CRM_RETURN_REASONS, CRM_STOP_REASONS,
+  CRM_INTENT_LABELS, CRM_FOLLOWUP_RESULT_LABELS, CRM_POOL_STATUS_LABELS,
+  crmPoolError, overdueKindOf, ownerOverdueStats, countClaimedForOwner, toPoolLeadDto, toOwnedLeadDto, toFollowupDto,
+  validateFollowupPayload, validateReturnReason, validateStopReason, validateTransferPayload,
+  buildCrmPoolOverview, processImportRows, buildSyntheticImportFixture, toMs, isoFromMs
+} from './crm-pool-core.mjs';
 import {
   parseDouyinAccountMap, resolveActorDouyinSlot, createDouyinBridgeClient, DOUYIN_EVIDENCE_NOTE, DOUYIN_BRIDGE_TIMEOUT_MS
 } from './douyin-core.mjs';
@@ -162,6 +170,10 @@ export function createHandler({ store, initError = null, config = {} }) {
   const tvPairLimiter = createLoginLimiter({ limits: config.tvPairLimits || TV_PAIR_LIMITS, now: nowFn });
   // 抖音收藏同步：手机号→slot 映射仅来自环境变量；桥客户端默认 60s 超时（≥45s）
   const douyinAccountMap = parseDouyinAccountMap(config.douyinAccountMap || []);
+  // 模块 4 · CRM 客户公海：默认进程内存储（本地/隔离/E2E 合成数据）；生产由 server.mjs 装配 PostgREST RPC 适配器
+  const crmPoolStore = config.crmPoolStore && typeof config.crmPoolStore.list === 'function'
+    ? config.crmPoolStore
+    : createCrmPoolMemoryStore();
   // 营销 AI 拆解白名单：仅部署环境配置的手机号可用（张浩/傅岩珂/冯迪/冉梦婷/湛娟）；未配置时失败关闭
   const marketingAiPhones = parseMarketingAiPhones(config.marketingAiPhones || []);
   const douyinBridge = config.douyinBridge && typeof config.douyinBridge.status === 'function'
@@ -2560,6 +2572,284 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
   }
 
+  /* --------------------------- 模块 4 · CRM 客户公海（方案 A 原生实现） --------------------------- */
+  const crmDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const crmNowIso = () => isoFromMs(nowFn());
+  function crmShanghaiDate(value) {
+    const ms = toMs(value);
+    return Number.isFinite(ms) ? crmDateFormatter.format(new Date(ms)) : '';
+  }
+  function canUseCrmPoolActor(actor) {
+    return Boolean(actor) && ['admin', 'manager', 'coach'].includes(actor.role);
+  }
+  function canManageCrmPoolActor(actor) {
+    return Boolean(actor) && ['admin', 'manager'].includes(actor.role);
+  }
+  async function resolveCrmPoolActor(request, response, { fresh = true, managerOnly = false, adminOnly = false } = {}) {
+    const actor = await resolveActor(request, response, { fresh });
+    if (!canUseCrmPoolActor(actor)) throw new StoreError('FORBIDDEN', '当前账号无权访问客户公海', 403);
+    if (mustChangePasswordBeforeUse(actor)) throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
+    if (managerOnly && !canManageCrmPoolActor(actor)) throw new StoreError('FORBIDDEN', '仅总监或经理可访问客户公海管理看板', 403);
+    if (adminOnly && !isAdminActor(actor)) throw new StoreError('FORBIDDEN', '仅总监可执行客户公海批次导入与回滚', 403);
+    return actor;
+  }
+  function crmActorDto(actor) {
+    return {
+      id: actor.id, name: actor.name, role: actor.role,
+      roleLabel: actor.role === 'admin' ? '总监' : actor.role === 'manager' ? '经理' : '员工',
+      isAdmin: isAdminActor(actor), isManager: actor.role === 'manager',
+      canManage: canManageCrmPoolActor(actor), canImport: isAdminActor(actor),
+      department: actor.department || 'general', departmentLabel: actor.departmentLabel || departmentLabel(actor.department || 'general')
+    };
+  }
+  async function loadCrmPoolData() {
+    const [leads, orders, followups, logs] = await Promise.all([
+      crmPoolStore.list('leads'), crmPoolStore.list('orders'), crmPoolStore.list('followups'), crmPoolStore.list('logs')
+    ]);
+    return { leads, orders, followups, logs };
+  }
+  function crmBuildBootstrap(actor, data) {
+    const nowMs = nowFn();
+    const today = crmShanghaiDate(nowMs);
+    const leads = data.leads;
+    const held = countClaimedForOwner(leads, actor.id);
+    const overdue = ownerOverdueStats(leads, actor.id, nowMs);
+    const myLeads = leads
+      .filter((lead) => lead.owner_id === actor.id && lead.pool_status !== 'pool')
+      .map((lead) => toOwnedLeadDto(lead, { nowMs, followups: data.followups }))
+      .sort((a, b) => (a.pool_status === 'claimed' ? 0 : 1) - (b.pool_status === 'claimed' ? 0 : 1)
+        || String(a.next_followup_at || '9999').localeCompare(String(b.next_followup_at || '9999')));
+    const poolLeads = leads
+      .filter((lead) => lead.pool_status === 'pool')
+      .map((lead) => {
+        const dto = toPoolLeadDto(lead, { nowMs, logs: data.logs, actorId: actor.id });
+        let block = '';
+        if (dto.cooldown_active || dto.original_claimer_blocked) block = 'COOLDOWN_ACTIVE';
+        else if (overdue.blocked) block = 'OVERDUE_CLAIM_BLOCKED';
+        else if (held >= CRM_POOL_LIMIT) block = 'CAPACITY_LIMIT_REACHED';
+        return {
+          ...dto, claimable: !block, claim_block_reason: block,
+          claim_block_message: block ? (CRM_POOL_ERRORS[block]?.[1] || '') : ''
+        };
+      })
+      .sort((a, b) => String(b.last_visit_at || '').localeCompare(String(a.last_visit_at || '')) || String(a.id).localeCompare(String(b.id)));
+    const activeMine = myLeads.filter((lead) => lead.pool_status === 'claimed');
+    const todayFollowupIds = activeMine.filter((lead) => lead.next_followup_at && crmShanghaiDate(lead.next_followup_at) <= today).map((lead) => lead.id);
+    const todayAppointmentIds = activeMine.filter((lead) => lead.appointment_at && crmShanghaiDate(lead.appointment_at) === today).map((lead) => lead.id);
+    const overdueLeadIds = activeMine.filter((lead) => overdueKindOf(lead, nowMs)).map((lead) => lead.id);
+    return {
+      actor: crmActorDto(actor),
+      today,
+      serverNow: isoFromMs(nowMs),
+      limits: { capacity: CRM_POOL_LIMIT, globalCooldownDays: 3, originalClaimerDays: 7, firstFollowupHours: 24, staleFollowupDays: 7 },
+      capacity: { held, limit: CRM_POOL_LIMIT, remaining: Math.max(0, CRM_POOL_LIMIT - held) },
+      overdue,
+      pool: poolLeads,
+      myLeads,
+      todayFollowupIds,
+      todayAppointmentIds,
+      overdueLeadIds,
+      dictionaries: {
+        returnReasons: [...CRM_RETURN_REASONS],
+        stopReasons: [...CRM_STOP_REASONS],
+        intentLevels: Object.entries(CRM_INTENT_LABELS).map(([value, label]) => ({ value, label })),
+        followupResults: Object.entries(CRM_FOLLOWUP_RESULT_LABELS).map(([value, label]) => ({ value, label })),
+        poolStatusLabels: { ...CRM_POOL_STATUS_LABELS }
+      }
+    };
+  }
+  function crmBuildAdminOverview(actor, data) {
+    const nowMs = nowFn();
+    const staff = [{ id: actor.id, name: actor.name }];
+    const overview = buildCrmPoolOverview({
+      leads: data.leads, followups: data.followups, logs: data.logs, staff, nowMs, actorId: actor.id, canManage: true
+    });
+    const activeLeads = data.leads
+      .filter((lead) => ['claimed', 'converted', 'invalid_stopped'].includes(lead.pool_status))
+      .map((lead) => ({
+        id: lead.id, name: lead.name, name_masked: lead.name_masked, phone_masked: lead.phone_masked,
+        pool_status: lead.pool_status, pool_status_label: CRM_POOL_STATUS_LABELS[lead.pool_status] || lead.pool_status,
+        owner_id: lead.owner_id, owner_name: lead.owner_name, claimed_at: lead.claimed_at || null,
+        next_followup_at: lead.next_followup_at || null, appointment_at: lead.appointment_at || null,
+        intent_level: lead.intent_level || '', overdue: Boolean(overdueKindOf(lead, nowMs)),
+        frozen_reason: lead.frozen_reason || '', order_count: lead.order_count || 0
+      }))
+      .sort((a, b) => (a.pool_status === 'claimed' ? 0 : 1) - (b.pool_status === 'claimed' ? 0 : 1)
+        || String(a.claimed_at || '').localeCompare(String(b.claimed_at || '')));
+    return {
+      actor: crmActorDto(actor), today: crmShanghaiDate(nowMs), serverNow: isoFromMs(nowMs),
+      limits: { capacity: CRM_POOL_LIMIT, globalCooldownDays: 3, originalClaimerDays: 7, firstFollowupHours: 24, staleFollowupDays: 7 },
+      ...overview,
+      activeLeads
+    };
+  }
+  async function crmLeadDetailForActor(actor, leadId, data = null) {
+    const d = data || await loadCrmPoolData();
+    const lead = d.leads.find((item) => String(item.id) === String(leadId));
+    if (!lead) throw crmPoolError('LEAD_NOT_FOUND');
+    const nowMs = nowFn();
+    const isOwner = Boolean(lead.owner_id) && String(lead.owner_id) === String(actor.id);
+    if (lead.pool_status === 'pool') {
+      return {
+        lead: toPoolLeadDto(lead, { nowMs, logs: d.logs, actorId: actor.id }),
+        masked: true, followups: [],
+        permissions: { is_owner: false, can_view_phone: false, can_followup: false, can_convert: false, can_manage_lead: false, can_claim: true }
+      };
+    }
+    if (!isOwner && !canManageCrmPoolActor(actor)) {
+      throw new StoreError('NOT_LEAD_OWNER', '无权查看他人名下客户', 403);
+    }
+    const dto = toOwnedLeadDto(lead, { nowMs, followups: d.followups });
+    const followups = (dto.followups || []).map(toFollowupDto);
+    delete dto.followups;
+    return {
+      lead: dto, followups, masked: false,
+      permissions: {
+        is_owner: isOwner, can_view_phone: true,
+        can_followup: isOwner && lead.pool_status === 'claimed',
+        can_convert: (isOwner || canManageCrmPoolActor(actor)) && lead.pool_status === 'claimed',
+        can_manage_lead: canManageCrmPoolActor(actor) && lead.pool_status === 'claimed',
+        can_claim: false
+      }
+    };
+  }
+  function parseImportBatchBody(payload) {
+    const body = payload && typeof payload === 'object' ? payload : {};
+    const batchId = String(body.batchId ?? body.batch_id ?? '').trim();
+    if (!CRM_BATCH_ID_PATTERN.test(batchId)) throw crmPoolError('INVALID_BATCH', 'batchId');
+    const sourceName = String(body.sourceName ?? body.source_name ?? '').trim().slice(0, 200);
+    const rows = Array.isArray(body.rows) ? body.rows : null;
+    if (!rows || rows.length === 0 || rows.length > CRM_MAX_BATCH_ROWS) throw crmPoolError('INVALID_BATCH', 'rows');
+    return { batchId, sourceName, rows };
+  }
+  function crmImportBatchStatus(logs, batchId) {
+    if (logs.some((log) => log.action === 'rollback_batch' && log.batch_id === batchId)) return 'rolled_back';
+    if (logs.some((log) => log.action === 'import_batch' && log.batch_id === batchId)) return 'already_imported';
+    return 'new';
+  }
+  function crmImportReportView(report, batchStatus, data) {
+    return {
+      batchId: report.batchId, sourceName: report.sourceName, batchStatus,
+      totalRows: report.totalRows, usedScheduleRows: report.usedScheduleRows,
+      validFormatRows: report.validFormatRows, invalidFormatRows: report.invalidFormatRows,
+      excluded: report.excluded, excludedTotal: report.excludedTotal,
+      eligibleRows: report.eligibleRows, mergedLeadCount: report.mergedLeadCount, mergedOrderCount: report.mergedOrderCount,
+      duplicatePhoneRows: report.duplicatePhoneRows,
+      existingPoolLeadsSkipped: report.existingPoolLeadsSkipped, existingOrdersSkipped: report.existingOrdersSkipped,
+      tableCounts: { leads: data.leads.length, orders: data.orders.length, followups: data.followups.length, logs: data.logs.length }
+    };
+  }
+  async function crmImportPrecheck(actor, payload) {
+    const { batchId, sourceName, rows } = parseImportBatchBody(payload);
+    const data = await loadCrmPoolData();
+    const report = processImportRows(rows, {
+      batchId, sourceName,
+      existingLeadPhones: new Set(data.leads.map((lead) => lead.phone)),
+      existingOrderKeys: new Set(data.orders.map((order) => order.dedupe_key))
+    });
+    return crmImportReportView(report, crmImportBatchStatus(data.logs, batchId), data);
+  }
+  async function crmImportCommit(actor, payload) {
+    const { batchId, sourceName, rows } = parseImportBatchBody(payload);
+    const before = await loadCrmPoolData();
+    const status = crmImportBatchStatus(before.logs, batchId);
+    if (status === 'rolled_back') throw crmPoolError('BATCH_ROLLED_BACK');
+    const report = processImportRows(rows, {
+      batchId, sourceName,
+      existingLeadPhones: new Set(before.leads.map((lead) => lead.phone)),
+      existingOrderKeys: new Set(before.orders.map((order) => order.dedupe_key))
+    });
+    if (status === 'already_imported') {
+      const importLog = before.logs.find((log) => log.action === 'import_batch' && log.batch_id === batchId);
+      // 幂等重复提交：预检展示仍按批次原始口径（不因库内已存在而显示 0 覆盖合并数）
+      const originalReport = processImportRows(rows, { batchId, sourceName });
+      return {
+        batchId, idempotent: true, insertedLeads: 0, insertedOrders: 0,
+        report: crmImportReportView(originalReport, status, before),
+        before: { leads: before.leads.length, orders: before.orders.length },
+        after: { leads: before.leads.length, orders: before.orders.length },
+        reconcile: { ok: true, idempotent: true, expectedLeads: 0, expectedOrders: 0, actualAddedLeads: 0, actualAddedOrders: 0 },
+        summary: importLog?.detail || {}
+      };
+    }
+    if (!report.leads.length) {
+      return {
+        batchId, idempotent: false, insertedLeads: 0, insertedOrders: 0,
+        report: crmImportReportView(report, status, before),
+        before: { leads: before.leads.length, orders: before.orders.length },
+        after: { leads: before.leads.length, orders: before.orders.length },
+        reconcile: { ok: true, idempotent: false, expectedLeads: 0, expectedOrders: 0, actualAddedLeads: 0, actualAddedOrders: 0 },
+        summary: { leads: 0, orders: 0, source: sourceName }
+      };
+    }
+    const result = await crmPoolStore.importBatch({
+      batchId, sourceName, leads: report.leads, actorId: actor.id, actorName: actor.name, now: crmNowIso()
+    });
+    const after = await loadCrmPoolData();
+    const actualAddedLeads = after.leads.length - before.leads.length;
+    const actualAddedOrders = after.orders.length - before.orders.length;
+    const expectedLeads = result.idempotent ? 0 : report.mergedLeadCount;
+    const expectedOrders = result.idempotent ? 0 : report.mergedOrderCount;
+    const reconcileOk = actualAddedLeads === expectedLeads && actualAddedOrders === expectedOrders
+      && actualAddedLeads === Number(result.insertedLeads || 0) && actualAddedOrders === Number(result.insertedOrders || 0);
+    return {
+      batchId, idempotent: result.idempotent === true,
+      insertedLeads: result.insertedLeads || 0, insertedOrders: result.insertedOrders || 0,
+      report: crmImportReportView(report, status, before),
+      before: { leads: before.leads.length, orders: before.orders.length },
+      after: { leads: after.leads.length, orders: after.orders.length },
+      reconcile: { ok: reconcileOk, idempotent: result.idempotent === true, expectedLeads, expectedOrders, actualAddedLeads, actualAddedOrders },
+      summary: result.summary || {}
+    };
+  }
+  async function crmImportRollback(actor, payload) {
+    const body = payload && typeof payload === 'object' ? payload : {};
+    const batchId = String(body.batchId ?? body.batch_id ?? '').trim();
+    if (!CRM_BATCH_ID_PATTERN.test(batchId)) throw crmPoolError('BATCH_NOT_FOUND');
+    const before = await loadCrmPoolData();
+    const result = await crmPoolStore.rollbackBatch({ batchId, actorId: actor.id, actorName: actor.name, now: crmNowIso() });
+    const after = await loadCrmPoolData();
+    const reconcileOk = (before.leads.length - Number(result.removedLeads || 0) === after.leads.length)
+      && (before.orders.length - Number(result.removedOrders || 0) === after.orders.length);
+    return {
+      batchId, idempotent: result.idempotent === true, alreadyRolledBack: result.alreadyRolledBack === true,
+      removedLeads: Number(result.removedLeads || 0), removedOrders: Number(result.removedOrders || 0),
+      before: { leads: before.leads.length, orders: before.orders.length },
+      after: { leads: after.leads.length, orders: after.orders.length },
+      reconcile: { ok: reconcileOk }
+    };
+  }
+  async function crmOwnersBulkAction(actor, ownerId, action, payload, nowMs) {
+    const data = await loadCrmPoolData();
+    const active = data.leads.filter((lead) => lead.owner_id === ownerId && lead.pool_status === 'claimed');
+    if (!active.length) return { owner_id: ownerId, affected: 0, leadIds: [], action };
+    const nowIso = isoFromMs(nowMs);
+    if (action === 'transfer') {
+      const { targetOwnerId, targetOwnerName } = validateTransferPayload(payload, actor);
+      if (targetOwnerId === ownerId) throw crmPoolError('TRANSFER_TO_SELF');
+      const targetHeld = countClaimedForOwner(data.leads, targetOwnerId);
+      if (targetHeld + active.length > CRM_POOL_LIMIT) throw crmPoolError('CAPACITY_LIMIT_REACHED');
+      const leadIds = [];
+      for (const lead of active) {
+        await crmPoolStore.leadAction({
+          action: 'transfer', leadId: lead.id, actorId: actor.id, actorName: actor.name,
+          payload: { toOwnerId: targetOwnerId, toOwnerName: targetOwnerName, note: String(payload?.note ?? '主管批量转交').slice(0, 500) }, now: nowIso
+        });
+        leadIds.push(lead.id);
+      }
+      return { owner_id: ownerId, to_owner_id: targetOwnerId, to_owner_name: targetOwnerName, affected: leadIds.length, leadIds, action };
+    }
+    const leadIds = [];
+    for (const lead of active) {
+      await crmPoolStore.leadAction({
+        action: 'admin_return', leadId: lead.id, actorId: actor.id, actorName: actor.name,
+        payload: { reason: '主管回池', note: String(payload?.note ?? '离职/调岗批量回池').slice(0, 500) }, now: nowIso
+      });
+      leadIds.push(lead.id);
+    }
+    return { owner_id: ownerId, affected: leadIds.length, leadIds, action: 'admin_return' };
+  }
+
   /* --------------------------- 静态资源 --------------------------- */
   /** 业绩看板四端受保护静态资源：先会话鉴权，再按角色白名单放行，最后设置严格 CSP 与同源嵌入响应头 */
   async function servePerformanceStatic(request, response, pathname) {
@@ -2639,11 +2929,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const route = pathname.replace(/\/$/, '');
     const directorOnlyShell = route === '/manager-reports' || route.startsWith('/manager-reports/');
-    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control' || route === '/marketing';
+    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control' || route === '/marketing' || route === '/crm-pool';
     if (directorOnlyShell) {
       await resolveDirectorActor(request, response);
     } else if (route === '/social-media') {
       await resolveSocialMediaActor(request, response);
+    } else if (route === '/crm-pool') {
+      await resolveCrmPoolActor(request, response, { fresh: true });
     } else if (route === '/marketing') {
       await resolveMarketingActor(request, response);
     } else if (protectedShell) {
@@ -2695,7 +2987,7 @@ export function createHandler({ store, initError = null, config = {} }) {
   /* ---------------------------- 路由 ---------------------------- */
   return async function handler(request, response) {
     const url = new URL(request.url || '/', 'http://localhost');
-    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|marketing|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
+    const path = config.localPublicMount && /^\/assessment(?:\/(?:api|assets|ops-assets|assessment-assets|performance|tasks|manager-reports|social-media|marketing|crm-pool|report|tv-control|tv|overview|assessment|students|coaches)(?:\/|$)|\/?$)/.test(url.pathname)
       ? (url.pathname.slice('/assessment'.length) || '/') : url.pathname;
     const method = request.method || 'GET';
     try {
@@ -2913,6 +3205,117 @@ export function createHandler({ store, initError = null, config = {} }) {
         const revoked = await requireTvUpstream().manageDevices('revoke', { id, revoked_by: actor.id });
         tvDeviceCache.clear(id);
         return ok(response, revoked);
+      }
+
+      // 模块 4 · CRM 客户公海（员工/经理/admin 分工；硬脱敏与权限切片全部在服务端完成）
+      if (path.startsWith('/api/crm-pool/')) {
+        if (path === '/api/crm-pool/bootstrap' && method === 'GET') {
+          const actor = await resolveCrmPoolActor(request, response);
+          return ok(response, crmBuildBootstrap(actor, await loadCrmPoolData()));
+        }
+        if (path === '/api/crm-pool/pool' && method === 'GET') {
+          const actor = await resolveCrmPoolActor(request, response);
+          const bootstrap = crmBuildBootstrap(actor, await loadCrmPoolData());
+          return ok(response, { today: bootstrap.today, capacity: bootstrap.capacity, overdue: bootstrap.overdue, items: bootstrap.pool, serverNow: bootstrap.serverNow });
+        }
+        if (path === '/api/crm-pool/admin/overview' && method === 'GET') {
+          const actor = await resolveCrmPoolActor(request, response, { managerOnly: true });
+          return ok(response, crmBuildAdminOverview(actor, await loadCrmPoolData()));
+        }
+        if (path === '/api/crm-pool/admin/import/synthetic-fixture' && method === 'GET') {
+          await resolveCrmPoolActor(request, response, { adminOnly: true });
+          return ok(response, buildSyntheticImportFixture());
+        }
+        if (path === '/api/crm-pool/import/precheck' && method === 'POST') {
+          const actor = await resolveCrmPoolActor(request, response, { adminOnly: true });
+          return ok(response, await crmImportPrecheck(actor, await body(request)));
+        }
+        if (path === '/api/crm-pool/import/commit' && method === 'POST') {
+          const actor = await resolveCrmPoolActor(request, response, { adminOnly: true });
+          return ok(response, await crmImportCommit(actor, await body(request)));
+        }
+        if (path === '/api/crm-pool/import/rollback' && method === 'POST') {
+          const actor = await resolveCrmPoolActor(request, response, { adminOnly: true });
+          return ok(response, await crmImportRollback(actor, await body(request)));
+        }
+        const crmOwnerActionMatch = path.match(/^\/api\/crm-pool\/admin\/owners\/([^/]+)\/(return-all|transfer-all)$/);
+        if (crmOwnerActionMatch && method === 'POST') {
+          const actor = await resolveCrmPoolActor(request, response, { managerOnly: true });
+          const ownerId = decodeURIComponent(crmOwnerActionMatch[1]);
+          return ok(response, await crmOwnersBulkAction(actor, ownerId, crmOwnerActionMatch[2] === 'transfer-all' ? 'transfer' : 'admin_return', await body(request), nowFn()));
+        }
+        if (path === '/api/crm-pool/admin/recycle' && method === 'POST') {
+          await resolveCrmPoolActor(request, response, { managerOnly: true });
+          return ok(response, await crmPoolStore.recycleLeads({ now: crmNowIso() }));
+        }
+        const crmLeadMatch = path.match(/^\/api\/crm-pool\/leads\/([^/]+)(?:\/(claim|followups|appointment|return|stop|convert|transfer|admin-return))?$/);
+        if (crmLeadMatch) {
+          const leadId = decodeURIComponent(crmLeadMatch[1]);
+          const actionPath = crmLeadMatch[2] || '';
+          if (!actionPath && method === 'GET') {
+            const actor = await resolveCrmPoolActor(request, response);
+            return ok(response, await crmLeadDetailForActor(actor, leadId));
+          }
+          if (actionPath === 'claim' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true });
+            const nowIso = crmNowIso();
+            const lead = await crmPoolStore.claimLead({ leadId, actorId: actor.id, actorName: actor.name, now: nowIso });
+            return ok(response, { lead: toOwnedLeadDto(lead, { nowMs: toMs(nowIso), followups: [] }) });
+          }
+          if (actionPath === 'followups' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true });
+            const nowIso = crmNowIso();
+            const payload = await body(request);
+            const validated = validateFollowupPayload(payload, { nowMs: toMs(nowIso) });
+            const followupId = `cpf_${randomUUID().replaceAll('-', '')}`;
+            const result = await crmPoolStore.createFollowup({ id: followupId, leadId, actorId: actor.id, actorName: actor.name, ...validated, now: nowIso });
+            return ok(response, { lead: toOwnedLeadDto(result.lead, { nowMs: toMs(nowIso), followups: [result.followup] }), followup: toFollowupDto(result.followup) });
+          }
+          if (actionPath === 'appointment' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true });
+            const nowIso = crmNowIso();
+            const payload = await body(request);
+            const validated = validateFollowupPayload({ ...(payload && typeof payload === 'object' ? payload : {}), kind: 'appointment', result: '' }, { nowMs: toMs(nowIso) });
+            const followupId = `cpf_${randomUUID().replaceAll('-', '')}`;
+            const result = await crmPoolStore.createFollowup({ id: followupId, leadId, actorId: actor.id, actorName: actor.name, ...validated, now: nowIso });
+            return ok(response, { lead: toOwnedLeadDto(result.lead, { nowMs: toMs(nowIso), followups: [result.followup] }), followup: toFollowupDto(result.followup) });
+          }
+          if (actionPath === 'return' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true });
+            const payload = await body(request);
+            const reason = validateReturnReason(payload?.reason);
+            const lead = await crmPoolStore.leadAction({ action: 'return', leadId, actorId: actor.id, actorName: actor.name, payload: { reason }, now: crmNowIso() });
+            return ok(response, { lead: toOwnedLeadDto(lead, { nowMs: nowFn(), followups: [] }) });
+          }
+          if (actionPath === 'stop' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true });
+            const payload = await body(request);
+            const reason = validateStopReason(payload?.reason);
+            const lead = await crmPoolStore.leadAction({ action: 'stop', leadId, actorId: actor.id, actorName: actor.name, payload: { reason }, now: crmNowIso() });
+            return ok(response, { lead: toOwnedLeadDto(lead, { nowMs: nowFn(), followups: [] }) });
+          }
+          if (actionPath === 'convert' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true });
+            const payload = await body(request);
+            const note = String(payload?.note ?? '').trim().slice(0, 500);
+            const lead = await crmPoolStore.leadAction({ action: 'convert', leadId, actorId: actor.id, actorName: actor.name, payload: { note, supervisor: canManageCrmPoolActor(actor) }, now: crmNowIso() });
+            return ok(response, { lead: toOwnedLeadDto(lead, { nowMs: nowFn(), followups: [] }) });
+          }
+          if (actionPath === 'transfer' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true, managerOnly: true });
+            const payload = await body(request);
+            const target = validateTransferPayload(payload, actor);
+            const lead = await crmPoolStore.leadAction({ action: 'transfer', leadId, actorId: actor.id, actorName: actor.name, payload: { ...target, note: String(payload?.note ?? '').trim().slice(0, 500) }, now: crmNowIso() });
+            return ok(response, { lead: toOwnedLeadDto(lead, { nowMs: nowFn(), followups: [] }) });
+          }
+          if (actionPath === 'admin-return' && method === 'POST') {
+            const actor = await resolveCrmPoolActor(request, response, { fresh: true, managerOnly: true });
+            const payload = await body(request);
+            const lead = await crmPoolStore.leadAction({ action: 'admin_return', leadId, actorId: actor.id, actorName: actor.name, payload: { reason: '主管回池', note: String(payload?.note ?? '').trim().slice(0, 500) }, now: crmNowIso() });
+            return ok(response, { lead: toOwnedLeadDto(lead, { nowMs: nowFn(), followups: [] }) });
+          }
+        }
+        throw new StoreError('NOT_FOUND', '接口不存在', 404);
       }
 
       // 营销增长中心（admin / manager / marketing；教练 403；行级切片全部在服务端完成）

@@ -66,7 +66,7 @@
   - 傅岩珂：会籍经理（`WEB_MANAGER_PHONES` + `WEB_MANAGER_DEPARTMENTS` `huiji=1`；auth `role=manager, webRole=manager`；绑定文档记录手机号 150****2084）。
   - 冯迪：泳训经理（`WEB_MANAGER_PHONES` + `yongxun=1`；`users.role=admin` 但 `webRole=manager` 且命中经理白名单，按 admin>manager>marketing 解析为 manager；文档仅记尾号 75）。
   - 冉梦婷：市场部（`WEB_MARKETING_PHONES` 2 人之一；绑定文档记录 199****4157；企微日报源表原始姓名“冉孟婷”，界面口径“冉梦婷”）。
-  - 湛娟：市场部（`WEB_MARKETING_PHONES` 2 人之一；绑定文档记录 157****1200）。**名称差异待确认**：任务原文写作“战娟”，现有全部文档/验收/生产记录均写“湛娟”；实现按手机号白名单，不按姓名，故不影响生效，但需协调者与浩哥确认姓名口径。
+  - 湛娟 / 战娟（同一人）：市场部（`WEB_MARKETING_PHONES` 2 人之一；绑定文档记录 157****1200）。**已确认（2026-12-26 浩哥工单 event e1429 拍板）**：市场部“湛娟”即此前所说的“战娟”，继续按现有系统手机号生效；白名单按手机号配置，不按姓名。
 - 上线前动作（未执行）：在 `/etc/coachmate-operations.env` 增加 `MARKETING_AI_PHONES=<张浩手机号>,<傅岩珂手机号>,<冯迪手机号>,<冉梦婷手机号>,<湛娟手机号>`，重启后核对启动日志 `marketingAiWhitelist:5`。
 
 ### 2.2 测试
@@ -155,7 +155,7 @@
 
 ## 6. 未验项与风险
 
-1. **未执行生产迁移/部署/真实账号登录**：生产真实 5 人 `MARKETING_AI_PHONES` 尚未写入；`战娟/湛娟` 姓名差异待确认；真实账号验证需运维按第 5.1 节执行。
+1. **未执行生产迁移/部署/真实账号登录**：生产真实 5 人 `MARKETING_AI_PHONES` 尚未写入；真实账号验证需运维按第 5.1 节执行。（“战娟/湛娟”姓名口径已确认同一人，见 §2.1。）
 2. **未做真实 AI 桥调用（模块 2 生产）**：本轮隔离测试用 mock AI 桥/本地模板降级；生产 AI 桥 `MARKETING_AI_BRIDGE_URL` 不变，仍需确认 Nginx 读超时 ≥130s（既有部署说明已配置 150s）。
 3. **管理员=张浩的角色口径**：实现按 `admin` 角色判定“可看并拆全部”，若未来新增 admin 账号将同样获得全量可见；如需仅限张浩本人需另行改为手机号白名单。
 4. **AI 拆解模板与选题 business_line 的既有口径**：模板 `business_line` 仍取 `topic.business_line`（非改写目标赛道），沿用既有行为；分享后按 general/原业务线切片可见。
