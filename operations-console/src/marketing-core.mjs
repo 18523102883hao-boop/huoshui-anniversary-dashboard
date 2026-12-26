@@ -1,4 +1,5 @@
 import { StoreError } from './store-utils.mjs';
+import { normalizePhone } from './auth-core.mjs';
 import { validateTitle, validateDetail, validateDueDate, validateVisibility, validateManagerSubmitPayload, validateReviewTaskPayload } from './tasks-core.mjs';
 
 /**
@@ -383,10 +384,63 @@ export function computeScoreBreakdown(scoresInput, scoringConfig) {
 
 /* ------------------------------ 行级切片 ------------------------------ */
 
-/** 服务端行级切片：总监与市场部同事全量；经理仅本部门 + 通用；教练无权 */
+export const TOPIC_VISIBILITIES = Object.freeze(['private', 'team']);
+export const VISIBILITY_LABELS = Object.freeze({ private: '私有', team: '团队选题' });
+
+/** 是否总监/张浩口径（admin 可查看并拆解全部私有收藏与拆解） */
+export function isMarketingAdmin(actor) {
+  return Boolean(actor) && (actor.isAdmin === true || actor.role === 'admin');
+}
+
+/** 内容归属人：优先 owner_id，兼容旧数据的 created_by / captured_by */
+export function marketingItemOwnerId(item) {
+  return String(item?.owner_id || item?.created_by || item?.captured_by || '').trim();
+}
+
+export function isMarketingItemOwner(actor, item) {
+  const owner = marketingItemOwnerId(item);
+  return Boolean(actor?.id && owner && String(actor.id) === owner);
+}
+
+export function isPrivateMarketingItem(item) {
+  return item?.visibility === 'private';
+}
+
+/**
+ * 解析 AI 拆解手机号白名单（MARKETING_AI_PHONES）：仅来自部署环境配置，绝不在代码里硬编码真实手机号。
+ * 空值返回空集合（失败关闭：未配置时任何人不可使用 AI 拆解）。
+ */
+export function parseMarketingAiPhones(raw) {
+  const phones = new Set();
+  const items = raw instanceof Set ? [...raw] : (Array.isArray(raw) ? raw : String(raw ?? '').split(','));
+  for (const item of items) {
+    const phone = normalizePhone(item);
+    if (phone && /^\d{6,15}$/.test(phone)) phones.add(phone);
+  }
+  return phones;
+}
+
+/** AI 拆解与脚本生成仅对白名单账号开放（张浩/傅岩珂/冯迪/冉梦婷/湛娟，可配置）；教练一律不可用 */
+export function canUseMarketingAiBreakdown(actor, aiPhones = null) {
+  if (!actor || actor.role === 'coach') return false;
+  if (!['admin', 'manager', 'marketing'].includes(actor.role)) return false;
+  const allowed = aiPhones instanceof Set ? aiPhones : parseMarketingAiPhones(aiPhones);
+  if (!allowed.size) return false;
+  const phone = normalizePhone(actor.phone || '');
+  return Boolean(phone && allowed.has(phone));
+}
+
+/**
+ * 服务端行级切片：
+ * - 总监（张浩）全量（含全部私有收藏与拆解）；
+ * - 私有内容仅归属人本人可见（即使经理/市场部同事也不可越权查看他人私有收藏）；
+ * - 团队选题/公共库：市场部同事全量；经理仅本部门 + 通用；教练无权。
+ */
 export function canActorViewMarketingItem(actor, item, field = 'business_line') {
   if (!actor) return false;
-  if (actor.isAdmin || actor.role === 'admin' || actor.role === 'marketing') return true;
+  if (isMarketingAdmin(actor)) return true;
+  if (isPrivateMarketingItem(item)) return isMarketingItemOwner(actor, item);
+  if (actor.role === 'marketing') return true;
   if (actor.role === 'manager' || actor.isManager === true) {
     const itemDept = String(item?.[field] || 'general');
     const actorDept = String(actor.department || 'general');
@@ -397,6 +451,84 @@ export function canActorViewMarketingItem(actor, item, field = 'business_line') 
 
 export function sliceMarketingItems(actor, items, field = 'business_line') {
   return (items || []).filter((item) => canActorViewMarketingItem(actor, item, field));
+}
+
+/** 从 AI 拆解模板的 source_asset=`topic:<id>` 解析关联选题 id */
+export function topicIdFromTemplate(template) {
+  const asset = String(template?.source_asset || '');
+  return asset.startsWith('topic:') ? asset.slice('topic:'.length) : '';
+}
+
+export function isAiBreakdownTemplate(template) {
+  return String(template?.name || '').startsWith('AI拆解·') && Boolean(topicIdFromTemplate(template));
+}
+
+/**
+ * 模板可见性：AI 拆解模板跟随关联选题的私有/团队状态；私有拆解仅归属人与张浩可见；
+ * 团队拆解与普通模板沿用业务线行级切片（市场部全量、经理本部门+通用）。
+ */
+export function canActorViewTemplate(actor, template, linkedTopic = null) {
+  if (!actor || !template) return false;
+  if (isMarketingAdmin(actor)) return true;
+  const topicPrivate = linkedTopic ? isPrivateMarketingItem(linkedTopic) : false;
+  if (isPrivateMarketingItem(template) || topicPrivate) {
+    return isMarketingItemOwner(actor, template) || (linkedTopic ? isMarketingItemOwner(actor, linkedTopic) : false);
+  }
+  if (actor.role === 'marketing') return true;
+  if (actor.role === 'manager' || actor.isManager === true) {
+    const itemDept = String(template.business_line || 'general');
+    const actorDept = String(actor.department || 'general');
+    return itemDept === 'general' || itemDept === actorDept;
+  }
+  return false;
+}
+
+export function sliceMarketingTemplates(actor, templates, allTopics = []) {
+  const byId = allTopics instanceof Map
+    ? allTopics
+    : new Map((Array.isArray(allTopics) ? allTopics : []).map((topic) => [String(topic.id), topic]));
+  return (templates || []).filter((template) => {
+    const topicId = topicIdFromTemplate(template);
+    const linked = topicId ? (byId.get(String(topicId)) || null) : null;
+    return canActorViewTemplate(actor, template, linked);
+  });
+}
+
+/** 主动分享/收回：仅归属人本人或张浩（admin）可操作 */
+export function canActorManageTopicShare(actor, topic) {
+  return Boolean(actor && topic) && (isMarketingAdmin(actor) || isMarketingItemOwner(actor, topic));
+}
+
+/** 给前端的安全 DTO 补充：可见范围、归属标识与操作能力（不改变持久化字段） */
+export function decorateTopicForActor(actor, topic) {
+  if (!topic) return topic;
+  const ownerId = marketingItemOwnerId(topic);
+  const ownerName = ownerId
+    ? (String(topic.created_by || '') === ownerId ? (topic.created_by_name || '')
+      : String(topic.captured_by || '') === ownerId ? (topic.captured_by_name || '') : (topic.created_by_name || topic.captured_by_name || ''))
+    : '';
+  const visibility = isPrivateMarketingItem(topic) ? 'private' : 'team';
+  return {
+    ...topic,
+    visibility,
+    owner_id: ownerId,
+    owner_name: ownerName,
+    is_owner: isMarketingItemOwner(actor, topic),
+    can_share: canActorManageTopicShare(actor, topic),
+    visibility_label: visibility === 'private' ? '私有 · 仅本人与张浩可见' : '团队选题'
+  };
+}
+
+export function decorateTemplateForActor(actor, template, linkedTopic = null) {
+  if (!template) return template;
+  const privateView = isPrivateMarketingItem(template) || Boolean(linkedTopic && isPrivateMarketingItem(linkedTopic));
+  return {
+    ...template,
+    visibility: privateView ? 'private' : 'team',
+    owner_id: marketingItemOwnerId(template) || (linkedTopic ? marketingItemOwnerId(linkedTopic) : ''),
+    is_private: privateView,
+    visibility_label: privateView ? '私有 · 仅本人与张浩可见' : '团队可见'
+  };
 }
 
 /* ------------------------------ 数据校验 ------------------------------ */
@@ -506,7 +638,7 @@ export function validateBenchmarkPayload(payload, { existing = null, actor = nul
   };
 }
 
-export function validateTemplatePayload(payload, { existing = null, actor = null, nowMs = Date.now() } = {}) {
+export function validateTemplatePayload(payload, { existing = null, actor = null, nowMs = Date.now(), visibility = undefined, ownerId = undefined } = {}) {
   const body = payload && typeof payload === 'object' ? payload : {};
   const name = asString(pickDefined(body, existing, 'name', ''), 120, 'name', { required: true, label: '模板名称' });
   const platform = String(pickDefined(body, existing, 'platform', 'douyin')).trim() || 'douyin';
@@ -531,8 +663,14 @@ export function validateTemplatePayload(payload, { existing = null, actor = null
   const sourceAsset = asString(pickDefined(body, existing, 'source_asset', ''), 200, 'source_asset', { label: '来源资产' });
   const status = String(pickDefined(body, existing, 'status', 'active')).trim() || 'active';
   if (!['active', 'draft', 'archived'].includes(status)) throw invalid('模板状态无效', 'status');
+  // 可见范围与归属仅由服务端根据关联选题/操作者计算，忽略客户端传入值
+  const nextVisibility = visibility === 'private' || visibility === 'team'
+    ? visibility
+    : (existing?.visibility === 'private' ? 'private' : 'team');
+  const nextOwner = String(ownerId !== undefined ? ownerId : (existing?.owner_id || actor?.id || '')).trim().slice(0, 80);
   return {
     name, platform, format, business_line: businessLine, structure, body_md: bodyMd, source_asset: sourceAsset, status,
+    visibility: nextVisibility, owner_id: nextOwner,
     updated_by: String(actor?.name || actor?.id || existing?.updated_by || ''), updated_at: new Date(nowMs).toISOString()
   };
 }
@@ -636,7 +774,8 @@ export const EXPORT_COLUMNS = Object.freeze({
     ['publish_date', '发布日期'], ['source_url', '来源链接'], ['captured_by_name', '采集人'], ['captured_at', '采集时点'],
     ['evidence_note', '证据备注'], ['fans_status', '粉丝状态'], ['low_fan_status', '低粉判定'], ['low_fan_label', '判定说明'],
     ['low_fan_verified', '是否核实低粉高赞'], ['low_fan_ratio', '赞粉比'], ['is_preferred', '优先关注'], ['business_line', '业务线'],
-    ['status', '选题状态'], ['score_total', '评分'], ['notes', '拆解要点'], ['created_by_name', '创建人'], ['created_at', '创建时间'], ['updated_at', '更新时间']
+    ['status', '选题状态'], ['visibility', '可见范围'], ['owner_id', '归属人ID'], ['shared_at', '分享时间'],
+    ['score_total', '评分'], ['notes', '拆解要点'], ['created_by_name', '创建人'], ['created_at', '创建时间'], ['updated_at', '更新时间']
   ],
   benchmarks: [
     ['id', '编号'], ['platform', '平台'], ['account_name', '账号名称'], ['account_id', '账号ID'], ['url', '主页链接'],
@@ -646,6 +785,7 @@ export const EXPORT_COLUMNS = Object.freeze({
   ],
   templates: [
     ['id', '编号'], ['name', '模板名称'], ['platform', '平台'], ['format', '形式'], ['business_line', '业务线'], ['status', '状态'],
+    ['visibility', '可见范围'], ['owner_id', '归属人ID'],
     ['structure_json', '结构JSON'], ['body_md', '正文'], ['source_asset', '来源资产'], ['updated_by', '更新人'], ['updated_at', '更新时间']
   ],
   tasks: [

@@ -25,8 +25,10 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
 
   function insert(collection, doc, prefix) {
     const id = doc.id || newId(prefix);
+    const topicOwner = (row) => String(row.owner_id || row.created_by || row.captured_by || '');
     const conflict = db[collection].some((row) => row.id === id ||
-      (collection === 'topics' && doc.platform_item_id && row.platform === doc.platform && row.platform_item_id === doc.platform_item_id));
+      (collection === 'topics' && doc.platform_item_id && row.platform === doc.platform && row.platform_item_id === doc.platform_item_id
+        && topicOwner(row) === topicOwner(doc)));
     if (conflict) throw new StoreError('CONFLICT', '数据已存在', 409);
     const record = { ...clone(doc), id };
     db[collection].push(record);
@@ -59,11 +61,13 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
     /* 选题 */
     listTopics: () => list('topics'),
     getTopic: (id) => get('topics', id),
-    findTopicByPlatformItem: (platform, platformItemId) => {
+    findTopicByPlatformItem: (platform, platformItemId, ownerId = null) => {
       const p = String(platform || '').toLowerCase();
       const key = String(platformItemId || '');
       if (!key) return null;
-      const found = db.topics.find((item) => item.platform === p && String(item.platform_item_id || '') === key);
+      const owner = ownerId === null || ownerId === undefined ? null : String(ownerId);
+      const found = db.topics.find((item) => item.platform === p && String(item.platform_item_id || '') === key
+        && (owner === null || String(item.owner_id || item.created_by || item.captured_by || '') === owner));
       return found ? clone(found) : null;
     },
     createTopic: (doc) => insert('topics', doc, 'mt'),

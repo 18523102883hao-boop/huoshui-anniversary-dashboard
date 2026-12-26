@@ -683,6 +683,7 @@ export interface MarketingMeta {
   topicStatuses: MarketingOption[];
   benchmarkSources: string[];
   scoreDimensions: MarketingScoreDimension[];
+  topicVisibilities?: MarketingOption[];
 }
 
 export interface MarketingActor {
@@ -698,6 +699,7 @@ export interface MarketingActor {
   canEdit: boolean;
   canManageConfig: boolean;
   canReview: boolean;
+  canAiBreakdown: boolean;
 }
 
 export interface MarketingCountHistory {
@@ -749,6 +751,14 @@ export interface MarketingTopic {
   created_by_name: string;
   created_at: string;
   updated_at: string;
+  visibility?: 'private' | 'team';
+  owner_id?: string;
+  owner_name?: string;
+  is_owner?: boolean;
+  can_share?: boolean;
+  visibility_label?: string;
+  shared_by?: string;
+  shared_at?: string | null;
 }
 
 export interface MarketingBenchmark {
@@ -787,6 +797,10 @@ export interface MarketingTemplate {
   updated_by: string;
   updated_at: string;
   created_at?: string;
+  visibility?: 'private' | 'team';
+  owner_id?: string;
+  is_private?: boolean;
+  visibility_label?: string;
 }
 
 export interface MarketingAiStoryboardShot {
@@ -1024,6 +1038,7 @@ export interface MarketingDouyinSyncItem {
   topicId: string;
   lowFanStatus: MarketingLowFanStatus;
   lowFanLabel: string;
+  visibility?: 'private' | 'team';
 }
 
 export interface MarketingDouyinSyncResult {

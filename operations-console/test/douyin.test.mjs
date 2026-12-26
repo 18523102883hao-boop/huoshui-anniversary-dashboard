@@ -334,6 +334,7 @@ function buildSeed() {
   const hashed = hashPassword(TEST_PASSWORD, { pepper: '', salt: '00112233445566778899aabbccddeeff' });
   seed.auth = {
     demo_marketing: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_marketing_b: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_manager: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_manager_m: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_admin: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false }
@@ -407,7 +408,8 @@ async function startFullStack(state, { bffOverrides = {} } = {}) {
       pepper: '',
       staticDir: join(ROOT, 'dist-web'),
       performanceDir: join(ROOT, 'performance'),
-      marketingPhones: ['13800000006'],
+      marketingPhones: ['13800000006', '13800000007'],
+      marketingAiPhones: ['13800000000', '13800000004', '13800000005', '13800000006', '13800000007'],
       managerDepartments: '13800000004=huiji,13800000005=yongxun',
       // 合成测试映射（真实手机号只写入生产 root-only env）
       douyinAccountMap: '13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach',
@@ -663,10 +665,29 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
     assert.equal(managerTopic.business_line, 'general');
     assert.equal(managerTopic.captured_by, 'demo_manager');
     assert.equal(managerTopic.low_fan_status, 'pending_verify');
+    assert.equal(managerTopic.visibility, 'private', '新同步收藏默认私有');
+    assert.equal(managerTopic.owner_id, 'demo_manager');
+    assert.equal(managerTopic.is_owner, true);
+    assert.equal(managerTopic.can_share, true);
     const concurrent = await Promise.all([manager, manager].map(client =>
       client.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} })));
     assert.ok(concurrent.every((result) => result.status === 200 && result.body.data.pendingVerify === 1));
 
+    // 私有收藏：他人（含市场部同事）不可见、不可改、不可分享
+    const marketingTopicsBefore = (await marketing.request('/api/marketing/topics')).body.data.items;
+    assert.equal(marketingTopicsBefore.some((topic) => topic.id === managerTopic.id), false, '市场部同事看不到经理的私有收藏');
+    const otherPatch = await marketing.request(`/api/marketing/topics/${managerTopic.id}`, {
+      method: 'PATCH', body: { business_line: 'yongxun', author_fans: 300, likes: 3500, evidence_note: '人工精确核验' }
+    });
+    assert.equal(otherPatch.status, 403, '不能编辑他人私有收藏');
+    const otherShare = await marketing.request(`/api/marketing/topics/${managerTopic.id}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(otherShare.status, 403, '非归属人不能分享他人私有收藏');
+
+    // 归属人主动分享 → 进入团队选题（团队可见；AI 拆解模板随分享联动）
+    const shared = await manager.request(`/api/marketing/topics/${managerTopic.id}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(shared.status, 200, JSON.stringify(shared.body));
+    assert.equal(shared.body.data.topic.visibility, 'team');
+    assert.ok(shared.body.data.topic.shared_at);
     const manual = await marketing.request(`/api/marketing/topics/${managerTopic.id}`, {
       method: 'PATCH', body: { business_line: 'yongxun', author_fans: 300, likes: 3500, evidence_note: '人工精确核验' }
     });
@@ -676,20 +697,35 @@ test('抖音收藏同步入库：缺粉丝硬门禁 pending_verify、字段截�
     assert.equal(hidden.body.data.items.length, 0);
     const visibleResync = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
     assert.equal(visibleResync.status, 200);
-    assert.equal(visibleResync.body.data.pendingVerify, 0);
+    // 按归属人隔离去重：市场部同事同步到同一条收藏时，只新建自己的私有收藏，不覆盖经理名下已人工核验的记录
+    assert.equal(visibleResync.body.data.imported, 1);
+    assert.equal(visibleResync.body.data.pendingVerify, 1);
     const preserved = (await marketing.request('/api/marketing/topics')).body.data.items.find((topic) => topic.id === managerTopic.id);
     assert.equal(preserved.author_fans, manual.body.data.topic.author_fans);
     assert.equal(preserved.likes, manual.body.data.topic.likes);
     assert.equal(preserved.evidence_note, manual.body.data.topic.evidence_note);
     assert.equal(preserved.low_fan_status, manual.body.data.topic.low_fan_status);
+    assert.equal(preserved.owner_id, 'demo_manager');
 
     const managerOtherSlot = await manager.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: { slot: 'sample_market' } });
     assert.equal(managerOtherSlot.status, 403);
 
-    // 泳训经理可以查看已归到本部门的选题
+    // 分享后：泳训经理可以查看已归到本部门的团队选题
     const managerM = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
     const otherTopics = (await managerM.request('/api/marketing/topics')).body.data.items;
     assert.equal(otherTopics.some((topic) => topic.platform_item_id === '7000000000000000001'), true);
+
+    // 归属人收回为私有 → 团队其他成员立即不可见，仅归属人与张浩可见
+    const unshared = await manager.request(`/api/marketing/topics/${managerTopic.id}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(unshared.status, 200, JSON.stringify(unshared.body));
+    assert.equal(unshared.body.data.topic.visibility, 'private');
+    const otherTopicsAfter = (await managerM.request('/api/marketing/topics')).body.data.items;
+    assert.equal(otherTopicsAfter.some((topic) => topic.id === managerTopic.id), false, '收回私有后团队其他经理不可见');
+    const marketingTopicsAfter = (await marketing.request('/api/marketing/topics')).body.data.items;
+    assert.equal(marketingTopicsAfter.some((topic) => topic.id === managerTopic.id), false, '收回私有后市场部同事不可见');
+    const adminCheck = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, TEST_PASSWORD);
+    const adminTopics = (await adminCheck.request('/api/marketing/topics')).body.data.items;
+    assert.equal(adminTopics.some((topic) => topic.id === managerTopic.id), true, '张浩（admin）可看全部私有收藏');
   } finally { await srv.close(); }
 });
 
@@ -722,4 +758,147 @@ test('抖音桥不可用：状态返回 unavailable，同步返回 503 DOUYIN_BR
     assert.equal(sync.status, 503);
     assert.equal(sync.body.code, 'DOUYIN_BRIDGE_UNAVAILABLE');
   } finally { await srvNoBridge.close(); }
+});
+
+test('模块3 私有隔离与主动分享：新旧收藏/拆解默认私有、张浩可看可拆全部、分享联动进团队选题、评论/导出/重复收藏隔离', async () => {
+  const state = makeCliState();
+  state.statusBySlot.sample_market = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
+  state.statusBySlot.sample_coach = { logged_in: true, credential_status: 'valid', expires_at: '2026-12-23T18:00:00+08:00' };
+  const srv = await startFullStack(state);
+  try {
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const marketingB = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, TEST_PASSWORD);
+    const manager = await loginClient(srv.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
+    const managerM = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
+
+    // 1) 同步：仅同步自己；新收藏默认 private + 归属人
+    const sync = await marketing.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
+    assert.equal(sync.status, 200, JSON.stringify(sync.body));
+    assert.equal(sync.body.data.imported, 2);
+    assert.equal(sync.body.data.items.every((item) => item.visibility === 'private'), true);
+    const ownTopics = (await marketing.request('/api/marketing/topics')).body.data.items;
+    const privateTopic = ownTopics.find((topic) => topic.platform_item_id === '7638250261572487842');
+    assert.ok(privateTopic);
+    assert.equal(privateTopic.visibility, 'private');
+    assert.equal(privateTopic.owner_id, 'demo_marketing');
+    assert.equal(privateTopic.is_owner, true);
+    assert.equal(privateTopic.visibility_label.includes('私有'), true);
+
+    // 2) 同角色其他市场部同事/经理/经理B：看不到、不能拆、不能点评、不能分享、不能改
+    for (const outsider of [marketingB, manager, managerM]) {
+      const boot = await outsider.request('/api/marketing/bootstrap');
+      assert.equal(boot.status, 200);
+      assert.equal(boot.body.data.topics.some((topic) => topic.id === privateTopic.id), false, `${outsider.user.name} 不应看到他人私有收藏`);
+      assert.equal(boot.body.data.templates.some((tpl) => tpl.source_asset === `topic:${privateTopic.id}`), false);
+      const ai = await outsider.request(`/api/marketing/topics/${privateTopic.id}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+      assert.equal(ai.status, 403, `${outsider.user.name} 不可拆解他人私有收藏`);
+      const comment = await outsider.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: privateTopic.id, body: '越权点评' } });
+      assert.equal(comment.status, 403, `${outsider.user.name} 不可点评他人私有收藏`);
+      const share = await outsider.request(`/api/marketing/topics/${privateTopic.id}/share`, { method: 'POST', body: { shared: true } });
+      assert.equal(share.status, 403, `${outsider.user.name} 不可分享他人私有收藏`);
+      const patch = await outsider.request(`/api/marketing/topics/${privateTopic.id}`, { method: 'PATCH', body: { title: '越权修改' } });
+      assert.equal(patch.status, 403, `${outsider.user.name} 不可修改他人私有收藏`);
+      const list = await outsider.request('/api/marketing/topics');
+      assert.equal(list.body.data.items.some((topic) => topic.id === privateTopic.id), false);
+      const exportTopics = await outsider.request('/api/marketing/export?resource=topics&format=csv');
+      assert.equal(exportTopics.status, 200);
+      assert.equal(exportTopics.text.includes(privateTopic.title), false, `${outsider.user.name} 导出不得包含他人私有收藏`);
+      const exportTemplates = await outsider.request('/api/marketing/export?resource=templates&format=json');
+      assert.equal(exportTemplates.text.includes(`topic:${privateTopic.id}`), false);
+    }
+
+    // 3) 张浩（admin）可看全部私有收藏；可拆全部（含他人私有收藏），拆解归属仍为收藏人且保持私有
+    const adminBoot = await admin.request('/api/marketing/bootstrap');
+    assert.equal(adminBoot.body.data.topics.some((topic) => topic.id === privateTopic.id), true, '张浩可看全部私有收藏');
+    assert.equal(adminBoot.body.data.actor.canAiBreakdown, true);
+    const ownerBreakdown = await marketing.request(`/api/marketing/topics/${privateTopic.id}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+    assert.equal(ownerBreakdown.status, 200, JSON.stringify(ownerBreakdown.body));
+    const privateTpl = ownerBreakdown.body.data.template;
+    assert.equal(privateTpl.visibility, 'private');
+    assert.equal(privateTpl.owner_id, 'demo_marketing');
+    assert.equal(ownerBreakdown.body.data.degraded, true);
+    // 拆解成功后：本人 + 张浩可见；同角色其他同事/经理仍不可见不可点评
+    assert.equal((await marketingB.request('/api/marketing/templates')).body.data.items.some((tpl) => tpl.id === privateTpl.id), false);
+    assert.equal((await manager.request('/api/marketing/templates')).body.data.items.some((tpl) => tpl.id === privateTpl.id), false);
+    assert.equal((await admin.request('/api/marketing/templates')).body.data.items.some((tpl) => tpl.id === privateTpl.id), true);
+    const commentOnPrivateTpl = await marketingB.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'template', target_id: privateTpl.id, body: '越权点评' } });
+    assert.equal(commentOnPrivateTpl.status, 403);
+    const patchPrivateTpl = await marketingB.request(`/api/marketing/templates/${privateTpl.id}`, { method: 'PATCH', body: { name: '越权改模板' } });
+    assert.equal(patchPrivateTpl.status, 403);
+    // 张浩替归属人重拆：仍保持私有、归属人不变
+    const adminBreakdown = await admin.request(`/api/marketing/topics/${privateTopic.id}/ai-breakdown`, { method: 'POST', body: { fallback: true, regenerate: true } });
+    assert.equal(adminBreakdown.status, 200, JSON.stringify(adminBreakdown.body));
+    assert.equal(adminBreakdown.body.data.updated, true);
+    assert.equal(adminBreakdown.body.data.template.id, privateTpl.id);
+    assert.equal(adminBreakdown.body.data.template.visibility, 'private');
+    assert.equal(adminBreakdown.body.data.template.owner_id, 'demo_marketing');
+    // 私有收藏不允许直接生成宣传任务草稿（须先主动分享）
+    const draftBlocked = await marketing.request(`/api/marketing/topics/${privateTopic.id}/generate-task-draft`, { method: 'POST', body: { department: 'yongxun', channel_code: 'XHS-ET01' } });
+    assert.equal(draftBlocked.status, 409);
+    assert.equal(draftBlocked.body.code, 'TOPIC_NOT_SHARED');
+
+    // 4) 归属人主动分享 → 选题与拆解同时进入团队可见；经理/其他市场部同事可见；保留分配接收（可生成草稿→部门经理提交验收）
+    const shared = await marketing.request(`/api/marketing/topics/${privateTopic.id}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(shared.status, 200, JSON.stringify(shared.body));
+    assert.equal(shared.body.data.topic.visibility, 'team');
+    assert.equal(shared.body.data.templatesUpdated, 1);
+    const managerBootAfterShare = await manager.request('/api/marketing/bootstrap');
+    assert.equal(managerBootAfterShare.body.data.topics.some((topic) => topic.id === privateTopic.id), true, '分享后进入团队选题，经理可见');
+    const sharedTplForManager = managerBootAfterShare.body.data.templates.find((tpl) => tpl.id === privateTpl.id);
+    assert.ok(sharedTplForManager, '分享后拆解模板随选题对经理可见');
+    assert.equal(sharedTplForManager.visibility, 'team');
+    const commentAfterShare = await marketingB.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: privateTopic.id, body: '团队选题点评' } });
+    assert.equal(commentAfterShare.status, 200);
+    // 保留分配接收：生成宣传任务草稿（draft）→ 下发 open → 部门经理提交验收（接收）
+    const draft = await marketing.request(`/api/marketing/topics/${privateTopic.id}/generate-task-draft`, { method: 'POST', body: { department: 'huiji', channel_code: 'DY-HJ01', request_id: '11111111-2222-4333-8444-555555555555' } });
+    assert.equal(draft.status, 200, JSON.stringify(draft.body));
+    const draftTask = draft.body.data.task;
+    assert.equal(draftTask.status, 'draft');
+    assert.equal(draftTask.topic_id, privateTopic.id);
+    assert.equal(draftTask.template_id, privateTpl.id);
+    const published = await marketing.request(`/api/marketing/tasks/${draftTask.id}`, { method: 'PATCH', body: { action: 'publish' } });
+    assert.equal(published.status, 200);
+    const managerTasks = await manager.request('/api/marketing/tasks');
+    assert.equal(managerTasks.body.data.items.some((task) => task.id === draftTask.id && task.status === 'open'), true, '分配后部门经理可见并接收');
+    const received = await manager.request(`/api/marketing/tasks/${draftTask.id}/submit`, { method: 'POST', body: { submitNote: '已按脚本完成拍摄与发布', evidence: 'https://example.com/proof/1' } });
+    assert.equal(received.status, 200, JSON.stringify(received.body));
+    assert.equal(received.body.data.status, 'pending_review');
+
+    // 5) 收回私有：选题与拆解重新仅归属人+张浩可见；已关联任务对经理隐藏标题与说明（不泄露私有内容）
+    const unshared = await marketing.request(`/api/marketing/topics/${privateTopic.id}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(unshared.status, 200);
+    assert.equal(unshared.body.data.topic.visibility, 'private');
+    const managerBootAfterUnshare = await manager.request('/api/marketing/bootstrap');
+    assert.equal(managerBootAfterUnshare.body.data.topics.some((topic) => topic.id === privateTopic.id), false);
+    assert.equal(managerBootAfterUnshare.body.data.templates.some((tpl) => tpl.id === privateTpl.id), false);
+    const hiddenTask = managerBootAfterUnshare.body.data.tasks.find((task) => task.id === draftTask.id);
+    assert.ok(hiddenTask);
+    assert.equal(hiddenTask.title, '宣传任务');
+    assert.equal(hiddenTask.detail, '');
+    assert.equal(hiddenTask.topic_title, '');
+    const ownerBootAfterUnshare = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(ownerBootAfterUnshare.body.data.topics.some((topic) => topic.id === privateTopic.id), true);
+
+    // 6) 不同同事收藏同一视频互不覆盖：泳训经理同步同一条视频 → 得到自己名下的私有收藏；张浩可见两条
+    state.favorites = {
+      ok: true,
+      data: { data: { Items: [{
+        ItemInfo: { BaseInfo: { Id: '7638250261572487842', CreateTime: 1798008431, OpenUserId: 'u1', Desc: '同一视频被另一位同事收藏' }, StatisticsInfo: { DiggCountI64: 7777 } },
+        RelatedUserInfo: { 'a.1': { BaseInfo: { OpenId: 'u1', Nickname: '泳训一枝' } } }
+      }] } }
+    };
+    const managerMSync = await managerM.request('/api/marketing/douyin/favorites/sync', { method: 'POST', body: {} });
+    assert.equal(managerMSync.status, 200, JSON.stringify(managerMSync.body));
+    assert.equal(managerMSync.body.data.imported, 1, '另一位同事同步同一视频应新建自己的私有收藏而不是被他人私有记录吞掉');
+    const allForAdmin = (await admin.request('/api/marketing/topics')).body.data.items.filter((topic) => topic.platform_item_id === '7638250261572487842');
+    assert.equal(allForAdmin.length, 2, '张浩可见两位同事各自的私有收藏');
+    assert.deepEqual(allForAdmin.map((topic) => topic.owner_id).sort(), ['demo_manager_m', 'demo_marketing']);
+    const managerMOwn = (await managerM.request('/api/marketing/topics')).body.data.items.find((topic) => topic.platform_item_id === '7638250261572487842');
+    assert.equal(managerMOwn.owner_id, 'demo_manager_m');
+    assert.equal(managerMOwn.visibility, 'private');
+    const marketingStillOwn = (await marketing.request('/api/marketing/topics')).body.data.items.filter((topic) => topic.platform_item_id === '7638250261572487842');
+    assert.equal(marketingStillOwn.length, 1);
+    assert.equal(marketingStillOwn[0].owner_id, 'demo_marketing');
+  } finally { await srv.close(); }
 });

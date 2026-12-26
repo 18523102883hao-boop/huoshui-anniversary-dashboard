@@ -33,8 +33,10 @@ const handler = createHandler({
     pepper: '',
     adminPhones: String(process.env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
     managerPhones: String(process.env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
-    // 合成演示：市场部同事账号 13800000006；两位演示经理默认按部门映射（可用环境变量覆盖）
-    marketingPhones: String(process.env.WEB_MARKETING_PHONES || '13800000006').split(',').map((item) => item.trim()).filter(Boolean),
+    // 合成演示：市场部同事账号 13800000006 / 13800000007；两位演示经理默认按部门映射（可用环境变量覆盖）
+    marketingPhones: String(process.env.WEB_MARKETING_PHONES || '13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
+    // 合成 AI 拆解白名单：张浩(admin)+傅岩珂(huiji)+冯迪(yongxun)+冉梦婷/湛娟(marketing) 五类角色各一，仅本地隔离演示
+    marketingAiPhones: String(process.env.MARKETING_AI_PHONES || '13800000000,13800000004,13800000005,13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
     managerDepartments: String(process.env.WEB_MANAGER_DEPARTMENTS || '13800000004=huiji,13800000005=yongxun'),
     // 合成抖音映射（仅本地隔离冒烟；真实手机号只写入生产 root-only env）；DOUYIN_BRIDGE_URL 可指向本地 mock 桥
     douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),

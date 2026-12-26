@@ -32,12 +32,12 @@ export default defineConfig({
   projects: [
     {
       name: 'desktop',
-      testMatch: /(admin|coach|performance|tasks|manager-reports|s4-home|tv|report|report-bridge|wecom-sso)\.spec\.ts/,
+      testMatch: /(admin|coach|performance|tasks|manager-reports|s4-home|marketing|tv|report|report-bridge|wecom-sso)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } }
     },
     {
       name: 'mobile',
-      testMatch: /(mobile|performance|tasks|manager-reports|s4-home)\.spec\.ts/,
+      testMatch: /(mobile|performance|tasks|manager-reports|s4-home|marketing)\.spec\.ts/,
       use: { ...devices['Pixel 7'], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }
     }
   ],

@@ -135,3 +135,47 @@ test('PostgREST 适配器安全契约：仅经 /rest/v1/rpc/ 最小权限 RPC，
   assert.doesNotMatch(source, /console\.(?:log|error|warn|info)\(/, '适配器不得打印令牌或上游细节');
   assert.doesNotMatch(source, /createUnavailable|process\.env/, '适配器不直接读取进程环境，由 server.mjs 统一装配');
 });
+
+test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧收藏回填私有、按归属人去重、幂等且不放开权限', async () => {
+  const raw = await readFile(new URL('../sql/20261226_marketing_privacy_share.sql', import.meta.url), 'utf8');
+  const sql = stripComments(raw);
+  const rollback = stripComments(await readFile(new URL('../deploy/marketing-privacy-share-rollback.sql', import.meta.url), 'utf8'));
+
+  // 与既有体系隔离
+  assert.equal(/assessment_/i.test(sql), false, '增量迁移不得引用或修改 assessment_* 体系');
+  assert.equal(/assessment_/i.test(rollback), false, '增量回滚不得引用 assessment_* 体系');
+  assert.doesNotMatch(sql, /\b(?:staff|targets|worklogs|wecom_deals|wecom_sync_meta|deals|settings)\b/i);
+
+  // 新列与约束
+  assert.match(sql, /ALTER TABLE marketing_private\.marketing_topics\s+ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'team' CHECK \(visibility IN \('private', 'team'\)\)/);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS owner_id text NOT NULL DEFAULT ''/);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS shared_by text NOT NULL DEFAULT ''/);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS shared_at timestamptz/);
+  assert.match(sql, /ALTER TABLE marketing_private\.marketing_templates\s+ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'team' CHECK \(visibility IN \('private', 'team'\)\)/);
+  assert.match(sql, /ALTER TABLE marketing_private\.marketing_templates\s+ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'team' CHECK \(visibility IN \('private', 'team'\)\),\s+ADD COLUMN IF NOT EXISTS owner_id text NOT NULL DEFAULT ''/);
+
+  // 旧收藏默认私有且只在从未分享时回填；AI 拆解模板跟随关联选题
+  assert.match(sql, /SET visibility = 'private'\s+WHERE source_type = 'collection' AND visibility = 'team' AND shared_at IS NULL/);
+  assert.match(sql, /t\.source_asset = 'topic:' \|\| tp\.id AND tp\.visibility = 'private'/);
+
+  // 去重键按归属人，旧全局唯一索引移除
+  assert.match(sql, /CREATE UNIQUE INDEX IF NOT EXISTS marketing_topics_platform_item_owner_uidx\s+ON marketing_private\.marketing_topics \(platform, platform_item_id, owner_id\) WHERE platform_item_id <> ''/);
+  assert.match(sql, /DROP INDEX IF EXISTS marketing_private\.marketing_topics_platform_item_uidx/);
+
+  // 辅助函数更新并保持仅内部可用
+  assert.match(sql, /CREATE OR REPLACE FUNCTION marketing_private\.resource_columns\(p_resource text\)/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION marketing_private\.resource_defaults\(p_resource text\)/);
+  assert.match(sql, /'visibility', 'team', 'owner_id', ''/);
+  const grants = sql.match(/\bGRANT\s+[^;]+;/gi) || [];
+  assert.equal(grants.length, 0, '增量迁移不得新增任何 GRANT');
+  assert.doesNotMatch(sql, /CREATE POLICY|DISABLE ROW LEVEL SECURITY|DROP INDEX IF EXISTS marketing_private\.marketing_topics_platform_item_owner_uidx/);
+  assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
+
+  // 增量回滚：恢复旧函数与旧索引并删除新列，幂等
+  assert.match(rollback, /CREATE UNIQUE INDEX IF NOT EXISTS marketing_topics_platform_item_uidx/);
+  assert.match(rollback, /DROP INDEX IF EXISTS marketing_private\.marketing_topics_platform_item_owner_uidx/);
+  assert.match(rollback, /DROP COLUMN IF EXISTS visibility/);
+  assert.match(rollback, /DROP COLUMN IF EXISTS owner_id/);
+  assert.match(rollback, /DROP COLUMN IF EXISTS shared_at/);
+  assert.equal((rollback.match(/DROP COLUMN IF EXISTS/g) || []).length, 6, 'topics 4 列 + templates 2 列均使用 IF EXISTS 可重复执行');
+});

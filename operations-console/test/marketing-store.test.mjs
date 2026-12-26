@@ -257,7 +257,8 @@ async function startPersistentServer(double) {
     store,
     config: {
       secret: 'test-marketing-store-secret', pepper: '', staticDir: join(ROOT, 'dist-web'), performanceDir: join(ROOT, 'performance'),
-      marketingPhones: ['13800000006'], managerDepartments: '13800000004=huiji,13800000005=yongxun',
+      marketingPhones: ['13800000006', '13800000007'], marketingAiPhones: ['13800000000', '13800000004', '13800000005', '13800000006', '13800000007'],
+      managerDepartments: '13800000004=huiji,13800000005=yongxun',
       localPublicMount: true, sessionCacheTtlMs: 0, marketingStore, now: () => NOW_MS
     }
   });
@@ -380,7 +381,7 @@ test('BFF + PostgREST 适配器：异步持久化全链路、重启恢复、种�
     assert.equal(huijiCsv.status, 200);
     assert.equal(huijiCsv.text.includes('孩子第一次下水怕水'), false);
     assert.equal(huijiCsv.text.includes('缺粉丝持久化样本'), false, '泳训部门选题不得出现在会籍经理导出');
-    assert.equal(huijiCsv.text.includes('复采'), true, '会籍部门选题（复采后标题）应包含在会籍经理导出');
+    assert.equal(huijiCsv.text.includes('复采'), false, '市场部同事的私有收藏（未主动分享）不得出现在经理导出');
     const adminAll = await admin.request('/api/marketing/export?resource=all&format=json');
     const bundle = JSON.parse(adminAll.text);
     assert.equal(bundle.channels.length, 7);

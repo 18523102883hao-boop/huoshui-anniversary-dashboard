@@ -2,9 +2,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AlertTriangle, CheckCircle2, ChevronRight, RefreshCw } from 'lucide-react';
 import { ApiError, performanceApi, tasksApi } from '../lib/api';
 import {
-  buildS4Model, formatBjTimestamp, formatVarianceDirection, getScopeLabel, missingBig, percentText, rateBig
+  buildS4Model, buildS4Selection, compareMoney, formatBjTimestamp, formatVarianceDirection, getScopeLabel, missingBig, percentText, rateBig, resolveDepartmentFilter
 } from '../lib/s4-model';
 import type { PerfSnapshot, S4Model, S4StaffRow } from '../lib/s4-model';
+import { useAuth } from '../context/AuthContext';
 import { ProductStructureChart, TrendCharts, YesterdayComparisonChart } from '../components/S4Charts';
 import { S4Sheet } from '../components/s4/S4Sheet';
 import type {
@@ -32,7 +33,7 @@ function readInitialQuery(): { view: ViewKey; range: RangeKey; dept: string; tab
   const view: ViewKey = params.get('view') === 'year' ? 'year' : 'month';
   const rawRange = params.get('range') || 'month';
   const range: RangeKey = ['month', 'week', 'yesterday'].includes(rawRange) ? rawRange as RangeKey : 'month';
-  const dept = params.get('dept') || 'all';
+  const dept = params.get('dept') || '';
   const rawTab = params.get('tab') || 'home';
   const tab: MobileTabKey = ['home', 'sales28', 'todos', 'alerts', 'more'].includes(rawTab) ? rawTab as MobileTabKey : 'home';
   return { view, range, dept, tab };
@@ -264,6 +265,7 @@ function DrilldownContent({ model, sheet, deptFilter, onStaff }: { model: S4Mode
 }
 
 export default function HomePage() {
+  const { user } = useAuth();
   const initial = useMemo(readInitialQuery, []);
   const [view, setView] = useState<ViewKey>(initial.view);
   const [range, setRange] = useState<RangeKey>(initial.range);
@@ -333,26 +335,32 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!model) return;
-    if (deptFilter !== 'all' && !model.summaries.some((s) => s.name === deptFilter)) setDeptFilter('all');
+    // 经理默认本部（只能再切全部）；张浩默认全部、可切会籍/泳训（不含市场）；非法/越权参数回落默认值。
+    const resolved = resolveDepartmentFilter(model, user, deptFilter);
+    if (resolved !== deptFilter) setDeptFilter(resolved);
     if (model.scope === 'manager' && mobileTab === 'sales28') setMobileTab('alerts');
-  }, [model, deptFilter, mobileTab]);
+  }, [model, user, deptFilter, mobileTab]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (view === 'month') params.delete('view'); else params.set('view', view);
     if (range === 'month') params.delete('range'); else params.set('range', range);
-    if (deptFilter === 'all') params.delete('dept'); else params.set('dept', deptFilter);
+    // 总监默认「全部」不写入 URL；经理的「本部」与「全部」都写入 dept，刷新/收藏后保持选择（日期同理保留）
+    if (!deptFilter || (deptFilter === 'all' && model?.scope !== 'manager')) params.delete('dept');
+    else params.set('dept', deptFilter);
     if (mobileTab === 'home') params.delete('tab'); else params.set('tab', mobileTab);
     const qs = params.toString();
     const next = window.location.pathname.replace(/\/$/, '/') + (qs ? `?${qs}` : '') + window.location.hash;
     window.history.replaceState(null, '', next);
-  }, [view, range, deptFilter, mobileTab]);
+  }, [view, range, deptFilter, mobileTab, model?.scope]);
+
+  const selection = useMemo(() => (model ? buildS4Selection(model, user, deptFilter) : null), [model, user, deptFilter]);
 
   useEffect(() => {
-    if (!model) return;
+    if (!model || !selection) return;
     const d = model.decimal;
     const audit = {
-      scope: model.scope, view: model.view, range: model.range, deptFilter,
+      scope: model.scope, view: model.view, range: model.range, deptFilter: selection.key,
       isGreen: model.isGreen, isMobile: window.innerWidth < 768, mobileTab,
       verifyStatus: model.verifyStatus, varianceCount: model.variances.length,
       tierGroupNames: model.tierGroups.map((g) => g.name), tierGroupCount: model.tierGroups.length,
@@ -364,58 +372,55 @@ export default function HomePage() {
       completion: model.completion == null ? null : Number((model.completion * 100).toFixed(1)),
       elapsedDays: model.elapsedDays, remainDays: model.remainDays,
       timeProgress: Number((model.timeProgress * 100).toFixed(1)),
-      staffCount: model.ranking.length, staffNames: model.ranking.map((p) => p.name),
+      staffCount: selection.ranking.length, staffNames: selection.ranking.map((p) => p.name),
       yesterdayTotal: d.text(model.yesterdaySummary.total), yesterdayCount: model.yesterdaySummary.count,
-      balance: model.balance
+      balance: model.balance,
+      departmentOptions: selection.options.map((option) => option.key),
+      departmentLabels: selection.options.map((option) => option.label),
+      defaultDepartment: selection.defaultKey,
+      selectedActual: d.text(selection.actual),
+      selectedGoal: selection.goal == null ? null : d.text(selection.goal),
+      selectedGap: selection.gap == null ? null : d.text(selection.gap),
+      selectedDaily: selection.daily,
+      selectedCompletion: selection.completion == null ? null : Number((selection.completion * 100).toFixed(1)),
+      selectedTrendDaily: selection.trend.daily,
+      selectedTrendCum: selection.trend.cum,
+      selectedYesterdayTotal: d.text(selection.yesterday.total)
     };
     (window as unknown as { __S4_AUDIT__?: typeof audit }).__S4_AUDIT__ = audit;
-  }, [model, deptFilter, mobileTab]);
+  }, [model, selection, mobileTab]);
 
   const monthEnd = model ? monthEndIso(model.today) : monthEndIso(new Date().toISOString().slice(0, 10));
   const countdown = useCountdown(monthEnd);
 
   const staffList = useMemo(() => {
-    if (!model) return [];
-    return model.ranking
-      .filter((p) => deptFilter === 'all' || p.dept?.name === deptFilter)
-      .map((p) => ({ ...p, pRate: rateBig(p.actual, p.goal), pGap: missingBig(p.actual, p.goal) }));
-  }, [model, deptFilter]);
+    if (!selection) return [];
+    return selection.ranking.map((p) => ({ ...p, pRate: rateBig(p.actual, p.goal), pGap: missingBig(p.actual, p.goal) }));
+  }, [selection]);
 
   const idleList = useMemo(() => {
-    if (!model) return [];
-    return model.idleSorted.filter((p) => (deptFilter === 'all' || p.dept?.name === deptFilter) && p.daysSince >= 2);
-  }, [model, deptFilter]);
+    if (!selection) return [];
+    return selection.ranking.filter((p) => p.daysSince >= 2);
+  }, [selection]);
 
   const tierInfo = useMemo(() => {
-    if (!model || model.tierGroups.length === 0) return { label: '—', rows: [] as { tier: number; target: bigint | null; actual: bigint; done: number | null; gap: bigint | null; daily: number | null; hit: boolean }[] };
-    if (model.view === 'year') {
-      const g = model.tierGroups[0];
-      return {
-        label: g.name,
-        rows: (g.levels || []).map((lv) => ({
-          tier: lv.tier, target: lv.total, actual: model.allActual, done: lv.done, gap: lv.gap, daily: lv.daily, hit: lv.total != null && model.allActual >= lv.total
-        }))
-      };
-    }
-    const group = (deptFilter !== 'all' && model.tierGroups.find((g) => g.name === deptFilter))
-      || (model.scope === 'manager' ? model.tierGroups.find((g) => g.name !== '双部门合计') : null)
-      || model.tierGroups[0];
-    return {
-      label: group.name,
-      rows: (group.rows || []).map((r) => ({ ...r, actual: group.actual ?? model.summaries.find((s) => s.name === group.name)?.actual ?? 0n }))
-    };
-  }, [model, deptFilter]);
+    if (!selection) return { label: '—', rows: [] };
+    return { label: selection.tierLabel, rows: selection.tierRows };
+  }, [selection]);
 
   const radarItems = useMemo(() => {
-    if (!model) return [];
+    if (!model || !selection) return [];
     const d = model.decimal;
     const varCount = model.variances.length;
     const topVar = model.maxGaps.topVariance;
     const varDir = topVar ? formatVarianceDirection(d, topVar.difference ?? '0') : null;
-    const ys = model.yesterdaySummary;
+    const ys = selection.yesterday;
     const deptParts = [...ys.byDept.entries()].map(([name, s]) => `${name} ${d.currency(s.actual)}`).join(' / ');
-    const maxDef = model.maxGaps.staffDeficit;
-    const minRate = model.maxGaps.minRateStaff;
+    const staffWithGoals = selection.ranking
+      .filter((p) => p.goal != null)
+      .map((p) => ({ ...p, deficit: p.goal! > p.actual ? p.goal! - p.actual : 0n, completionRate: rateBig(p.actual, p.goal) ?? 0 }));
+    const maxDef = [...staffWithGoals].sort((a, b) => compareMoney(b.deficit, a.deficit))[0] || null;
+    const minRate = [...staffWithGoals].sort((a, b) => a.completionRate - b.completionRate || compareMoney(b.deficit, a.deficit))[0] || null;
     const distinctObjects = Boolean(maxDef && minRate && maxDef.name !== minRate.name);
     return [
       {
@@ -427,7 +432,7 @@ export default function HomePage() {
       },
       {
         key: 'yesterday', tone: 'info', badge: `昨日实绩 · ${ys.date}`,
-        title: `${model.scope === 'director' ? '全馆' : '本部门'} ${d.currency(ys.total)}（${ys.count} 笔）`,
+        title: `${selection.isAll ? (model.scope === 'director' ? '全馆' : '全部') : selection.label} ${d.currency(ys.total)}（${ys.count} 笔）`,
         desc: deptParts || '昨日暂无新增成交记录。',
         sheet: { kind: 'day', param: ys.date } as SheetState
       },
@@ -444,7 +449,7 @@ export default function HomePage() {
         sheet: (maxDef ? { kind: 'staff', param: maxDef.name } : { kind: 'tier', param: '100' }) as SheetState
       }
     ];
-  }, [model]);
+  }, [model, selection]);
 
   const todoView = useMemo(() => {
     if (!tasksData) return { items: [] as { id: string; title: string; meta: string; tone: string; label: string; href: string }[], summary: '' };
@@ -596,7 +601,7 @@ export default function HomePage() {
     );
   }
 
-  if (!model) {
+  if (!model || !selection) {
     return (
       <div className="s4-home" data-scope={scope}>
         <div className="s4-toolbar"><div className="s4-toolbar-left"><h1>经营首页</h1></div></div>
@@ -615,14 +620,17 @@ export default function HomePage() {
   }
 
   const d = model.decimal;
-  const heroStatement = model.allGoal == null
-    ? `${getPeriodText(model)}实绩 ${d.currency(model.allActual)}，目标待配置。`
-    : `${getPeriodText(model)}实绩 ${d.currency(model.allActual)}，基准达成 ${percentText(model.completion)}。`;
-  const compPct = model.completion == null ? 0 : Math.min(100, Math.max(0, model.completion * 100));
+  const scopeName = selection.isAll ? (model.scope === 'director' ? '全馆' : '全部') : selection.label;
+  const heroStatement = selection.goal == null
+    ? `${getPeriodText(model)}${selection.isAll ? '' : `${selection.label} `}实绩 ${d.currency(selection.actual)}，目标待配置。`
+    : `${getPeriodText(model)}${selection.isAll ? '' : `${selection.label} `}实绩 ${d.currency(selection.actual)}，基准达成 ${percentText(selection.completion)}。`;
+  const compPct = selection.completion == null ? 0 : Math.min(100, Math.max(0, selection.completion * 100));
   const timePct = Math.min(100, Math.max(0, model.timeProgress * 100));
-  const deptButtons = isDirector
-    ? [{ key: 'all', label: '全部部门', amt: d.currency(model.allActual) }, ...model.summaries.map((s) => ({ key: s.name, label: s.name, amt: d.currency(s.actual) }))]
-    : [{ key: 'all', label: `${model.summaries.map((s) => s.name).join(' / ') || '本部门'}（本部门）`, amt: d.currency(model.allActual) }];
+  const deptButtons = selection.options.map((option) => ({
+    key: option.key,
+    label: option.label,
+    amt: d.currency(option.key === 'all' ? model.allActual : (model.summaries.find((s) => s.name === option.key)?.actual ?? 0n))
+  }));
 
   return (
     <div className="s4-home" data-mobile-tab={mobileTab} data-scope={scope} data-testid="s4-home">
@@ -702,8 +710,8 @@ export default function HomePage() {
                 key={dept.key}
                 type="button"
                 role="tab"
-                aria-selected={deptFilter === dept.key}
-                className={deptFilter === dept.key ? 'is-active' : ''}
+                aria-selected={selection.key === dept.key}
+                className={selection.key === dept.key ? 'is-active' : ''}
                 onClick={() => setDeptFilter(dept.key)}
               >
                 <span>{dept.label}</span>
@@ -716,19 +724,26 @@ export default function HomePage() {
           <section className="hero-editorial" aria-label="本期经营概览">
             <div className="hero-eyebrow">
               <span>{getPeriodText(model)}</span><span>·</span>
-              <span>含个人定金 {d.currency(model.depositTotal)}</span><span>·</span>
+              <span>{selection.isAll ? `含个人定金 ${d.currency(selection.depositTotal)}` : '部门口径（不含定金）'}</span><span>·</span>
               <span className="mono" data-testid="home-countdown">距本期截止（UTC+8） {countdown}</span>
             </div>
             <h2 className="hero-statement">{heroStatement}</h2>
             <p className="hero-sub">时间进度与目标完成率独立展示；核账待核优先于部门互差，差额只读标方向不推断原因。</p>
+            <div className="hero-scope-metrics" data-testid="home-scope-metrics">
+              <span>范围 <strong data-testid="home-scope-label">{scopeName}</strong></span>
+              <span>金额 <strong className="mono" data-testid="home-scope-actual">{d.currency(selection.actual)}</strong></span>
+              <span>目标 <strong className="mono" data-testid="home-scope-goal">{selection.goal == null ? '待配置' : d.currency(selection.goal)}</strong></span>
+              <span>缺口 <strong className="mono" data-testid="home-scope-gap">{selection.gap == null ? '—' : selection.gap === 0n ? '已达标' : d.currency(selection.gap)}</strong></span>
+              <span>日需（剩余 {model.remainDays} 天） <strong className="mono" data-testid="home-scope-daily">{selection.daily == null ? '—' : selection.daily === 0 ? '¥0/天' : `¥${selection.daily.toLocaleString('zh-CN')}/天`}</strong></span>
+            </div>
             <div className="hero-bars">
               <div className="hero-bar-item">
                 <div className="top"><span>时间进度（{model.elapsedDays}/{model.totalDays} 天）</span><strong className="mono">{percentText(model.timeProgress)}</strong></div>
                 <div className="s4-linear-track"><div className="s4-linear-fill is-warn" style={{ width: `${timePct.toFixed(1)}%` }} /></div>
               </div>
               <div className="hero-bar-item">
-                <div className="top"><span>目标达成率（100% 基准）</span><strong className="mono">{percentText(model.completion)}</strong></div>
-                <div className="s4-linear-track"><div className={`s4-linear-fill${model.completion != null && model.completion >= 1 ? ' is-ok' : ''}`} style={{ width: `${compPct.toFixed(1)}%` }} /></div>
+                <div className="top"><span>目标达成率（{selection.isAll ? '100% 基准' : `${selection.label} 100% 基准`}）</span><strong className="mono" data-testid="home-scope-completion">{percentText(selection.completion)}</strong></div>
+                <div className="s4-linear-track"><div className={`s4-linear-fill${selection.completion != null && selection.completion >= 1 ? ' is-ok' : ''}`} style={{ width: `${compPct.toFixed(1)}%` }} /></div>
               </div>
             </div>
           </section>
@@ -824,7 +839,7 @@ export default function HomePage() {
                 <h2>{model.view === 'year' ? '单月 / 累计走势' : '单日 / 累计走势'}</h2>
                 <span className="s4-sub">同为单轴 · 分图避免双轴误读</span>
               </div>
-              <TrendCharts model={model} deptFilter={deptFilter} />
+              <TrendCharts model={model} deptFilter={selection.key} />
             </div>
             <div className="s4-card">
               <div className="s4-card-head">
@@ -833,7 +848,7 @@ export default function HomePage() {
               </div>
               <ProductStructureChart
                 model={model}
-                deptFilter={deptFilter}
+                deptFilter={selection.key}
                 onSelect={(name) => setSheet({ kind: 'product', param: name })}
               />
             </div>
@@ -841,10 +856,10 @@ export default function HomePage() {
 
           <section className="s4-card">
             <div className="s4-card-head">
-              <h2>昨日实绩对比（{model.yesterday}）</h2>
+              <h2>昨日实绩对比（{model.yesterday} · {scopeName}）</h2>
               <span className="s4-sub">同向对齐 · 可见部门</span>
             </div>
-            <YesterdayComparisonChart model={model} />
+            <YesterdayComparisonChart model={model} deptFilter={selection.key} />
           </section>
 
           {/* 全员结构摘要 */}
@@ -916,7 +931,7 @@ export default function HomePage() {
                   model={model}
                   snapshotToday={model.today}
                   syncedAt={model.meta?.synced_at || null}
-                  deptFilter={deptFilter}
+                  deptFilter={selection.key}
                   onEvidence={openEvidence}
                   onOpenDraft={openDraft}
                   refreshToken={refreshToken}
@@ -1010,7 +1025,7 @@ export default function HomePage() {
         onClose={() => setSheet(null)}
         testId="s4-drilldown-sheet"
       >
-        {sheet ? <DrilldownContent model={model} sheet={sheet} deptFilter={deptFilter} onStaff={(name) => setSheet({ kind: 'staff', param: name })} /> : null}
+        {sheet ? <DrilldownContent model={model} sheet={sheet} deptFilter={selection.key} onStaff={(name) => setSheet({ kind: 'staff', param: name })} /> : null}
       </S4Sheet>
 
       <S4Sheet

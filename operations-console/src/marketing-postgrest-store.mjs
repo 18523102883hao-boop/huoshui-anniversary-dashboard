@@ -78,7 +78,8 @@ function defaultsFor(resource, nowIso) {
         low_fan_label: '优秀内容候选·粉丝待核', low_fan_reasons: [], low_fan_ratio: null,
         is_preferred: false, is_zero_fans: false, fans_value: null, likes_value: null, days_since_publish: null,
         business_line: 'general', status: 'idea', scores: null, score_total: 0, score_breakdown: null,
-        weight_label: WEIGHT_LABEL, count_history: [], created_by: '', created_by_name: '', created_at: nowIso, updated_at: nowIso
+        weight_label: WEIGHT_LABEL, count_history: [], visibility: 'team', owner_id: '', shared_by: '', shared_at: null,
+        created_by: '', created_by_name: '', created_at: nowIso, updated_at: nowIso
       };
     case 'benchmarks':
       return {
@@ -90,7 +91,7 @@ function defaultsFor(resource, nowIso) {
     case 'templates':
       return {
         platform: 'douyin', format: '口播', business_line: 'general', status: 'active', structure: {},
-        body_md: '', source_asset: '', updated_by: '', updated_at: nowIso, created_at: nowIso
+        body_md: '', source_asset: '', visibility: 'team', owner_id: '', updated_by: '', updated_at: nowIso, created_at: nowIso
       };
     case 'tasks':
       return {
@@ -261,11 +262,18 @@ export function createMarketingPostgrestStore({
     /* 选题 */
     listTopics: () => list('topics'),
     getTopic: (id) => get('topics', id),
-    findTopicByPlatformItem: async (platform, platformItemId) => {
+    findTopicByPlatformItem: async (platform, platformItemId, ownerId = null) => {
       const keyText = String(platformItemId || '');
       if (!keyText) return null;
       await ensureSeeded();
-      const result = await callRpc(RPC.findTopic, { p_platform: String(platform || '').toLowerCase(), p_item_id: keyText });
+      const p = String(platform || '').toLowerCase();
+      if (ownerId !== null && ownerId !== undefined) {
+        const owner = String(ownerId);
+        const rows = await list('topics');
+        return rows.find((row) => row.platform === p && String(row.platform_item_id || '') === keyText
+          && String(row.owner_id || row.created_by || row.captured_by || '') === owner) || null;
+      }
+      const result = await callRpc(RPC.findTopic, { p_platform: p, p_item_id: keyText });
       return result ? normalizeRow(result) : null;
     },
     createTopic: async (doc) => {

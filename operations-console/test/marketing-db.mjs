@@ -111,6 +111,7 @@ function buildAuthSeed() {
   const hashed = hashPassword(TEST_PASSWORD, { pepper: '', salt: '00112233445566778899aabbccddeeff' });
   seed.auth = {
     demo_marketing: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_marketing_b: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_manager: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_manager_m: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false }
   };
@@ -127,7 +128,8 @@ async function startServer(marketingAiBridge = null) {
     config: {
       secret: 'test-marketing-persistence-secret', pepper: '',
       staticDir: join(ROOT, 'dist-web'), performanceDir: join(ROOT, 'performance'),
-      marketingPhones: ['13800000006'], managerDepartments: '13800000004=huiji,13800000005=yongxun',
+      marketingPhones: ['13800000006', '13800000007'], marketingAiPhones: ['13800000000', '13800000004', '13800000005', '13800000006', '13800000007'],
+      managerDepartments: '13800000004=huiji,13800000005=yongxun',
       localPublicMount: true, sessionCacheTtlMs: 0, marketingStore, marketingAiBridge, now: () => NOW_MS
     }
   });
@@ -188,14 +190,41 @@ try {
   `);
   const migrationSql = await readFile(new URL('../sql/20261223_marketing_pilot_schema.sql', import.meta.url), 'utf8');
   const rollbackSql = await readFile(new URL('../deploy/marketing-rollback.sql', import.meta.url), 'utf8');
+  const privacyMigrationSql = await readFile(new URL('../sql/20261226_marketing_privacy_share.sql', import.meta.url), 'utf8');
+  const privacyRollbackSql = await readFile(new URL('../deploy/marketing-privacy-share-rollback.sql', import.meta.url), 'utf8');
 
-  /* ============================== 1. 迁移幂等 ============================== */
+  /* ============================== 1. 迁移幂等（含模块 3 隐私/分享增量迁移与旧数据回填） ============================== */
   if (process.env.LEGACY_MARKETING_SQL) {
     await db.exec(await readFile(process.env.LEGACY_MARKETING_SQL, 'utf8'));
   }
   await db.exec(migrationSql);
   await db.exec(migrationSql);
   check('migration_idempotent_twice', true);
+
+  // 模拟生产“旧收藏”：在增量迁移前直接写入旧结构记录（collection 无 visibility 概念、AI 拆解模板）验证回填
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, captured_by, captured_by_name, created_by, created_by_name)
+    VALUES ('mt_legacy_private', '旧收藏样本', 'collection', 'douyin', 'legacy-item-1', 'legacy_owner', '旧收藏人', 'legacy_owner', '旧收藏人') ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, captured_by, captured_by_name, created_by, created_by_name)
+    VALUES ('mt_legacy_manual', '旧手工选题', 'manual', 'legacy_owner', '旧收藏人', 'legacy_owner', '旧收藏人') ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_templates (id, name, source_asset)
+    VALUES ('ml_legacy_ai', 'AI拆解·旧收藏样本', 'topic:mt_legacy_private') ON CONFLICT (id) DO NOTHING;
+  `);
+  await db.exec(privacyMigrationSql);
+  await db.exec(privacyMigrationSql);
+  check('privacy_migration_idempotent_twice', true);
+  const legacyPrivate = await one(`SELECT visibility, owner_id, shared_at FROM marketing_private.marketing_topics WHERE id='mt_legacy_private'`);
+  const legacyManual = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_topics WHERE id='mt_legacy_manual'`);
+  const legacyAi = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_templates WHERE id='ml_legacy_ai'`);
+  check('privacy_backfill_old_collection_private', legacyPrivate?.visibility === 'private' && legacyPrivate?.owner_id === 'legacy_owner' && legacyPrivate?.shared_at === null, JSON.stringify(legacyPrivate));
+  check('privacy_backfill_manual_stays_team', legacyManual?.visibility === 'team' && legacyManual?.owner_id === 'legacy_owner', JSON.stringify(legacyManual));
+  check('privacy_backfill_old_ai_template_private', legacyAi?.visibility === 'private' && legacyAi?.owner_id === 'legacy_owner', JSON.stringify(legacyAi));
+  // 已主动分享的旧收藏在重复执行迁移时不得被重新改回私有
+  await db.exec(`UPDATE marketing_private.marketing_topics SET visibility='team', shared_by='legacy_owner', shared_at=now() WHERE id='mt_legacy_private'`);
+  await db.exec(privacyMigrationSql);
+  const reshared = await one(`SELECT visibility FROM marketing_private.marketing_topics WHERE id='mt_legacy_private'`);
+  check('privacy_migration_keeps_shared_records_team', reshared?.visibility === 'team', JSON.stringify(reshared));
+  await db.exec(`DELETE FROM marketing_private.marketing_templates WHERE id='ml_legacy_ai'; DELETE FROM marketing_private.marketing_topics WHERE id IN ('mt_legacy_private','mt_legacy_manual');`);
 
   /* ============================== 2. 权限矩阵 / RLS ============================== */
   const tableRows = await sql(`SELECT c.relname, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relkind='r' ORDER BY c.relname`);
@@ -273,13 +302,20 @@ try {
       (error) => error.code === '23514' && /counts_require_source/.test(error.message)
     );
     check('db_counts_require_source_url', true);
-    // 同平台作品唯一
-    await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify(baseTopic)]);
+    // 同平台作品按归属人唯一：同一归属人重复 → 拒绝；不同归属人各自收藏同一视频 → 允许（默认私有互不覆盖）
+    await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, owner_id: 'u1' })]);
     await assert.rejects(
-      () => sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_dup' })]),
+      () => sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_dup', owner_id: 'u1' })]),
       (error) => error.code === '23505'
     );
-    check('db_platform_item_unique_dedupe', true);
+    const otherOwnerTopic = await one(`SELECT public.marketing_create('topics', $1::jsonb) AS r`, [JSON.stringify({ ...baseTopic, id: 'mt_db_other_owner', owner_id: 'u2', visibility: 'private' })]);
+    check('db_platform_item_unique_dedupe', otherOwnerTopic.r?.id === 'mt_db_other_owner' && otherOwnerTopic.r?.visibility === 'private');
+    await assert.rejects(
+      () => sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_bad_vis', platform_item_id: 'db-item-badvis', visibility: 'public' })]),
+      (error) => error.code === '23514'
+    );
+    check('db_visibility_enum_check', true);
+    await sql(`SELECT public.marketing_delete('topics', 'mt_db_other_owner')`);
     // 空 platform_item_id 不参与唯一索引（允许多条手工/热点录入）
     await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_noitem1', platform_item_id: '', platform: 'xhs', author_fans: null, likes: 10, fans_status: 'missing', low_fan_status: 'pending_verify', low_fan_verified: false, low_fan_ratio: null })]);
     await sql(`SELECT public.marketing_create('topics', $1::jsonb)`, [JSON.stringify({ ...baseTopic, id: 'mt_db_noitem2', platform_item_id: '', platform: 'xhs', author_fans: null, likes: 10, fans_status: 'missing', low_fan_status: 'pending_verify', low_fan_verified: false, low_fan_ratio: null })]);
@@ -337,6 +373,7 @@ try {
   let countsAfterFirstRun;
   try {
     const marketing = await loginClient(srv1.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const marketingB = await loginClient(srv1.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
     const admin = await loginClient(srv1.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
     const huiji = await loginClient(srv1.base, DEMO_ACCOUNTS.manager.phone, TEST_PASSWORD);
     const yongxun = await loginClient(srv1.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
@@ -412,10 +449,23 @@ try {
     check('channel_patch_admin', chPatch.status === 200 && chPatch.body.data.channel.active === false);
     check('marketing_cannot_patch_channel', (await marketing.request('/api/marketing/channels/DY-HJ02', { method: 'PATCH', body: { active: true } })).status === 403);
 
-    // 经理行级切片与点评
+    // 经理行级切片与点评（收藏/采集类默认私有：未主动分享前经理不可见）
+    check('collection_topic_default_private', verified.visibility === 'private' && verified.owner_id === 'demo_marketing' && verified.is_owner === true && pending.visibility === 'private');
     const huijiBoot = await huiji.request('/api/marketing/bootstrap');
     const huijiTopicIds = huijiBoot.body.data.topics.map((item) => item.id);
-    check('manager_row_slice', !huijiTopicIds.includes('mt_seed_1') && huijiTopicIds.includes('mt_seed_2') && huijiTopicIds.includes('mt_seed_3') && !huijiTopicIds.includes(pending.id) && huijiTopicIds.includes(verified.id) && huijiBoot.body.data.actor.canEdit === false);
+    check('manager_row_slice', !huijiTopicIds.includes('mt_seed_1') && huijiTopicIds.includes('mt_seed_2') && huijiTopicIds.includes('mt_seed_3') && !huijiTopicIds.includes(pending.id) && !huijiTopicIds.includes(verified.id) && huijiBoot.body.data.actor.canEdit === false);
+    // 同角色其他市场部同事也不能看到他人私有收藏；张浩（admin）可看全部
+    const marketingBBoot = await marketingB.request('/api/marketing/bootstrap');
+    check('private_isolated_from_peer_marketing', !marketingBBoot.body.data.topics.some((item) => item.id === verified.id || item.id === pending.id) && (await marketingB.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}`, { method: 'PATCH', body: { title: '越权' } })).status === 403 && (await marketingB.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}/share`, { method: 'POST', body: { shared: true } })).status === 403);
+    const adminBoot = await admin.request('/api/marketing/bootstrap');
+    check('admin_sees_all_private_topics', adminBoot.body.data.topics.some((item) => item.id === verified.id) && adminBoot.body.data.topics.some((item) => item.id === pending.id));
+    // 主动分享 → 团队可见（会籍经理可见并收进导出）；收回 → 再次私有不可见
+    const sharedVerified = await marketing.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}/share`, { method: 'POST', body: { shared: true } });
+    const huijiAfterShare = await huiji.request('/api/marketing/bootstrap');
+    check('share_topic_makes_team_visible', sharedVerified.status === 200 && sharedVerified.body.data.topic.visibility === 'team' && huijiAfterShare.body.data.topics.some((item) => item.id === verified.id));
+    const unsharedVerified = await marketing.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}/share`, { method: 'POST', body: { shared: false } });
+    const huijiAfterUnshare = await huiji.request('/api/marketing/bootstrap');
+    check('unshare_topic_returns_private', unsharedVerified.status === 200 && unsharedVerified.body.data.topic.visibility === 'private' && !huijiAfterUnshare.body.data.topics.some((item) => item.id === verified.id));
     check('manager_write_403', (await huiji.request('/api/marketing/topics', { method: 'POST', body: { title: '越权', source_url: 'https://example.com/x' } })).status === 403);
     check('manager_cross_dept_comment_403', (await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_1', body: '跨部门点评' } })).status === 403);
     const huijiComment = await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_3', body: '会籍角度：强调到店体验流程', department: 'yongxun', author_id: 'spoofed' } });
@@ -456,7 +506,9 @@ try {
     const mCsv = await marketing.request('/api/marketing/export?resource=topics&format=csv');
     check('export_csv_marketing', mCsv.status === 200 && /text\/csv/.test(mCsv.headers.get('content-type') || '') && mCsv.text.includes('孩子第一次下水怕水') && mCsv.text.includes('已核实低粉高赞') && mCsv.text.includes('优秀内容候选·粉丝待核'));
     const huijiCsv = await huiji.request('/api/marketing/export?resource=topics&format=csv');
-    check('export_csv_manager_sliced', huijiCsv.status === 200 && huijiCsv.text.includes('第一次去游泳馆') === true && huijiCsv.text.includes('成人减脂游泳计划') === true && huijiCsv.text.includes('孩子第一次下水怕水') === false);
+    check('export_csv_manager_sliced', huijiCsv.status === 200 && huijiCsv.text.includes('缺粉丝样本') === false && huijiCsv.text.includes('成人减脂游泳计划') === true && huijiCsv.text.includes('孩子第一次下水怕水') === false);
+    const marketingBCsv = await marketingB.request('/api/marketing/export?resource=topics&format=csv');
+    check('export_csv_private_isolated_peer', marketingBCsv.status === 200 && marketingBCsv.text.includes('缺粉丝样本') === false && marketingBCsv.text.includes('成人减脂游泳计划') === true);
     const huijiTasksCsv = await huiji.request('/api/marketing/export?resource=tasks&format=csv');
     check('export_tasks_manager_sliced', huijiTasksCsv.status === 200 && huijiTasksCsv.text.includes('会籍获客短视频') === true && huijiTasksCsv.text.includes('泳训部口播') === false);
     const adminAll = await admin.request('/api/marketing/export?resource=all&format=json');
@@ -512,7 +564,7 @@ try {
     const pendingTopic = byId(b.topics, ids.pendingId);
     check('restart_topic_pending_persisted', pendingTopic && pendingTopic.low_fan_status === 'pending_verify' && pendingTopic.low_fan_verified === false && pendingTopic.captured_by === 'demo_marketing' && pendingTopic.captured_at === '2026-12-22T08:00:00.000Z' && pendingTopic.evidence_note === '合成测试样本');
     const verifiedTopic = byId(b.topics, ids.verifiedId);
-    check('restart_topic_dedupe_patch_persisted', verifiedTopic && verifiedTopic.low_fan_status === 'pending_verify' && verifiedTopic.author_fans === null && verifiedTopic.notes === '拆解要点' && verifiedTopic.status === 'selected' && Array.isArray(verifiedTopic.count_history) && verifiedTopic.count_history.length === 1 && verifiedTopic.count_history[0].likes === 900);
+    check('restart_topic_dedupe_patch_persisted', verifiedTopic && verifiedTopic.low_fan_status === 'pending_verify' && verifiedTopic.author_fans === null && verifiedTopic.notes === '拆解要点' && verifiedTopic.status === 'selected' && Array.isArray(verifiedTopic.count_history) && verifiedTopic.count_history.length === 1 && verifiedTopic.count_history[0].likes === 900 && verifiedTopic.visibility === 'private' && verifiedTopic.owner_id === 'demo_marketing');
     const bench = byId(b.benchmarks, ids.benchId);
     check('restart_benchmark_persisted', bench && bench.followers === 2800 && bench.followers_status === 'verified');
     const template = byId(b.templates, ids.templateId);
@@ -534,7 +586,7 @@ try {
     check('restart_manager_slice_enforced', b.actor.role === 'marketing' && b.actor.canEdit === true && b.topics.some((item) => item.id === ids.pendingId));
     const huijiBoot = await huiji.request('/api/marketing/bootstrap');
     const huijiIds = huijiBoot.body.data.topics.map((item) => item.id);
-    check('restart_manager_slice_huiji', huijiBoot.body.data.actor.canEdit === false && !huijiIds.includes('mt_seed_1') && !huijiIds.includes(ids.pendingId) && huijiIds.includes('mt_seed_2') && huijiIds.includes(ids.verifiedId));
+    check('restart_manager_slice_huiji', huijiBoot.body.data.actor.canEdit === false && !huijiIds.includes('mt_seed_1') && !huijiIds.includes(ids.pendingId) && huijiIds.includes('mt_seed_2') && !huijiIds.includes(ids.verifiedId));
     check('restart_manager_cross_comment_403', (await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_1', body: '越权' } })).status === 403);
     check('restart_coach_403', (await coach.request('/api/marketing/bootstrap')).status === 403);
     const postRestartPatch = await marketing.request(`/api/marketing/knowledge/${encodeURIComponent(ids.knowledgeId)}`, { method: 'PATCH', body: { source: '重启后更新' } });
@@ -591,6 +643,18 @@ try {
   }
 
   /* ============================== 6. 回滚幂等 + 不影响既有 assessment_* 对象 ============================== */
+  // 6.1 仅回退模块 3 隐私/分享增量迁移：列/索引恢复旧结构、旧 RPC 仍可用、业务数据行保留；随后可重新应用
+  await db.exec(privacyRollbackSql);
+  await db.exec(privacyRollbackSql);
+  const droppedCols = await sql(`SELECT column_name FROM information_schema.columns WHERE table_schema='marketing_private' AND table_name IN ('marketing_topics','marketing_templates') AND column_name IN ('visibility','owner_id','shared_by','shared_at')`);
+  const oldIndexBack = await one(`SELECT to_regclass('marketing_private.marketing_topics_platform_item_uidx') AS idx, to_regclass('marketing_private.marketing_topics_platform_item_owner_uidx') AS new_idx`);
+  const keptRows = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics`);
+  check('privacy_rollback_drops_new_columns_and_restores_index', droppedCols.length === 0 && oldIndexBack.idx !== null && oldIndexBack.new_idx === null && keptRows.n > 0, JSON.stringify({ droppedCols, oldIndexBack, keptRows }));
+  const afterRollbackCreate = await withRole('marketing_bff', () => one(`SELECT public.marketing_create('topics', $1::jsonb) AS r`, [JSON.stringify({ id: 'mt_after_privacy_rollback', title: '回退后旧函数可用', captured_by: 'u1', source_url: 'https://example.com/rb/1' })]));
+  check('privacy_rollback_old_rpc_still_works', afterRollbackCreate.r?.id === 'mt_after_privacy_rollback' && afterRollbackCreate.r?.visibility === undefined);
+  await db.exec(privacyMigrationSql);
+  const afterReapply = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_topics WHERE id='mt_after_privacy_rollback'`);
+  check('privacy_migration_reapply_after_rollback', afterReapply?.visibility === 'team');
   await db.exec(rollbackSql);
   await db.exec(rollbackSql);
   const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);

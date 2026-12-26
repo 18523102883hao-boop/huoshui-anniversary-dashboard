@@ -214,6 +214,8 @@ const marketingAiBridgeUrl = String(env.MARKETING_AI_BRIDGE_URL || '').trim();
 const marketingAiDisabled = env.MARKETING_AI_DISABLED === 'true';
 const marketingAiBridgeToken = String(env.MARKETING_AI_BRIDGE_TOKEN || '').trim();
 const marketingAiBridgeTimeoutMs = Math.max(90000, Number(env.MARKETING_AI_BRIDGE_TIMEOUT_MS) || 120000);
+// AI 拆解白名单（仅手机号，不入库代码/日志）：张浩/傅岩珂/冯迪/冉梦婷/湛娟等由运维写入 root-only env；未配置时失败关闭
+const marketingAiPhones = String(env.MARKETING_AI_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean);
 const config = {
   secret: String(env.ASSESSMENT_CONSOLE_SECRET || ''),
   pepper: String(env.WEB_AUTH_PEPPER || ''),
@@ -243,6 +245,7 @@ const config = {
   marketingAiDisabled,
   marketingAiBridgeToken,
   marketingAiBridgeTimeoutMs,
+  marketingAiPhones,
   sessionTtlMs: 12 * 60 * 60 * 1000,
   sessionCacheTtlMs: 0,
   tvDeviceCacheTtlMs: 0,
@@ -269,6 +272,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(!marketingAiDisabled && marketingAiBridgeUrl) }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(!marketingAiDisabled && marketingAiBridgeUrl), marketingAiWhitelist: marketingAiPhones.length }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

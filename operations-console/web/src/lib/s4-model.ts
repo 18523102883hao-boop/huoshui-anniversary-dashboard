@@ -344,7 +344,9 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
   }
 
   const tests = new Set(staffRaw.filter((p) => p.is_test).map((p) => p.name));
-  const eligibleDeals = dealsRaw.filter((d) => !tests.has(d.staff_name) && d.amount != null && decimal.parse(d.amount) > 0n);
+  // 首页口径仅统计可见业务部门（泳训部/会籍部）与定金：市场部及其他非业务部门一律不计入金额、目标、缺口、日需、趋势与排行。
+  const countableDepts = new Set<string>([...visibleDepts.map((dept) => dept.name), '定金']);
+  const eligibleDeals = dealsRaw.filter((d) => !tests.has(d.staff_name) && d.amount != null && decimal.parse(d.amount) > 0n && countableDepts.has(d.dept));
 
   const summaries: S4DeptSummary[] = visibleDepts.map((dept) => ({
     name: dept.name,
@@ -632,3 +634,211 @@ export function getPeriodLabel(model: S4Model): string {
 export function getScopeLabel(model: S4Model): string {
   return model.scope === 'director' ? '总监口径（全馆可见）' : '经理口径（本部门隔离）';
 }
+
+/* ------------------------------ 首页部门切换与联动口径（模块 1） ------------------------------ */
+
+export interface S4HomeActor {
+  role?: string;
+  isAdmin?: boolean;
+  isManager?: boolean;
+  department?: string;
+  departmentLabel?: string;
+}
+
+export interface S4DeptOption {
+  key: string;
+  label: string;
+}
+
+export interface S4TierRowView {
+  tier: number;
+  target: bigint | null;
+  actual: bigint;
+  done: number | null;
+  gap: bigint | null;
+  daily: number | null;
+  hit: boolean;
+}
+
+export interface S4Selection {
+  key: string;
+  label: string;
+  isAll: boolean;
+  actual: bigint;
+  goal: bigint | null;
+  completion: number | null;
+  count: number;
+  depositTotal: bigint;
+  gap: bigint | null;
+  daily: number | null;
+  tierLabel: string;
+  tierRows: S4TierRowView[];
+  ranking: S4StaffRow[];
+  trend: { daily: (number | null)[]; cum: (number | null)[] };
+  yesterday: { date: string; total: bigint; count: number; byDept: Map<string, { actual: bigint; count: number }> };
+  options: S4DeptOption[];
+  defaultKey: string;
+}
+
+/** 经理部门编码（huiji/yongxun）→ 首页部门名；无法识别返回空串 */
+export function departmentNameForActor(actor: S4HomeActor | null | undefined): string {
+  const code = String(actor?.department || '').trim().toLowerCase();
+  if (code === 'huiji' || code === '会籍' || code === '会籍部') return '会籍部';
+  if (code === 'yongxun' || code === '泳训' || code === '泳训部') return '泳训部';
+  const label = String(actor?.departmentLabel || '').trim();
+  return ['会籍部', '泳训部'].includes(label) ? label : '';
+}
+
+/** 首页可见部门选项：张浩（总监）默认全部，可切会籍/泳训（不含市场）；经理默认本部，只能再切全部 */
+export function departmentOptionsForActor(model: S4Model, actor: S4HomeActor | null | undefined): S4DeptOption[] {
+  const isDirector = Boolean(actor?.isAdmin || actor?.role === 'admin') || (!actor?.role && model.scope === 'director');
+  if (isDirector) {
+    return [{ key: 'all', label: '全部' }, ...model.summaries.map((dept) => ({ key: dept.name, label: dept.name }))];
+  }
+  const own = departmentNameForActor(actor);
+  if (own && model.summaries.some((dept) => dept.name === own)) {
+    return [{ key: own, label: `${own}（本部）` }, { key: 'all', label: '全部' }];
+  }
+  return [{ key: 'all', label: '全部' }];
+}
+
+export function defaultDepartmentForActor(model: S4Model, actor: S4HomeActor | null | undefined): string {
+  const options = departmentOptionsForActor(model, actor);
+  const own = departmentNameForActor(actor);
+  if (options.some((option) => option.key === own)) return own;
+  return 'all';
+}
+
+/** 非法/越权/过期的部门参数（如市场部）一律回落到角色默认值，避免直接构造 URL 读取范围外数据 */
+export function resolveDepartmentFilter(model: S4Model, actor: S4HomeActor | null | undefined, requested: string | null | undefined): string {
+  const options = departmentOptionsForActor(model, actor);
+  const wanted = String(requested || '').trim();
+  if (wanted && options.some((option) => option.key === wanted)) return wanted;
+  return defaultDepartmentForActor(model, actor);
+}
+
+export function buildTierRows(goal: bigint | null, actual: bigint, remainDays: number): S4TierRowView[] {
+  return S4_TIERS.map((tier) => {
+    const target = goal == null ? null : (goal * BigInt(tier)) / 100n;
+    return {
+      tier,
+      target,
+      actual,
+      done: rateBig(actual, target),
+      gap: target == null ? null : (target > actual ? target - actual : 0n),
+      daily: computeDailyRunRate(target, actual, remainDays),
+      hit: target != null && actual >= target
+    };
+  });
+}
+
+function yearTierRowsForDept(model: S4Model, summary: S4DeptSummary): S4TierRowView[] {
+  const annual = model.policy.annualTargets?.[summary.role] || [];
+  return S4_TIERS.map((tier, index) => {
+    const raw = annual[index];
+    const target = raw == null ? null : model.decimal.parse(raw);
+    const actual = summary.actual;
+    return {
+      tier,
+      target,
+      actual,
+      done: rateBig(actual, target),
+      gap: target == null ? null : (target > actual ? target - actual : 0n),
+      daily: computeDailyRunRate(target, actual, model.remainDays),
+      hit: target != null && actual >= target
+    };
+  });
+}
+
+/**
+ * 首页部门筛选联动：金额、目标、缺口、日需、趋势、排行、昨日对照全部使用同一选中范围。
+ * - all：全部可见业务部门 + 定金（总监默认）；经理「全部」为快照内全部可见部门；
+ * - 部门名：仅该部门口径（不含定金，与部门卡一致）。
+ */
+export function buildS4Selection(model: S4Model, actor: S4HomeActor | null | undefined, deptFilter: string): S4Selection {
+  const options = departmentOptionsForActor(model, actor);
+  const defaultKey = defaultDepartmentForActor(model, actor);
+  const key = options.some((option) => option.key === deptFilter) ? deptFilter : defaultKey;
+  const summary = key === 'all' ? null : model.summaries.find((item) => item.name === key) || null;
+  const isAll = key === 'all' || !summary;
+
+  let tierLabel = '全部合计';
+  let tierRows: S4TierRowView[];
+  if (isAll) {
+    if (model.view === 'year') {
+      tierLabel = model.tierGroups[0]?.name || '年度五档';
+      tierRows = (model.tierGroups[0]?.levels || []).map((level) => ({
+        tier: level.tier,
+        target: level.total,
+        actual: model.allActual,
+        done: rateBig(model.allActual, level.total),
+        gap: level.total == null ? null : (level.total > model.allActual ? level.total - model.allActual : 0n),
+        daily: computeDailyRunRate(level.total, model.allActual, model.remainDays),
+        hit: level.total != null && model.allActual >= level.total
+      }));
+    } else {
+      const totalGroup = model.tierGroups.find((group) => group.total);
+      if (totalGroup) {
+        tierLabel = totalGroup.name;
+        tierRows = (totalGroup.rows || []).map((row) => ({ ...row, actual: model.allActual }));
+      } else {
+        tierLabel = '全部合计';
+        tierRows = buildTierRows(model.allGoal, model.allActual, model.remainDays);
+      }
+    }
+  } else if (model.view === 'year') {
+    tierLabel = summary!.name;
+    tierRows = yearTierRowsForDept(model, summary!);
+  } else {
+    tierLabel = summary!.name;
+    const group = model.tierGroups.find((item) => item.name === summary!.name && !item.total);
+    tierRows = group?.rows
+      ? group.rows.map((row) => ({ ...row, actual: summary!.actual }))
+      : buildTierRows(summary!.goal, summary!.actual, model.remainDays);
+  }
+
+  const actual = isAll ? model.allActual : summary!.actual;
+  const goal = isAll ? model.allGoal : summary!.goal;
+  const baseRow = tierRows.find((row) => row.tier === 100) || null;
+  const ranking = isAll ? model.ranking : model.ranking.filter((person) => person.dept?.name === summary!.name);
+  const yesterdayByDept = new Map<string, { actual: bigint; count: number }>();
+  if (isAll) {
+    for (const item of model.summaries) {
+      const slot = model.yesterdaySummary.byDept.get(item.name);
+      if (slot) yesterdayByDept.set(item.name, slot);
+    }
+  } else {
+    const slot = model.yesterdaySummary.byDept.get(summary!.name);
+    if (slot) yesterdayByDept.set(summary!.name, slot);
+  }
+  const yesterdayTotal = isAll
+    ? model.yesterdaySummary.total
+    : (model.yesterdaySummary.byDept.get(summary!.name)?.actual ?? 0n);
+  const yesterdayCount = isAll
+    ? model.yesterdaySummary.count
+    : (model.yesterdaySummary.byDept.get(summary!.name)?.count ?? 0);
+
+  return {
+    key,
+    label: isAll ? '全部' : summary!.name,
+    isAll,
+    actual,
+    goal,
+    completion: rateBig(actual, goal),
+    count: isAll ? model.deals.length : summary!.count,
+    depositTotal: isAll ? model.depositTotal : 0n,
+    gap: baseRow?.gap ?? null,
+    daily: baseRow?.daily ?? null,
+    tierLabel,
+    tierRows,
+    ranking,
+    trend: {
+      daily: isAll ? model.trendSeries.allDaily : (model.trendSeries.byDeptDaily[summary!.name] || []),
+      cum: isAll ? model.trendSeries.allCum : (model.trendSeries.byDeptCum[summary!.name] || [])
+    },
+    yesterday: { date: model.yesterday, total: yesterdayTotal, count: yesterdayCount, byDept: yesterdayByDept },
+    options,
+    defaultKey
+  };
+}
+

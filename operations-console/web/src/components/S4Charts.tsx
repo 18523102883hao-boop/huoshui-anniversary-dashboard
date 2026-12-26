@@ -269,12 +269,15 @@ export function ProductStructureChart({ model, deptFilter, onSelect }: { model: 
   );
 }
 
-export function YesterdayComparisonChart({ model }: { model: S4Model }) {
+export function YesterdayComparisonChart({ model, deptFilter = 'all' }: { model: S4Model; deptFilter?: string }) {
   const items: { name: string; value: number; count: number }[] = [];
-  if (model.scope === 'director') {
+  if (deptFilter === 'all' && model.scope === 'director') {
     items.push({ name: '全馆合计', value: model.decimal.chart(model.yesterdaySummary.total), count: model.yesterdaySummary.count });
+  } else if (deptFilter === 'all' && model.scope === 'manager' && model.summaries.length > 1) {
+    items.push({ name: '全部合计', value: model.decimal.chart(model.yesterdaySummary.total), count: model.yesterdaySummary.count });
   }
   for (const [name, info] of model.yesterdaySummary.byDept.entries()) {
+    if (deptFilter !== 'all' && name !== deptFilter) continue;
     items.push({ name, value: model.decimal.chart(info.actual), count: info.count });
   }
   const ordered = [...items].reverse();
@@ -303,7 +306,7 @@ export function YesterdayComparisonChart({ model }: { model: S4Model }) {
       label: { show: true, position: 'right', color: TEXT_MAIN, fontSize: 11, formatter: (p: { dataIndex?: number; value?: number }) => `${formatValue(p.value ?? null)}（${ordered[p.dataIndex ?? 0].count} 笔）` }
     }]
   };
-  const ref = useChart(option, [model]);
+  const ref = useChart(option, [model, deptFilter]);
   return (
     <div className="s4-viz">
       <div ref={ref} className="s4-chart s4-chart-yesterday" role="img" aria-label="昨日实绩同向对比横条图" />

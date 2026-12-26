@@ -530,12 +530,15 @@ function KnowledgeFormModal({ data, item, onClose, onChanged, toast }: {
 
 /* ------------------------------ 宣传任务表单/提交/验收 ------------------------------ */
 
-function TaskFormModal({ data, task, presetTemplateId, onClose, onChanged, toast }: {
-  data: MarketingBootstrap; task: MarketingTask | null; presetTemplateId?: string; onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
+function TaskFormModal({ data, task, presetTemplateId, presetTopic, onClose, onChanged, toast }: {
+  data: MarketingBootstrap; task: MarketingTask | null; presetTemplateId?: string; presetTopic?: MarketingTopic | null;
+  onClose: () => void; onChanged: () => Promise<void> | void; toast: ToastFn;
 }) {
   const [form, setForm] = useState({
-    title: task?.title || '', detail: task?.detail || '', status: (task?.status === 'open' ? 'open' : 'draft'),
-    department: task?.department || 'general', due_date: task?.due_date || '', topic_id: task?.topic_id || '',
+    title: task?.title || (presetTopic ? `拍摄宣传任务：${presetTopic.title}` : ''), detail: task?.detail || '',
+    status: (task?.status === 'open' ? 'open' : 'draft'),
+    department: task?.department || (presetTopic && presetTopic.business_line !== 'general' ? presetTopic.business_line : 'general'),
+    due_date: task?.due_date || '', topic_id: task?.topic_id || presetTopic?.id || '',
     template_id: task?.template_id || presetTemplateId || '', channel_code: task?.channel_code || '',
     visibility: task?.visibility || 'team', assignee_user_id: task?.assignee_user_id || ''
   });
@@ -918,7 +921,7 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
             <span className="mkt-douyin-icon"><QrCode size={17} /></span>
             <div>
               <h2 className="h2">我的抖音收藏</h2>
-              <p className="mkt-caption">先在抖音 App 收藏好视频，再到这里手动点一下同步到选题库（最新 30 条；不会自动定时抓取；导入的粉丝数标为待核）。</p>
+              <p className="mkt-caption">只同步本人的抖音收藏（最新 30 条；不会自动定时抓取；导入的粉丝数标为待核）。新旧收藏与 AI 拆解默认私有，仅本人与张浩可见；在选题库里点「分享到团队选题」后才会进入团队选题。</p>
             </div>
           </div>
           <div className="mkt-douyin-actions">
@@ -960,14 +963,14 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
               <div className="mkt-douyin-result-list">
                 {lastResult.items.slice(0, 6).map((item) => (
                   <span key={item.itemId} className="mkt-douyin-result-item">
-                    <span>{item.action === 'imported' ? '新增' : '已存在'} · {item.title} · {item.lowFanLabel}</span>
+                    <span>{item.action === 'imported' ? '新增' : '已存在'} · {item.title} · {item.lowFanLabel}{item.visibility === 'team' ? ' · 团队选题' : ' · 私有'}</span>
                     {item.topicId && item.lowFanStatus === 'pending_verify'
                       ? <button type="button" className="mkt-link-btn" onClick={() => onOpenTopic(item.topicId)}>查看待核选题</button> : null}
                   </span>
                 ))}
               </div>
             ) : null}
-            <span className="mkt-caption">待核表示本次处理后仍需人工核对。已有人工核验保留。</span>
+            <span className="mkt-caption">待核表示本次处理后仍需人工核对。已有人工核验保留；新同步默认私有，需本人主动分享才进入团队选题。</span>
           </div>
         ) : null}
       </section>
@@ -1286,7 +1289,11 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
   onOpenTasks: () => void;
   toast: ToastFn;
 }) {
-  const readOnly = !data.actor.canEdit;
+  const liveTopic = data.topics.find((item) => item.id === topic.id) || topic;
+  const readOnly = !data.actor.canAiBreakdown;
+  const isPrivate = liveTopic.visibility === 'private';
+  const canDraft = data.actor.canEdit && !isPrivate;
+  const [sharing, setSharing] = useState(false);
   const initialView = useMemo(() => parseAiTemplate(existing), [existing]);
   const [view, setView] = useState<AiTemplateView | null>(initialView);
   const [target, setTarget] = useState<MarketingBusinessLine>(initialView?.meta.targetBusinessLine || topic.business_line);
@@ -1351,8 +1358,24 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function shareToTeam() {
+    if (sharing || !liveTopic.can_share) return;
+    setSharing(true);
+    setError('');
+    try {
+      await marketingApi.shareTopic(liveTopic.id, true);
+      toast('已分享到团队选题', 'success');
+      await onChanged();
+    } catch (requestError) {
+      setError(errorText(requestError, '分享到团队选题失败，请稍后重试'));
+    } finally {
+      setSharing(false);
+    }
+  }
+
   async function submitDraft() {
     if (draftInFlight.current) return;
+    if (isPrivate) { setDraftError('该收藏为私有内容，请先主动分享到团队选题后再生成宣传任务草稿'); return; }
     if (!draftForm.channel_code) { setDraftError('请选择渠道码'); return; }
     draftInFlight.current = true;
     setDraftBusy(true);
@@ -1405,8 +1428,8 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
             <RefreshCw size={14} />重新生成
           </button>
         ) : null}
-        {activeView && !readOnly ? (
-          <button type="button" className="btn btn-primary" disabled={loading} data-testid="ai-draft-open-btn" onClick={() => { setDraftOpen(true); setDraftError(''); }}>
+        {activeView && !readOnly && data.actor.canEdit ? (
+          <button type="button" className="btn btn-primary" disabled={loading || !canDraft} data-testid="ai-draft-open-btn" title={isPrivate ? '请先分享到团队选题' : ''} onClick={() => { setDraftOpen(true); setDraftError(''); }}>
             <Send size={14} />生成宣传任务草稿
           </button>
         ) : null}
@@ -1418,8 +1441,20 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
           <span><strong>业务线</strong> {lineLabel(topic.business_line)}</span>
           <span><strong>作者</strong> {topic.author_name || '—'}</span>
           <span><strong>点赞</strong> {displayMetric(topic.likes)}</span>
+          <span data-testid="ai-visibility-fact"><strong>可见范围</strong> {isPrivate ? '私有（仅本人与张浩）' : '团队选题'}</span>
           {topic.source_url ? <a href={topic.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={12} />原始来源</a> : null}
         </div>
+        {isPrivate ? (
+          <div className="mkt-banner mkt-banner-info" data-testid="ai-private-notice">
+            <AlertTriangle size={15} />
+            <span>该收藏及其 AI 拆解默认私有，仅归属人（{liveTopic.owner_name || liveTopic.created_by_name || '本人'}）与张浩可见。主动分享到团队选题后才能分配给部门并生成宣传任务草稿。</span>
+            {liveTopic.can_share ? (
+              <button type="button" className="btn btn-primary mkt-btn-sm" disabled={sharing} onClick={() => void shareToTeam()} data-testid="ai-share-topic-btn">
+                <Share2 size={13} />{sharing ? '分享中…' : '分享到团队选题'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <details className="mkt-ai-section mkt-ai-source">
           <summary>
@@ -1578,7 +1613,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
           </>
         ) : null}
 
-        {draftOpen && activeView && !readOnly ? (
+        {draftOpen && activeView && !readOnly && data.actor.canEdit && !isPrivate ? (
           <div className="mkt-ai-draft" data-testid="ai-draft-form">
             <div className="mkt-ai-draft-head">
               <strong>生成宣传任务草稿</strong>
@@ -1633,17 +1668,39 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
   const [gate, setGate] = useState('all');
   const [line, setLine] = useState('all');
   const [status, setStatus] = useState('all');
+  const [visibility, setVisibility] = useState('all');
+  const [sharingId, setSharingId] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<MarketingTopic | null>(null);
   const [aiTopic, setAiTopic] = useState<MarketingTopic | null>(null);
+  const [assignTopic, setAssignTopic] = useState<MarketingTopic | null>(null);
   const topics = data.topics.filter((topic) => {
     if (selectedTopic) return topic.id === selectedTopic;
     if (gate !== 'all' && topic.low_fan_status !== gate) return false;
     if (line !== 'all' && topic.business_line !== line) return false;
     if (status !== 'all' && topic.status !== status) return false;
+    if (visibility === 'team' && (topic.visibility || 'team') !== 'team') return false;
+    if (visibility === 'private' && topic.visibility !== 'private') return false;
     if (search.trim() && !`${topic.title} ${topic.author_name} ${topic.evidence_note} ${topic.notes}`.toLowerCase().includes(search.trim().toLowerCase())) return false;
     return true;
   }).slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+
+  async function toggleTopicShare(topic: MarketingTopic) {
+    if (sharingId) return;
+    const share = topic.visibility === 'private';
+    setSharingId(topic.id);
+    try {
+      const result = await marketingApi.shareTopic(topic.id, share);
+      toast(share
+        ? `已分享到团队选题${result.templatesUpdated ? `（同步公开 ${result.templatesUpdated} 份 AI 拆解）` : ''}`
+        : '已收回为私有，仅本人与张浩可见', 'success');
+      await onChanged();
+    } catch (error) {
+      toast(errorText(error, share ? '分享到团队选题失败' : '收回私有失败'), 'error');
+    } finally {
+      setSharingId('');
+    }
+  }
 
   return (
     <div className="mkt-tab-body">
@@ -1666,6 +1723,11 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
             <option value="all">全部状态</option>
             {data.meta.topicStatuses.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
           </select>
+          <select className="input mkt-filter" value={visibility} onChange={(e) => setVisibility(e.target.value)} aria-label="可见范围筛选" data-testid="topic-visibility-filter">
+            <option value="all">全部可见范围</option>
+            <option value="team">团队选题</option>
+            <option value="private">{data.actor.isAdmin ? '私有收藏' : '我的私有收藏'}</option>
+          </select>
         </div>
         <div className="mkt-toolbar-right">
           <ExportLinks resources={[{ resource: 'topics', label: '选题库' }]} />
@@ -1676,8 +1738,12 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
         <div className="mkt-list">
           {topics.map((topic) => {
             const breakdown = topic.score_breakdown;
+            const hasAi = Boolean(findAiTemplateForTopic(data.templates, topic.id));
+            const canToggleShare = Boolean(topic.can_share) && (topic.visibility === 'private' || topic.source_type === 'collection' || Boolean(topic.shared_at));
+            const isPrivate = topic.visibility === 'private';
+            const canEditTopic = data.actor.canEdit || Boolean(topic.is_owner);
             return (
-              <article className="card mkt-item-card" key={topic.id}>
+              <article className="card mkt-item-card" key={topic.id} data-testid={`topic-card-${topic.id}`}>
                 <div className="mkt-item-head">
                   <div className="mkt-item-title">
                     <h3>{topic.title}</h3>
@@ -1686,21 +1752,34 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
                       <Badge tone="info">{lineLabel(topic.business_line)}</Badge>
                       <Badge tone="neutral">{TOPIC_STATUS_LABELS[topic.status] || topic.status}</Badge>
                       <Badge tone="neutral">{SOURCE_LABELS[topic.source_type] || topic.source_type}</Badge>
+                      {isPrivate ? (
+                        <Badge tone="warn">{topic.is_owner ? '私有 · 仅本人与张浩可见' : '私有收藏'}</Badge>
+                      ) : (topic.source_type === 'collection' && topic.shared_at ? <Badge tone="ok">团队选题 · 已分享</Badge> : null)}
                       {topic.score_total ? <Badge tone="info">评分 {topic.score_total}</Badge> : null}
-                      {findAiTemplateForTopic(data.templates, topic.id) ? <Badge tone="ok"><Sparkles size={11} />已有AI拆解</Badge> : null}
+                      {hasAi ? <Badge tone="ok"><Sparkles size={11} />已有AI拆解</Badge> : null}
                     </div>
                   </div>
                   <div className="mkt-item-actions">
-                    {data.actor.canEdit ? (
-                      <button type="button" className="btn btn-soft mkt-btn-sm" data-testid="ai-breakdown-btn" onClick={() => setAiTopic(topic)}>
-                        <Sparkles size={13} />{findAiTemplateForTopic(data.templates, topic.id) ? 'AI拆解 · 查看' : 'AI拆解'}
+                    {canToggleShare ? (
+                      <button type="button" className="btn btn-soft mkt-btn-sm" data-testid="topic-share-btn" disabled={sharingId === topic.id} onClick={() => void toggleTopicShare(topic)}>
+                        <Share2 size={13} />{sharingId === topic.id ? '处理中…' : (isPrivate ? '分享到团队选题' : '收回为私有')}
                       </button>
-                    ) : (findAiTemplateForTopic(data.templates, topic.id) ? (
+                    ) : null}
+                    {data.actor.canEdit && !isPrivate ? (
+                      <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="topic-assign-btn" onClick={() => setAssignTopic(topic)}>
+                        <Send size={13} />分配宣传任务
+                      </button>
+                    ) : null}
+                    {data.actor.canAiBreakdown ? (
+                      <button type="button" className="btn btn-soft mkt-btn-sm" data-testid="ai-breakdown-btn" onClick={() => setAiTopic(topic)}>
+                        <Sparkles size={13} />{hasAi ? 'AI拆解 · 查看' : 'AI拆解'}
+                      </button>
+                    ) : (hasAi ? (
                       <button type="button" className="btn btn-secondary mkt-btn-sm" data-testid="ai-view-btn" onClick={() => setAiTopic(topic)}>
                         <Sparkles size={13} />查看AI拆解
                       </button>
                     ) : null)}
-                    {data.actor.canEdit ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(topic); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
+                    {canEditTopic ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(topic); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
                   </div>
                 </div>
                 <div className="mkt-meta-grid">
@@ -1712,6 +1791,7 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
                   <div><span>发布日期</span><strong>{topic.publish_date || '—'}</strong></div>
                   <div><span>采集人 / 时点</span><strong>{topic.captured_by_name || topic.captured_by || '—'} · {formatDateTime(topic.captured_at)}</strong></div>
                   <div><span>证据备注</span><strong>{topic.evidence_note || '—'}</strong></div>
+                  {isPrivate || topic.shared_at ? <div><span>归属人 / 可见范围</span><strong>{topic.owner_name || '—'} · {isPrivate ? '仅本人与张浩可见' : `团队选题（${topic.shared_at ? formatDateTime(topic.shared_at) : '已分享'}）`}</strong></div> : null}
                 </div>
                 {topic.low_fan_reasons?.length ? (
                   <div className="mkt-reason-line">
@@ -1740,6 +1820,16 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
         </div>
       )}
       {formOpen ? <TopicFormModal data={data} topic={editing} onClose={() => setFormOpen(false)} onChanged={onChanged} toast={toast} /> : null}
+      {assignTopic ? (
+        <TaskFormModal
+          data={data}
+          task={null}
+          presetTopic={assignTopic}
+          onClose={() => setAssignTopic(null)}
+          onChanged={onChanged}
+          toast={toast}
+        />
+      ) : null}
       {aiTopic ? (
         <AiBreakdownModal
           data={data}
@@ -1880,11 +1970,12 @@ function TemplatesTab({ data, onChanged, toast, onUseTemplate }: { data: Marketi
                     <Badge tone="neutral">{item.format}</Badge>
                     <Badge tone="neutral">{lineLabel(item.business_line)}</Badge>
                     {String(item.name || '').startsWith('AI拆解·') ? <Badge tone="ok"><Sparkles size={11} />AI拆解</Badge> : null}
+                    {item.is_private ? <Badge tone="warn">私有 · 仅归属人与张浩可见</Badge> : null}
                     {item.status !== 'active' ? <Badge tone="warn">{item.status === 'draft' ? '草稿' : '已归档'}</Badge> : null}
                   </div>
                 </div>
                 <div className="mkt-item-actions">
-                  {data.actor.canEdit ? <button type="button" className="btn btn-soft mkt-btn-sm" onClick={() => onUseTemplate(item.id)}><Plus size={13} />用此模板建任务</button> : null}
+                  {data.actor.canEdit && !item.is_private ? <button type="button" className="btn btn-soft mkt-btn-sm" onClick={() => onUseTemplate(item.id)}><Plus size={13} />用此模板建任务</button> : null}
                   {data.actor.canEdit ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(item); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
                 </div>
               </div>
@@ -1942,7 +2033,8 @@ function TasksTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChan
           {data.actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={() => { setEditing(null); setFormOpen(true); }}><Plus size={14} />新建宣传任务</button> : null}
         </div>
       </div>
-      {isManager ? <div className="mkt-banner mkt-banner-info"><AlertTriangle size={15} /><span>经理视角：仅显示本部门及通用宣传任务；可对进行中的任务提交验收（完成成果说明+可核查凭据），由总监验收。</span></div> : null}
+      {isManager ? <div className="mkt-banner mkt-banner-info"><AlertTriangle size={15} /><span>经理视角：仅显示本部门及通用宣传任务；分配至本部门的进行中任务可提交验收（接收并回传完成成果与凭据），由总监验收。</span></div> : null}
+      {!isManager ? <div className="mkt-banner mkt-banner-info"><AlertTriangle size={15} /><span>分配与接收：分享到团队选题后，可将选题「分配宣传任务」到部门/责任人；部门经理在「宣传任务」中接收并提交验收，总监验收关闭。</span></div> : null}
       {tasks.length === 0 ? <EmptyState icon={<CheckCircle2 size={22} />} title="暂无宣传任务" description={data.actor.canEdit ? '点击「新建宣传任务」关联选题、模板、部门、渠道码与截止日。' : '等待市场部同事派发本部门宣传任务。'} /> : (
         <div className="mkt-list">
           {tasks.map((task) => {
@@ -1990,6 +2082,7 @@ function TasksTab({ data, onChanged, toast }: { data: MarketingBootstrap; onChan
                   <div><span>关联选题</span><strong>{task.topic_title || '—'}</strong></div>
                   <div><span>关联模板</span><strong>{task.template_name || '—'}</strong></div>
                   <div><span>渠道码</span><strong>{task.channel_code ? `${task.channel_code}${task.channel_campaign ? ` · ${task.channel_campaign}` : ''}` : '—'}</strong></div>
+                  <div><span>责任人（分配）</span><strong>{task.assignee_user_id || '部门负责人跟进'}</strong></div>
                   <div><span>创建人 / 时间</span><strong>{task.created_by_name || task.created_by || '—'} · {formatDateTime(task.created_at)}</strong></div>
                 </div>
                 {task.submit_note || task.evidence ? (

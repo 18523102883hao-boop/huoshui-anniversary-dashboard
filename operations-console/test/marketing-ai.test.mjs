@@ -24,11 +24,15 @@ function buildSeed() {
   const hashed = hashPassword(TEST_PASSWORD, { pepper: '', salt: '00112233445566778899aabbccddeeff' });
   seed.auth = {
     demo_marketing: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
+    demo_marketing_b: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_manager: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false },
     demo_manager_m: { ...hashed, isDefaultPassword: false, tokenVersion: 1, disabled: false }
   };
   return seed;
 }
+
+// 合成 AI 拆解白名单：admin(张浩) + 会籍经理(傅岩珂) + 泳训经理(冯迪) + 市场部(冉梦婷/湛娟) 五类账号
+const TEST_AI_PHONES = ['13800000000', '13800000004', '13800000005', '13800000006', '13800000007'];
 
 async function startServer({ configOverrides = {} } = {}) {
   const store = createMemoryStore(buildSeed());
@@ -39,7 +43,8 @@ async function startServer({ configOverrides = {} } = {}) {
       pepper: '',
       staticDir: join(ROOT, 'dist-web'),
       performanceDir: join(ROOT, 'performance'),
-      marketingPhones: ['13800000006'],
+      marketingPhones: ['13800000006', '13800000007'],
+      marketingAiPhones: TEST_AI_PHONES,
       managerDepartments: '13800000004=huiji,13800000005=yongxun',
       localPublicMount: true,
       sessionCacheTtlMs: 0,
@@ -360,7 +365,7 @@ test('AI 桥客户端：超时/不可用映射为可重试 StoreError（504 / 50
 
 /* ============================== API / RBAC / 持久化集成测试 ============================== */
 
-test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin/marketing 允许、不可见/不存在 topic）、持久化字段与长度限制', async () => {
+test('AI 拆解接口：白名单账号（张浩/傅岩珂/冯迪/冉梦婷/湛娟）可用、跨部门/教练/未登录拒绝、持久化字段与长度限制', async () => {
   const mockAi = await startMockMarketingAiBridge({ mode: 'normal' });
   const srv = await startServer({ configOverrides: { marketingAiBridgeToken: 'synthetic-bridge-token', marketingAiBridgeUrl: mockAi.base } });
   try {
@@ -378,25 +383,33 @@ test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin
     const yongxunManager = await loginClient(srv.base, DEMO_ACCOUNTS.managerMobile.phone, TEST_PASSWORD);
     const coach = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone, DEMO_ACCOUNTS.coachA.password);
 
-    // 教练/经理一律 403（包括不存在/其他部门 topic）
-    for (const client of [coach, huijiManager, yongxunManager]) {
-      for (const [topicId, body] of [['mt_seed_1', {}], ['mt_seed_2', { fallback: true }], ['not_exist', {}]]) {
-        const res = await client.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body });
-        assert.equal(res.status, 403, `${client.user.role} 调用 AI 拆解 ${topicId} 应 403`);
-        const draftRes = await client.request(`/api/marketing/topics/${topicId}/generate-task-draft`, { method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' } });
-        assert.equal(draftRes.status, 403, `${client.user.role} 生成任务草稿 ${topicId} 应 403`);
-      }
+    const bootBefore = await marketing.request('/api/marketing/bootstrap');
+    assert.equal(bootBefore.status, 200);
+    assert.equal(bootBefore.body.data.actor.canAiBreakdown, true);
+    const seedTemplateBefore = structuredClone(bootBefore.body.data.templates.find((item) => item.id === 'ml_seed_douyin_storyboard'));
+    const templatesBefore = bootBefore.body.data.templates.length;
+    assert.equal(findAiTemplateForTopic(bootBefore.body.data.templates, 'mt_seed_1'), null);
+    const huijiBefore = await huijiManager.request('/api/marketing/bootstrap');
+    assert.equal(huijiBefore.body.data.actor.canAiBreakdown, true, '白名单内经理可使用 AI 拆解');
+    const yongxunBefore = await yongxunManager.request('/api/marketing/bootstrap');
+    assert.equal(yongxunBefore.body.data.actor.canAiBreakdown, true);
+
+    // 教练：任何 AI 拆解/草稿均 403
+    for (const topicId of ['mt_seed_1', 'mt_seed_2', 'not_exist']) {
+      const res = await coach.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(res.status, 403, `教练调用 AI 拆解 ${topicId} 应 403`);
+      const draftRes = await coach.request(`/api/marketing/topics/${topicId}/generate-task-draft`, { method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' } });
+      assert.equal(draftRes.status, 403, `教练生成任务草稿 ${topicId} 应 403`);
     }
+    // 会籍经理（傅岩珂）：跨部门泳训选题 403；不存在 404；经理仍不可生成任务草稿 403
+    const crossDept = await huijiManager.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: {} });
+    assert.equal(crossDept.status, 403, '会籍经理不可拆解泳训部其他部门选题');
+    assert.equal((await huijiManager.request('/api/marketing/topics/not_exist/ai-breakdown', { method: 'POST', body: {} })).status, 404);
+    assert.equal((await huijiManager.request('/api/marketing/topics/mt_seed_2/generate-task-draft', { method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' } })).status, 403);
 
     // 不存在 topic：admin/marketing → 404
     const missing = await marketing.request('/api/marketing/topics/not_exist/ai-breakdown', { method: 'POST', body: {} });
     assert.equal(missing.status, 404);
-
-    const bootBefore = await marketing.request('/api/marketing/bootstrap');
-    assert.equal(bootBefore.status, 200);
-    const seedTemplateBefore = structuredClone(bootBefore.body.data.templates.find((item) => item.id === 'ml_seed_douyin_storyboard'));
-    const templatesBefore = bootBefore.body.data.templates.length;
-    assert.equal(findAiTemplateForTopic(bootBefore.body.data.templates, 'mt_seed_1'), null);
 
     // 未生成拆解时直接生成任务草稿 → 409 提示先生成
     const noTemplateDraft = await marketing.request('/api/marketing/topics/mt_seed_1/generate-task-draft', {
@@ -465,6 +478,13 @@ test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin
     assert.ok(yongxunTpl && yongxunTpl.id === tpl.id, '泳训经理可见本部门选题的 AI 拆解模板/结果');
     assert.equal(JSON.stringify(yongxunTpl.structure.breakdown).length > 0, true);
 
+    // 泳训经理（冯迪，白名单内）可重新生成本部门选题的 AI 拆解
+    const managerRegen = await yongxunManager.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { regenerate: true } });
+    assert.equal(managerRegen.status, 200, JSON.stringify(managerRegen.body));
+    assert.equal(managerRegen.body.data.updated, true);
+    assert.equal(managerRegen.body.data.template.id, tpl.id);
+    assert.equal(managerRegen.body.data.template.updated_by, '钱经理');
+
     // 重复生成：更新同一条记录，不产生重复、不改原模板
     const regenerated = await marketing.request('/api/marketing/topics/mt_seed_1/ai-breakdown', { method: 'POST', body: { regenerate: true } });
     assert.equal(regenerated.status, 200);
@@ -484,12 +504,56 @@ test('AI 拆解接口：角色权限（教练/经理 403、未登录 401、admin
     const huijiBoot2 = await huijiManager.request('/api/marketing/bootstrap');
     assert.ok(findAiTemplateForTopic(huijiBoot2.body.data.templates, 'mt_seed_2'), '通用选题的 AI 拆解模板对经理可见');
 
+    // 会籍经理（傅岩珂，白名单内）也可对通用选题重新生成 AI 拆解
+    const huijiRegen = await huijiManager.request('/api/marketing/topics/mt_seed_2/ai-breakdown', { method: 'POST', body: { regenerate: true } });
+    assert.equal(huijiRegen.status, 200, JSON.stringify(huijiRegen.body));
+    assert.equal(huijiRegen.body.data.updated, true);
+    assert.equal(huijiRegen.body.data.template.id, adminGen.body.data.template.id);
+
     // 生成了模板之后，不存在 topic 生成草稿仍 404
     const missingDraft = await marketing.request('/api/marketing/topics/not_exist/generate-task-draft', { method: 'POST', body: { department: 'general', channel_code: 'PYQ-01' } });
     assert.equal(missingDraft.status, 404);
   } finally {
     await srv.close();
     await mockAi.close();
+  }
+});
+
+test('AI 拆解白名单可配置且失败关闭：未列入名单的市场部同事被拒，未配置白名单时任何人不可拆解', async () => {
+  // 仅允许 marketing（冉梦婷）与 admin/经理；同角色的另一市场部账号 marketingB 不在名单内
+  const restricted = await startServer({
+    configOverrides: {
+      marketingAiPhones: ['13800000000', '13800000004', '13800000005', '13800000006'],
+      marketingAiBridgeUrl: ''
+    }
+  });
+  try {
+    const marketingB = await loginClient(restricted.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const bootB = await marketingB.request('/api/marketing/bootstrap');
+    assert.equal(bootB.status, 200);
+    assert.equal(bootB.body.data.actor.canAiBreakdown, false);
+    const denied = await marketingB.request('/api/marketing/topics/mt_seed_2/ai-breakdown', { method: 'POST', body: { fallback: true } });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, 'AI_BREAKDOWN_FORBIDDEN');
+    // 未被允许的账号仍可正常查看/点评团队选题（不扩大封禁范围）
+    assert.equal((await marketingB.request('/api/marketing/topics')).status, 200);
+    const admin = await loginClient(restricted.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const adminBoot = await admin.request('/api/marketing/bootstrap');
+    assert.equal(adminBoot.body.data.actor.canAiBreakdown, true);
+  } finally {
+    await restricted.close();
+  }
+  // 未配置白名单（空数组）→ 失败关闭：admin 也不可用
+  const closed = await startServer({ configOverrides: { marketingAiPhones: [], marketingAiBridgeUrl: '' } });
+  try {
+    const admin = await loginClient(closed.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const boot = await admin.request('/api/marketing/bootstrap');
+    assert.equal(boot.body.data.actor.canAiBreakdown, false);
+    const denied = await admin.request('/api/marketing/topics/mt_seed_2/ai-breakdown', { method: 'POST', body: { fallback: true } });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, 'AI_BREAKDOWN_FORBIDDEN');
+  } finally {
+    await closed.close();
   }
 });
 

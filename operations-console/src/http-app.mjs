@@ -20,6 +20,9 @@ import {
   evaluateLowFan, validateTopicPayload, validateBenchmarkPayload, validateTemplatePayload, validateKnowledgePayload,
   validateChannelPayload, validateMarketingTaskPayload, validateMarketingTaskPatchPayload, validateMarketingCommentPayload,
   validateScoringConfig, validateManagerSubmit, validateDirectorReview, canActorViewMarketingItem, sliceMarketingItems,
+  parseMarketingAiPhones, canUseMarketingAiBreakdown, isMarketingAdmin, isMarketingItemOwner, marketingItemOwnerId,
+  canActorViewTemplate, sliceMarketingTemplates, canActorManageTopicShare, topicIdFromTemplate, decorateTopicForActor,
+  decorateTemplateForActor, isPrivateMarketingItem, TOPIC_VISIBILITIES, VISIBILITY_LABELS,
   exportRowsFor, toCsv, EXPORT_COLUMNS, BUSINESS_LINES, BUSINESS_LINE_LABELS, PLATFORMS, PLATFORM_LABELS,
   TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
   SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES, isValidHttpUrl
@@ -159,6 +162,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   const tvPairLimiter = createLoginLimiter({ limits: config.tvPairLimits || TV_PAIR_LIMITS, now: nowFn });
   // 抖音收藏同步：手机号→slot 映射仅来自环境变量；桥客户端默认 60s 超时（≥45s）
   const douyinAccountMap = parseDouyinAccountMap(config.douyinAccountMap || []);
+  // 营销 AI 拆解白名单：仅部署环境配置的手机号可用（张浩/傅岩珂/冯迪/冉梦婷/湛娟）；未配置时失败关闭
+  const marketingAiPhones = parseMarketingAiPhones(config.marketingAiPhones || []);
   const douyinBridge = config.douyinBridge && typeof config.douyinBridge.status === 'function'
     ? config.douyinBridge
     : (String(config.douyinBridgeUrl || '').trim()
@@ -1553,6 +1558,11 @@ export function createHandler({ store, initError = null, config = {} }) {
   function requireMarketingAdmin(actor) {
     if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '仅总监可修改该配置', 403);
   }
+  function requireMarketingAiBreakdown(actor) {
+    if (!canUseMarketingAiBreakdown(actor, marketingAiPhones)) {
+      throw new StoreError('AI_BREAKDOWN_FORBIDDEN', '当前账号未开通 AI 拆解权限，请联系总监加入 AI 拆解白名单', 403);
+    }
+  }
   function marketingActorDto(actor) {
     const roleLabel = actor.role === 'admin' ? '总监' : actor.role === 'manager' ? '经理' : actor.role === 'marketing' ? '市场部同事' : '教练';
     const department = actor.department || 'general';
@@ -1560,7 +1570,8 @@ export function createHandler({ store, initError = null, config = {} }) {
       id: actor.id, name: actor.name, role: actor.role, roleLabel,
       isAdmin: isAdminActor(actor), isManager: actor.role === 'manager', isMarketing: actor.role === 'marketing',
       department, departmentLabel: departmentLabel(department),
-      canEdit: canEditMarketingLibrary(actor), canManageConfig: isAdminActor(actor), canReview: isAdminActor(actor)
+      canEdit: canEditMarketingLibrary(actor), canManageConfig: isAdminActor(actor), canReview: isAdminActor(actor),
+      canAiBreakdown: canUseMarketingAiBreakdown(actor, marketingAiPhones)
     };
   }
   function marketingMeta() {
@@ -1576,7 +1587,8 @@ export function createHandler({ store, initError = null, config = {} }) {
       topicSourceTypes: [...TOPIC_SOURCE_TYPES],
       topicStatuses: TOPIC_STATUSES.map((value) => ({ value, label: TOPIC_STATUS_LABELS[value] })),
       benchmarkSources: [...BENCHMARK_SOURCES],
-      scoreDimensions: SCORE_DIMENSIONS.map((item) => ({ ...item }))
+      scoreDimensions: SCORE_DIMENSIONS.map((item) => ({ ...item })),
+      topicVisibilities: TOPIC_VISIBILITIES.map((value) => ({ value, label: VISIBILITY_LABELS[value] }))
     };
   }
   function stripGateThresholds(gate) {
@@ -1596,8 +1608,12 @@ export function createHandler({ store, initError = null, config = {} }) {
           task.template_id ? marketingStore.getTemplate(task.template_id) : null,
           task.channel_code ? marketingStore.getChannel(task.channel_code) : null
         ]);
+    const topicMap = lookups?.topics instanceof Map ? lookups.topics : null;
+    const linkedTopicForTemplate = template && topicMap
+      ? (topicMap.get(String(topicIdFromTemplate(template))) || null)
+      : null;
     const visibleTopic = topic && canActorViewMarketingItem(actor, topic);
-    const visibleTemplate = template && canActorViewMarketingItem(actor, template);
+    const visibleTemplate = template && canActorViewTemplate(actor, template, linkedTopicForTemplate);
     const hiddenReference = (task.topic_id && !visibleTopic) || (task.template_id && !visibleTemplate);
     const today = shanghaiTodayText(nowFn());
     const isOverdue = task.status === 'open' && Boolean(task.due_date) && task.due_date < today;
@@ -1625,9 +1641,35 @@ export function createHandler({ store, initError = null, config = {} }) {
       total: tasks.length
     };
   }
-  function visibleMarketingComments(actor, comments) {
-    if (isAdminActor(actor) || actor.role === 'marketing') return comments;
-    return comments.filter((comment) => canActorViewMarketingItem(actor, comment, 'department'));
+  /** 点评可见性：先按点评部门/角色切片，再按被点评对象的私有/团队可见性二次校验（私有收藏的点评不向他人泄露） */
+  function visibleMarketingComments(actor, comments, lookups = null) {
+    const base = (isAdminActor(actor) || actor.role === 'marketing')
+      ? comments
+      : comments.filter((comment) => canActorViewMarketingItem(actor, comment, 'department'));
+    if (!lookups) return base;
+    return base.filter((comment) => {
+      const type = String(comment.target_type || '');
+      const id = String(comment.target_id || '');
+      if (type === 'topic') {
+        const target = lookups.topics?.get(id);
+        return !target || canActorViewMarketingItem(actor, target, 'business_line');
+      }
+      if (type === 'template') {
+        const target = lookups.templates?.get(id);
+        if (!target) return true;
+        const linked = lookups.topics?.get(String(topicIdFromTemplate(target))) || null;
+        return canActorViewTemplate(actor, target, linked);
+      }
+      if (type === 'task') {
+        const target = lookups.tasks?.get(id);
+        return !target || canActorViewMarketingItem(actor, target, 'department');
+      }
+      if (type === 'benchmark') {
+        const target = lookups.benchmarks?.get(id);
+        return !target || canActorViewMarketingItem(actor, target, 'business_line');
+      }
+      return true;
+    });
   }
   async function visibleMarketingTasks(actor) {
     const tasks = sliceMarketingItems(actor, await marketingStore.listTasks(), 'department');
@@ -1675,22 +1717,32 @@ export function createHandler({ store, initError = null, config = {} }) {
     ]);
     return { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks };
   }
-  function marketingLookups(allTopics, allTemplates, channels) {
+  function marketingLookups(allTopics, allTemplates, channels, allTasks = [], allBenchmarks = []) {
     return {
       topics: new Map(allTopics.map((item) => [String(item.id), item])),
       templates: new Map(allTemplates.map((item) => [String(item.id), item])),
-      channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item]))
+      channels: new Map(channels.map((item) => [String(item.code).toUpperCase(), item])),
+      tasks: new Map(allTasks.map((item) => [String(item.id), item])),
+      benchmarks: new Map(allBenchmarks.map((item) => [String(item.id), item]))
     };
+  }
+  function visibleTemplatesForActor(actor, allTemplates, allTopics) {
+    const topicMap = new Map(allTopics.map((item) => [String(item.id), item]));
+    return sliceMarketingTemplates(actor, allTemplates, topicMap)
+      .map((template) => decorateTemplateForActor(actor, template, topicMap.get(String(topicIdFromTemplate(template))) || null));
+  }
+  function visibleTopicsForActor(actor, allTopics) {
+    return sliceMarketingItems(actor, allTopics, 'business_line').map((topic) => decorateTopicForActor(actor, topic));
   }
   async function buildMarketingBootstrap(actor) {
     const { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks } = await loadMarketingData();
-    const lookups = marketingLookups(allTopics, allTemplates, channels);
-    const topics = sliceMarketingItems(actor, allTopics, 'business_line');
+    const lookups = marketingLookups(allTopics, allTemplates, channels, allTasks, allBenchmarks);
+    const topics = visibleTopicsForActor(actor, allTopics);
     const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
-    const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
+    const templates = visibleTemplatesForActor(actor, allTemplates, allTopics);
     const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
     const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(actor, task, lookups)));
-    const comments = visibleMarketingComments(actor, allComments);
+    const comments = visibleMarketingComments(actor, allComments, lookups);
     const data = { topics, benchmarks, templates, tasks, knowledge, comments, channels, config };
     return {
       actor: marketingActorDto(actor),
@@ -1703,13 +1755,13 @@ export function createHandler({ store, initError = null, config = {} }) {
   }
   async function marketingExportData(actor) {
     const { config, allTopics, allBenchmarks, allTemplates, allKnowledge, allComments, channels, allTasks } = await loadMarketingData();
-    const lookups = marketingLookups(allTopics, allTemplates, channels);
-    const topics = sliceMarketingItems(actor, allTopics, 'business_line');
+    const lookups = marketingLookups(allTopics, allTemplates, channels, allTasks, allBenchmarks);
+    const topics = visibleTopicsForActor(actor, allTopics);
     const benchmarks = sliceMarketingItems(actor, allBenchmarks, 'business_line');
-    const templates = sliceMarketingItems(actor, allTemplates, 'business_line');
+    const templates = visibleTemplatesForActor(actor, allTemplates, allTopics);
     const knowledge = sliceMarketingItems(actor, allKnowledge, 'business_line');
     const tasks = await Promise.all(sliceMarketingItems(actor, allTasks, 'department').map((task) => enrichMarketingTask(actor, task, lookups)));
-    const comments = visibleMarketingComments(actor, allComments);
+    const comments = visibleMarketingComments(actor, allComments, lookups);
     return { topics, benchmarks, templates, tasks, knowledge, comments, channels, scoringConfig: config };
   }
   function sendDownload(response, { contentType, filename, text }) {
@@ -1725,13 +1777,25 @@ export function createHandler({ store, initError = null, config = {} }) {
     const audience = { role: 'manager', department: fields.department };
     if (fields.topic_id) {
       const topic = await marketingStore.getTopic(fields.topic_id);
-      if (!topic || !canActorViewMarketingItem(audience, topic)) throw badRequest('关联选题须对任务部门可见', 'topic_id');
+      if (!topic || !canActorViewMarketingItem(audience, topic)) throw badRequest('关联选题须为已分享的团队选题且对任务部门可见', 'topic_id');
     }
     if (fields.template_id) {
       const template = await marketingStore.getTemplate(fields.template_id);
-      if (!template || !canActorViewMarketingItem(audience, template)) throw badRequest('关联模板须对任务部门可见', 'template_id');
+      const linkedTopic = template && topicIdFromTemplate(template) ? await marketingStore.getTopic(topicIdFromTemplate(template)) : null;
+      if (!template || !canActorViewTemplate(audience, template, linkedTopic)) throw badRequest('关联模板须对任务部门可见', 'template_id');
     }
     if (fields.channel_code && !(await marketingStore.getChannel(fields.channel_code))) throw badRequest('渠道码不存在', 'channel_code');
+  }
+  /** 同平台作品去重：先匹配本人名下记录（私有/本人创建），再匹配对当前账号可见的团队记录；他人私有收藏不冲突、不泄露 */
+  async function findTopicDuplicateForActor(actor, platform, platformItemId) {
+    const itemId = String(platformItemId || '');
+    if (!itemId) return null;
+    const all = await marketingStore.listTopics();
+    const p = String(platform || '').toLowerCase();
+    const matches = all.filter((topic) => String(topic.platform || '').toLowerCase() === p && String(topic.platform_item_id || '') === itemId);
+    const own = matches.find((topic) => isMarketingItemOwner(actor, topic));
+    if (own) return own;
+    return matches.find((topic) => !isPrivateMarketingItem(topic) && canActorViewMarketingItem(actor, topic, 'business_line')) || null;
   }
   async function marketingTopicCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
@@ -1741,7 +1805,7 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!input.captured_at) input.captured_at = nowIso;
     const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
     if (validated.platform_item_id) {
-      const existing = await marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      const existing = await findTopicDuplicateForActor(actor, validated.platform, validated.platform_item_id);
       if (existing) {
         if (!canActorViewMarketingItem(actor, existing, 'business_line')) throw new StoreError('FORBIDDEN', '无权更新该选题', 403);
         const history = [...(existing.count_history || [])];
@@ -1755,34 +1819,82 @@ export function createHandler({ store, initError = null, config = {} }) {
         const updated = await marketingStore.updateTopic(existing.id, {
           ...merged, ...gate, count_history: history.slice(-20), updated_at: nowIso
         });
-        return { topic: updated, deduped: true };
+        return { topic: decorateTopicForActor(actor, updated), deduped: true };
       }
     }
     const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
+    // 收藏/采集类选题默认私有（仅归属人与张浩可见）；手动选题进入公共选题库（团队可见）
+    const visibility = validated.source_type === 'collection' ? 'private' : 'team';
     const doc = {
       ...validated, ...gate, count_history: [],
+      visibility, owner_id: actor.id, shared_by: '', shared_at: null,
       created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
     };
-    return { topic: await marketingStore.createTopic(doc), deduped: false };
+    return { topic: decorateTopicForActor(actor, await marketingStore.createTopic(doc)), deduped: false };
   }
   async function marketingTopicUpdate(actor, id, payload, nowMs) {
-    requireMarketingEditor(actor);
     const existing = await marketingStore.getTopic(id);
     if (!existing) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    // 总监/市场部可编辑公共库；私有收藏的归属人本人也可维护自己的收藏；他人私有收藏一律拒绝
+    if (!canEditMarketingLibrary(actor) && !isMarketingItemOwner(actor, existing)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权编辑该选题', 403);
+    }
+    if (!canActorViewMarketingItem(actor, existing, 'business_line')) {
+      throw new StoreError('FORBIDDEN', '当前账号无权编辑该选题', 403);
+    }
     const input = { ...(payload || {}) };
     const countTouched = ['author_fans', 'likes', 'collects', 'comments_count'].some((key) => Object.prototype.hasOwnProperty.call(input, key));
     if (countTouched && !input.captured_at) input.captured_at = new Date(nowMs).toISOString();
     const scoring = await marketingStore.getScoringConfig();
     const validated = validateTopicPayload(input, { existing, actor: countTouched ? actor : null, nowMs, scoringConfig: scoring });
     if (validated.platform_item_id) {
-      const duplicate = await marketingStore.findTopicByPlatformItem(validated.platform, validated.platform_item_id);
+      const duplicate = await findTopicDuplicateForActor(actor, validated.platform, validated.platform_item_id);
       if (duplicate && String(duplicate.id) !== String(existing.id)) {
         throw new StoreError('CONFLICT', '已存在同一平台作品，请直接编辑原记录（同作品按平台 item id 去重）', 409, 'platform_item_id');
       }
     }
     const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
     const updated = await marketingStore.updateTopic(existing.id, { ...validated, ...gate, updated_at: new Date(nowMs).toISOString() });
-    return { topic: updated };
+    return { topic: decorateTopicForActor(actor, updated) };
+  }
+  /** 主动分享到团队选题 / 收回为私有：仅归属人或张浩可操作；AI 拆解模板跟随联动 */
+  async function marketingTopicShare(actor, id, payload, nowMs) {
+    const existing = await marketingStore.getTopic(id);
+    if (!existing) throw new StoreError('NOT_FOUND', '选题不存在', 404);
+    if (!canActorManageTopicShare(actor, existing)) {
+      throw new StoreError('FORBIDDEN', '仅收藏归属人或张浩可分享/收回该选题', 403);
+    }
+    const input = payload && typeof payload === 'object' ? payload : {};
+    let shared;
+    if (typeof input.shared === 'boolean') shared = input.shared;
+    else if (input.action === 'unshare') shared = false;
+    else if (input.action === 'share' || input.action === undefined) shared = true;
+    else throw badRequest('分享参数无效', 'shared');
+    if (!shared && existing.source_type !== 'collection' && !existing.shared_at && !isPrivateMarketingItem(existing)) {
+      throw new StoreError('CONFLICT', '仅个人收藏可收回为私有', 409);
+    }
+    const nowIso = new Date(nowMs).toISOString();
+    const ownerId = marketingItemOwnerId(existing) || actor.id;
+    const patch = shared
+      ? { visibility: 'team', owner_id: ownerId, shared_by: actor.id, shared_at: nowIso, updated_at: nowIso }
+      : { visibility: 'private', owner_id: ownerId, updated_at: nowIso };
+    const updated = await marketingStore.updateTopic(existing.id, patch);
+    // 该选题的 AI 拆解模板同步切换可见范围（仍保留归属人）
+    const templates = await marketingStore.listTemplates();
+    const linked = templates.filter((template) => String(topicIdFromTemplate(template)) === String(existing.id));
+    for (const template of linked) {
+      await marketingStore.updateTemplate(template.id, {
+        visibility: shared ? 'team' : 'private',
+        owner_id: template.owner_id || ownerId,
+        updated_at: nowIso
+      });
+    }
+    return {
+      topic: decorateTopicForActor(actor, updated),
+      shared: shared,
+      templateIds: linked.map((template) => template.id),
+      templatesUpdated: linked.length
+    };
   }
   async function marketingBenchmarkCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
@@ -1808,6 +1920,10 @@ export function createHandler({ store, initError = null, config = {} }) {
     requireMarketingEditor(actor);
     const existing = await marketingStore.getTemplate(id);
     if (!existing) throw new StoreError('NOT_FOUND', '内容模板不存在', 404);
+    const linkedTopic = topicIdFromTemplate(existing) ? await marketingStore.getTopic(topicIdFromTemplate(existing)) : null;
+    if (!canActorViewTemplate(actor, existing, linkedTopic)) {
+      throw new StoreError('FORBIDDEN', '当前账号无权编辑该模板', 403);
+    }
     const validated = validateTemplatePayload(payload || {}, { existing, actor, nowMs });
     return { template: await marketingStore.updateTemplate(existing.id, validated) };
   }
@@ -1848,7 +1964,12 @@ export function createHandler({ store, initError = null, config = {} }) {
     const target = getter ? await getter() : null;
     if (!target) throw new StoreError('NOT_FOUND', '点评对象不存在', 404);
     const field = targetType === 'task' ? 'department' : 'business_line';
-    if (!canActorViewMarketingItem(actor, target, field)) throw new StoreError('FORBIDDEN', '无权查看或点评其他部门的对象', 403);
+    if (targetType === 'template') {
+      const linkedTopic = topicIdFromTemplate(target) ? await marketingStore.getTopic(topicIdFromTemplate(target)) : null;
+      if (!canActorViewTemplate(actor, target, linkedTopic)) throw new StoreError('FORBIDDEN', '无权查看或点评该私有内容', 403);
+    } else if (!canActorViewMarketingItem(actor, target, field)) {
+      throw new StoreError('FORBIDDEN', '无权查看或点评其他部门的对象', 403);
+    }
     return { target, field };
   }
   async function marketingCommentCreate(actor, payload) {
@@ -2104,14 +2225,16 @@ export function createHandler({ store, initError = null, config = {} }) {
             if (!canActorViewMarketingItem(actor, updated, 'business_line')) return;
             existingCount += 1;
             summaries.push({ itemId, title: updated.title || title, action: 'existing', topicId: updated.id,
-              lowFanStatus: updated.low_fan_status, lowFanLabel: updated.low_fan_label });
+              lowFanStatus: updated.low_fan_status, lowFanLabel: updated.low_fan_label,
+              visibility: isPrivateMarketingItem(updated) ? 'private' : 'team' });
             return;
           }
-          existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+          existing = await marketingStore.findTopicByPlatformItem('douyin', itemId, actor.id);
         }
         throw new StoreError('CONFLICT', '选题正被更新，请重新同步', 409);
       }
-      const existing = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+      // 仅匹配本人名下的同名收藏：他人私有收藏互不覆盖、互不可见；本人已分享到团队的收藏继续保留团队状态
+      const existing = await marketingStore.findTopicByPlatformItem('douyin', itemId, actor.id);
       if (existing) {
         await resyncExisting(existing);
         continue;
@@ -2124,19 +2247,24 @@ export function createHandler({ store, initError = null, config = {} }) {
       };
       const validated = validateTopicPayload(input, { actor, nowMs, scoringConfig: scoring });
       const gate = stripGateThresholds(evaluateLowFan({ authorFans: validated.author_fans, likes: validated.likes, publishDate: validated.publish_date }, scoring, nowMs));
-      const doc = { ...validated, ...gate, count_history: [], created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso };
+      // 新旧收藏与拆解默认私有：仅本人与张浩可见，主动分享后才进入团队选题
+      const doc = {
+        ...validated, ...gate, count_history: [],
+        visibility: 'private', owner_id: actor.id, shared_by: '', shared_at: null,
+        created_by: actor.id, created_by_name: actor.name, created_at: nowIso, updated_at: nowIso
+      };
       let created;
       try {
         created = await marketingStore.createTopic(doc);
       } catch (error) {
         if (error?.code !== 'CONFLICT') throw error;
-        const winner = await marketingStore.findTopicByPlatformItem('douyin', itemId);
+        const winner = await marketingStore.findTopicByPlatformItem('douyin', itemId, actor.id);
         if (!winner) throw error;
         await resyncExisting(winner);
         continue;
       }
       imported += 1;
-      summaries.push({ itemId, title: created?.title || title, action: 'imported', topicId: created?.id || '', lowFanStatus: gate.low_fan_status, lowFanLabel: gate.low_fan_label });
+      summaries.push({ itemId, title: created?.title || title, action: 'imported', topicId: created?.id || '', lowFanStatus: gate.low_fan_status, lowFanLabel: gate.low_fan_label, visibility: 'private' });
     }
     const pendingVerify = summaries.filter((item) => item.lowFanStatus === 'pending_verify').length;
     return { imported, existing: existingCount, pendingVerify, total: summaries.length, fetchedAt: result?.fetchedAt || nowIso, expiresAt: result?.expiresAt ?? null, items: summaries };
@@ -2155,11 +2283,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     return new StoreError('MARKETING_AI_UNAVAILABLE', 'AI 通道暂不可用，请稍后重试，或使用模板降级生成', 503);
   }
   /**
-   * AI 拆解选题：仅总监/市场部同事（经理/教练 403）；持久化为 source_asset=`topic:<id>` 的模板记录（不改原模板）。
+   * AI 拆解选题：仅 AI 拆解白名单账号（张浩/傅岩珂/冯迪/冉梦婷/湛娟，可配置；教练与其他账号 403）；
+   * 张浩可查看并拆解全部（含他人私有收藏）；其他白名单账号仅可拆解自己可见的选题（含本人私有收藏）。
+   * 持久化为 source_asset=`topic:<id>` 的模板记录（不改原模板），私有收藏的拆解默认私有并跟随分享联动。
    * AI 通道失败：默认返回可重试 503/504；body.fallback===true 时使用本地确定性模板降级（标注「模板降级（非AI）」）。
    */
   async function marketingTopicAiBreakdown(actor, id, payload, nowMs) {
-    requireMarketingEditor(actor);
+    requireMarketingAiBreakdown(actor);
     const topic = await marketingStore.getTopic(id);
     if (!topic) throw new StoreError('NOT_FOUND', '选题不存在', 404);
     if (!canActorViewMarketingItem(actor, topic, 'business_line')) throw new StoreError('FORBIDDEN', '无权拆解该选题', 403);
@@ -2203,11 +2333,13 @@ export function createHandler({ store, initError = null, config = {} }) {
   }
 
   async function persistMarketingBreakdown(actor, topic, { allowFallback, regenerate, manualTranscript, targetBusinessLine, nowMs }) {
-    const templatesAll = await marketingStore.listTemplates();
+    const [templatesAll, topicsAll] = await Promise.all([marketingStore.listTemplates(), marketingStore.listTopics()]);
     const existingTemplate = findAiTemplateForTopic(templatesAll, topic.id);
-    if (existingTemplate && !regenerate) return breakdownResponse(existingTemplate);
+    if (existingTemplate && !regenerate) return breakdownResponse(decorateTemplateForActor(actor, existingTemplate, topic));
     const target = targetBusinessLine || existingTemplate?.structure?.meta?.targetBusinessLine || topic.business_line;
-    const referencePool = templatesAll.filter((item) => item
+    // 参考模板只从当前账号可见的公共模板中选取，绝不引用他人私有拆解
+    const visibleTemplates = sliceMarketingTemplates(actor, templatesAll, topicsAll);
+    const referencePool = visibleTemplates.filter((item) => item
       && [target, 'general'].includes(item.business_line)
       && !String(item.name || '').startsWith(MARKETING_AI_TEMPLATE_PREFIX));
     const sourceKey = createHash('sha256').update(String(topic.source_url || '')).digest('hex');
@@ -2313,6 +2445,9 @@ export function createHandler({ store, initError = null, config = {} }) {
     const structure = buildTemplateStructure(result, meta, MARKETING_AI_STRUCTURE_BUDGET);
     if (JSON.stringify(structure).length > 12000) throw new Error('STRUCTURE_TOO_LARGE');
     const bodyMd = buildBreakdownBodyMd({ topic, result: { ...structure.breakdown, douyinScript: structure.script, sourceMaterial: structure.sourceMaterial, shootSpec: structure.shootSpec, complianceChecklist: structure.complianceChecklist }, meta, maxChars: MARKETING_AI_BODY_MD_MAX });
+    // 拆解可见范围跟随关联选题：私有收藏的拆解默认私有（仅归属人与张浩），团队选题的拆解团队可见；归属人取选题归属人
+    const templateVisibility = isPrivateMarketingItem(topic) ? 'private' : 'team';
+    const templateOwner = existingTemplate?.owner_id || marketingItemOwnerId(topic) || actor.id;
     const validated = validateTemplatePayload({
       name: `${MARKETING_AI_TEMPLATE_PREFIX}${clipText(topic.title, 48)}`,
       platform: 'douyin',
@@ -2322,23 +2457,23 @@ export function createHandler({ store, initError = null, config = {} }) {
       body_md: bodyMd,
       source_asset: `topic:${topic.id}`,
       status: 'active'
-    }, { existing: existingTemplate || null, actor, nowMs });
+    }, { existing: existingTemplate || null, actor, nowMs, visibility: templateVisibility, ownerId: templateOwner });
 
     if (existingTemplate) {
       const template = await marketingStore.updateTemplate(existingTemplate.id, validated);
-      return breakdownResponse(template, { updated: true, warning });
+      return breakdownResponse(decorateTemplateForActor(actor, template, { ...topic, visibility: templateVisibility }), { updated: true, warning });
     }
 
     // Existing template PK is the cross-process arbiter. Legacy IDs and duplicate rows stay intact.
     const id = `ml_ai_${createHash('sha256').update(String(topic.id)).digest('hex')}`;
     try {
       const template = await marketingStore.createTemplate({ ...validated, id, created_at: nowIso });
-      return breakdownResponse(template, { warning });
+      return breakdownResponse(decorateTemplateForActor(actor, template, { ...topic, visibility: templateVisibility }), { warning });
     } catch (error) {
       if (error?.code !== 'CONFLICT') throw error;
       const winner = await marketingStore.getTemplate(id);
       if (!findAiTemplateForTopic([winner], topic.id)) throw error;
-      return breakdownResponse(winner);
+      return breakdownResponse(decorateTemplateForActor(actor, winner, { ...topic, visibility: templateVisibility }));
     }
   }
 
@@ -2366,6 +2501,10 @@ export function createHandler({ store, initError = null, config = {} }) {
       const saved = await marketingStore.getTask(draftId);
       if (saved) return { task: await enrichMarketingTask(actor, saved) };
     }
+    // 私有收藏不可直接分配宣传任务：必须由归属人先「主动分享」到团队选题
+    if (isPrivateMarketingItem(topic)) {
+      throw new StoreError('TOPIC_NOT_SHARED', '该收藏为私有内容，请先主动分享到团队选题后再分配宣传任务', 409, 'topic_id');
+    }
     const department = String(input.department ?? '').trim();
     if (!department) throw badRequest('请选择部门', 'department');
     if (!BUSINESS_LINES.includes(department)) throw badRequest('部门仅支持 huiji / yongxun / general', 'department');
@@ -2373,6 +2512,9 @@ export function createHandler({ store, initError = null, config = {} }) {
     const templates = await marketingStore.listTemplates();
     const generated = findAiTemplateForTopic(templates, topic.id);
     if (!generated) throw new StoreError('TEMPLATE_REQUIRED', '该选题尚未生成 AI 拆解，请先生成 AI 拆解', 409, 'template_id');
+    if (isPrivateMarketingItem(generated)) {
+      throw new StoreError('TOPIC_NOT_SHARED', '该选题的 AI 拆解仍为私有，请先分享到团队选题后再分配宣传任务', 409, 'topic_id');
+    }
     const requestedTemplateId = String(input.template_id ?? input.templateId ?? '').trim();
     if (requestedTemplateId && requestedTemplateId !== generated.id) {
       throw badRequest('关联模板须为该选题的 AI 拆解模板', 'template_id');
@@ -2834,12 +2976,17 @@ export function createHandler({ store, initError = null, config = {} }) {
         if (path === '/api/marketing/topics' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
           const [allTopics, config] = await Promise.all([marketingStore.listTopics(), marketingStore.getScoringConfig()]);
-          const items = sliceMarketingItems(actor, allTopics, 'business_line');
+          const items = visibleTopicsForActor(actor, allTopics);
           return ok(response, { items, total: items.length, config, meta: marketingMeta() });
         }
         if (path === '/api/marketing/topics' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
           return ok(response, await marketingTopicCreate(actor, await body(request), nowFn()));
+        }
+        const marketingTopicShareMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)\/share$/);
+        if (marketingTopicShareMatch && method === 'POST') {
+          const actor = await resolveMarketingActor(request, response);
+          return ok(response, await marketingTopicShare(actor, decodeURIComponent(marketingTopicShareMatch[1]), await body(request), nowFn()));
         }
         const marketingTopicAiBreakdownMatch = path.match(/^\/api\/marketing\/topics\/([^/]+)\/ai-breakdown$/);
         if (marketingTopicAiBreakdownMatch && method === 'POST') {
@@ -2871,7 +3018,8 @@ export function createHandler({ store, initError = null, config = {} }) {
         }
         if (path === '/api/marketing/templates' && method === 'GET') {
           const actor = await resolveMarketingActor(request, response);
-          return ok(response, { items: sliceMarketingItems(actor, await marketingStore.listTemplates(), 'business_line'), meta: marketingMeta() });
+          const [allTemplates, allTopics] = await Promise.all([marketingStore.listTemplates(), marketingStore.listTopics()]);
+          return ok(response, { items: visibleTemplatesForActor(actor, allTemplates, allTopics), meta: marketingMeta() });
         }
         if (path === '/api/marketing/templates' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
@@ -2916,7 +3064,12 @@ export function createHandler({ store, initError = null, config = {} }) {
             if (!COMMENT_TARGET_TYPES.includes(targetType)) throw badRequest('点评对象类型无效', 'target_type');
             await findMarketingCommentTarget(actor, targetType, targetId);
           }
-          return ok(response, { items: visibleMarketingComments(actor, await marketingStore.listComments({ targetType, targetId })) });
+          const [comments, allTopics, allTemplates, allTasks, allBenchmarks] = await Promise.all([
+            marketingStore.listComments({ targetType, targetId }),
+            marketingStore.listTopics(), marketingStore.listTemplates(), marketingStore.listTasks(), marketingStore.listBenchmarks()
+          ]);
+          const lookups = marketingLookups(allTopics, allTemplates, [], allTasks, allBenchmarks);
+          return ok(response, { items: visibleMarketingComments(actor, comments, lookups) });
         }
         if (path === '/api/marketing/comments' && method === 'POST') {
           const actor = await resolveMarketingActor(request, response);
