@@ -14,13 +14,14 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { chmod, mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const BRIDGE_VERSION = '1.0.0';
 export const DEFAULT_SLOTS = Object.freeze(['primary', 'sample_market', 'sample_staff', 'sample_sales', 'sample_coach']);
-export const DEFAULT_ACCOUNTS_ROOT = '/Users/Zhuanz/Library/Application Support/hermes-douyin/accounts';
-export const DEFAULT_CLI_PATH = '/Users/Zhuanz/.local/bin/douyin-open-cli';
+export const DEFAULT_ACCOUNTS_ROOT = join(homedir(), 'Library/Application Support/hermes-douyin/accounts');
+export const DEFAULT_CLI_PATH = join(homedir(), '.local/bin/douyin-open-cli');
 export const DEFAULT_DEFAULT_SLOT = 'primary';
 export const MAX_FAVORITES_COUNT = 30;
 const SLOT_PATTERN = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -200,7 +201,7 @@ export function createCliRunner({ cliPath = DEFAULT_CLI_PATH, accountsRoot = DEF
     ensureAuthDir,
     tightenDir,
     async run(slot, args, { timeoutMs = cliTimeoutMs } = {}) {
-      const env = { PATH: '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME: process.env.HOME || '/Users/Zhuanz', LANG: 'en_US.UTF-8' };
+      const env = { PATH: '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME: process.env.HOME || homedir(), LANG: 'en_US.UTF-8' };
       let authDir = null;
       if (slot !== defaultSlot) {
         authDir = await ensureAuthDir(slot);

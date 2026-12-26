@@ -4,7 +4,7 @@
 Sales 28 自包含经营事实包刷新脚本。
 
 可与 sync_manager_reports.py、build_sales28_daily_facts.py 一同拷贝到独立目录
-（如 /Users/Zhuanz/.local/share/huoshui-sync/）脱离仓库直接运行：
+（如 ~/.local/share/huoshui-sync/）脱离仓库直接运行：
 1. 优先从同目录导入 sync_manager_reports 与 build_sales28_daily_facts；
 2. 除非 --skip-sync 或 --dry-run，先执行经理日报同步（--days <days> --apply）；
    原有经理日报先写入，私有配置启用时再同步市场部日报；
@@ -31,7 +31,7 @@ import build_sales28_daily_facts as facts_mod  # noqa: E402
 import sync_manager_reports as sync_mod  # noqa: E402
 
 SHANGHAI_TZ = ZoneInfo('Asia/Shanghai')
-DEFAULT_OUT_DIR = Path('/Users/Zhuanz/.orca/bots/sales-28/memory')
+DEFAULT_OUT_DIR = Path.home() / '.orca/bots/sales-28/memory'
 DEFAULT_ENV_FILE = Path.home() / '.orca/bots/hermes/.secrets/task-ingester.env'
 
 
@@ -108,7 +108,7 @@ def build_parser():
                         help='基准自然日 YYYY-MM-DD（默认上海今天）')
     parser.add_argument('--days', type=int, default=14, help='经理日报回溯同步天数（默认 14）')
     parser.add_argument('--out-dir', type=Path, default=DEFAULT_OUT_DIR,
-                        help='输出目录（默认 /Users/Zhuanz/.orca/bots/sales-28/memory）')
+                        help='输出目录（默认 ~/.orca/bots/sales-28/memory）')
     parser.add_argument('--env-file', type=Path, default=DEFAULT_ENV_FILE,
                         help='本地凭据 env 文件路径（默认 ~/.orca/bots/hermes/.secrets/task-ingester.env）')
     source = parser.add_mutually_exclusive_group()

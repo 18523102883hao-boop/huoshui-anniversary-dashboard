@@ -35,7 +35,8 @@ from zoneinfo import ZoneInfo
 
 SHANGHAI_TZ = ZoneInfo('Asia/Shanghai')
 EXCEL_EPOCH = date(1899, 12, 30)
-DEFAULT_DOCID = 's3_AOMAB3jyAI8CNiBdW6r2WQrCG2x4J_a'
+# 原有经理日报表文档 ID 不写入公开仓库：必须由受控环境变量或显式 --docid 传入
+MANAGER_REPORT_DOC_ID_ENV = 'WECOM_MANAGER_REPORT_DOC_ID'
 SHEET_NAME = '每日工作汇报'
 MARKET_DOC_NAME = '日报周报表'
 MARKET_SHEET_NAME = '日报'
@@ -81,6 +82,23 @@ def load_env_file(env_file_path=None):
         return parse_env_text(target.read_text(encoding='utf-8'))
     except OSError:
         return {}
+
+
+def resolve_manager_docid(explicit=None, file_env=None):
+    """
+    解析原有经理日报表文档 ID：显式 --docid > 环境变量 WECOM_MANAGER_REPORT_DOC_ID > 受控 env 文件。
+    公开仓库不保存生产文档定位符；缺省时明确报错（调用方据此非零退出）。
+    """
+    value = explicit if explicit is not None else os.environ.get(MANAGER_REPORT_DOC_ID_ENV, '')
+    value = str(value or '').strip()
+    if not value and isinstance(file_env, dict):
+        value = str(file_env.get(MANAGER_REPORT_DOC_ID_ENV, '') or '').strip()
+    if not value:
+        raise RuntimeError(
+            '缺少原有经理日报表文档 ID：请先在受控环境配置 WECOM_MANAGER_REPORT_DOC_ID'
+            '（或显式传入 --docid / 离线测试传入合成 docid）'
+        )
+    return value
 
 
 def redact_secrets(text, secrets=()):
@@ -542,14 +560,17 @@ def _merge_grouped_records(grouped, duplicate_groups, warnings, *, keep_history=
     return records
 
 
-def transform_manager_rows(raw_rows, manager_map, since_date=None, until_date=None, synced_at=None):
+def transform_manager_rows(raw_rows, manager_map, since_date=None, until_date=None, synced_at=None, docid=None):
     """
     将原始行记录清洗、校验并按 (manager_wecom_id, report_date) 幂等合并。
 
     同日多条合并规则：按 (raw_date_sort, source_index) 升序排列，
     取最新一条作为主记录覆盖全部业务字段，同时在 raw_record.merged_records 中保留完整历史，
     并在 warnings 中记录 duplicate_same_day 告警，确保多次执行结果完全一致。
+    docid 必须由调用方显式传入（生产来自 WECOM_MANAGER_REPORT_DOC_ID，测试传合成值）；
+    空行集合（如 --market-only 跳过原源时的占位计划）不强制解析原源定位符。
     """
+    effective_docid = resolve_manager_docid(docid) if raw_rows else str(docid or '').strip()
     synced_iso = synced_at or datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds')
     grouped = {}
     unknown_managers = []
@@ -616,7 +637,7 @@ def transform_manager_rows(raw_rows, manager_map, since_date=None, until_date=No
             'item_count': parse_int_value(row.get('事项数')),
             'saturation': normalize_text(row.get('饱和度')),
             'raw_record': {
-                'source_docid': DEFAULT_DOCID,
+                'source_docid': effective_docid,
                 'sheet_name': SHEET_NAME,
                 'raw_date': sanitize_value(row.get('日期')),
                 'had_fractional_time': date_info['had_fractional_time'],
@@ -635,7 +656,7 @@ def transform_manager_rows(raw_rows, manager_map, since_date=None, until_date=No
 
     dates = sorted({r['report_date'] for r in records})
     return {
-        'source_docid': DEFAULT_DOCID,
+        'source_docid': effective_docid,
         'sheet_name': SHEET_NAME,
         'synced_at': synced_iso,
         'raw_count': len(raw_rows),
@@ -926,8 +947,8 @@ def build_parser():
     parser.add_argument('--plan-out', type=Path, help='把脱敏后的计划 JSON 落盘到指定路径')
     parser.add_argument('--manager-map', type=Path, help='附加经理 user.id 映射 JSON 文件')
     parser.add_argument('--input-json', type=Path, help='离线输入原始行 JSON（测试/重放用）')
-    parser.add_argument('--docid', default=os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', DEFAULT_DOCID),
-                        help='原有经理日报表 docid')
+    parser.add_argument('--docid', default=None,
+                        help='原有经理日报表 docid（缺省读取环境变量 WECOM_MANAGER_REPORT_DOC_ID）')
     parser.add_argument('--market-docid', default=None,
                         help='市场部日报文档 ID，默认读取私有配置')
     parser.add_argument('--market-manager-map', type=Path, help='附加市场部负责人 user.id 映射 JSON 文件')
@@ -1097,14 +1118,15 @@ def run_sync(
         raise ValueError('--since 不能晚于 --until')
 
     synced_iso = datetime.now(SHANGHAI_TZ).isoformat(timespec='seconds')
-    effective_docid = docid or os.environ.get('WECOM_MANAGER_REPORT_DOC_ID', DEFAULT_DOCID)
     if skip_market and market_only:
         raise ValueError('--skip-market 与 --market-only 互斥')
+    # --market-only 时原源不参与本次同步，不强制解析原源文档定位符（原源保持 skipped）；其余场景必须配置
+    effective_docid = '' if market_only else resolve_manager_docid(docid, file_env=load_env_file(env_file))
 
     attempted_at = datetime.now(SHANGHAI_TZ).isoformat()
     legacy_status = 'failed_config'
     legacy_map = {}
-    legacy_plan = transform_manager_rows([], {}, synced_at=synced_iso)
+    legacy_plan = transform_manager_rows([], {}, synced_at=synced_iso, docid=effective_docid)
     embedded_market_rows = None
     try:
         legacy_map = load_manager_map(manager_map_path)
@@ -1125,6 +1147,7 @@ def run_sync(
         legacy_plan = transform_manager_rows(
             legacy_raw_rows, legacy_map,
             since_date=effective_since, until_date=effective_until, synced_at=synced_iso,
+            docid=effective_docid,
         )
         if apply and legacy_plan['unknown_managers'] and not allow_unknown:
             legacy_status = 'failed_validation'
@@ -1256,6 +1279,14 @@ def main(argv=None):
     if args.days is not None and args.days < 0:
         parser.error('--days 不能为负数')
 
+    resolved_docid = None
+    if not args.market_only:
+        try:
+            resolved_docid = resolve_manager_docid(args.docid, file_env=load_env_file(args.env_file))
+        except RuntimeError as exc:
+            print(f'经理日报同步失败：{redact_secrets(str(exc))}', file=sys.stderr)
+            return 1
+
     _, _, _, secrets = resolve_sync_credentials(env_file=args.env_file)
     try:
         plan, receipt = run_sync(
@@ -1267,7 +1298,7 @@ def main(argv=None):
             plan_out=args.plan_out,
             manager_map_path=args.manager_map,
             input_json_path=args.input_json,
-            docid=args.docid,
+            docid=resolved_docid,
             env_file=args.env_file,
             allow_unknown=args.allow_unknown,
             market_docid=args.market_docid,

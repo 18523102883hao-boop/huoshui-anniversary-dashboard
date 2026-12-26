@@ -7,7 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>/Users/Zhuanz/.local/share/sales28-advisor/run-local-advisor-bridge.sh</string>
+    <string>__HOME__/.local/share/sales28-advisor/run-local-advisor-bridge.sh</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -19,8 +19,8 @@
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>StandardOutPath</key>
-  <string>/Users/Zhuanz/Library/Logs/sales28-advisor-bridge.log</string>
+  <string>__HOME__/Library/Logs/sales28-advisor-bridge.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/Zhuanz/Library/Logs/sales28-advisor-bridge.log</string>
+  <string>__HOME__/Library/Logs/sales28-advisor-bridge.log</string>
 </dict>
 </plist>
