@@ -866,7 +866,8 @@ select.input option { background: #FFFFFF; color: var(--s4-text); }
 }
 .s4-cross-fallback .s4-badge { align-self: flex-start; }
 .s4-cross-fallback h1 { margin: 0; font-size: clamp(22px, 2.4vw, 28px); font-weight: 750; letter-spacing: -0.02em; color: var(--s4-text); }
-.s4-cross-fallback p { margin: 0; color: var(--s4-text-sec); font-size: 14px; line-height: 1.65; }
+.s4-cross-fallback p { margin: 0; color: var(--s4-text-sec); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.s4-cross-fallback code { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .s4-cross-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
 .s4-cross-actions .s4-btn { text-decoration: none; }
 @media (max-width: 751px) {

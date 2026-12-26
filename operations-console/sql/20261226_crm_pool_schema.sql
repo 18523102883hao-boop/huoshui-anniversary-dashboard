@@ -1,10 +1,11 @@
--- 模块 4 · CRM 客户公海（方案 A 原生轻量实现）增量迁移（2026-12-26）
+-- 模块 4 · CRM 客户公海（方案 A 原生轻量实现）增量迁移（2026-12-26，R1 复审修订）
 -- 安全模式与 marketing_private 一致：
 --   * 独立 schema crm_pool_private（不进入 public，不触碰任何既有业务表/角色/授权）；
 --   * 4 张表：crm_leads（客户主档）/ crm_lead_orders（单次票订单）/ crm_lead_followups（跟进与预约）/ crm_lead_pool_logs（流转审计与批次）；
 --   * 全部表 RLS 开启且零 policy；表/序列权限从 PUBLIC、anon、authenticated、service_role、crm_pool_bff 全部收回；
---   * 角色 crm_pool_bff（NOLOGIN NOINHERIT）仅被授予 7 个 public.crm_pool_* SECURITY DEFINER RPC 的 EXECUTE；
---   * 服务端 BFF 为第一道权限/脱敏/规则执行点，数据库 RPC 以事务、约束、条件更新、advisory lock 做第二道强校验；
+--   * 角色 crm_pool_bff（NOLOGIN NOINHERIT）仅被授予 12 个 public.crm_pool_* SECURITY DEFINER RPC 的 EXECUTE；
+--   * 权限切片、部门隔离、硬脱敏与受控枚举由 BFF 第一道执行，数据库 RPC 以事务、约束、条件更新、统一键 advisory lock 做第二道强校验；
+--   * 时间边界全部使用固定 UTC 时长（interval '24 hours' / '72 hours' / '168 hours'），不随会话时区/夏令时漂移；
 --   * 冗余表不含任何真实客户数据；所有验证仅使用合成号段。
 -- 幂等：可重复执行；末尾 NOTIFY pgrst 重载 schema 缓存。执行前请先备份（pg_dump 覆盖 crm_pool_private/相关对象）。
 
@@ -25,7 +26,54 @@ ALTER ROLE crm_pool_bff NOLOGIN NOINHERIT;
 GRANT crm_pool_bff TO authenticator;
 GRANT USAGE ON SCHEMA public TO crm_pool_bff;
 
--- 2. 4 张表
+-- 2. 私有辅助函数（仅 SECURITY DEFINER RPC 内部调用；先建后用于数据清洗）
+CREATE OR REPLACE FUNCTION crm_pool_private.crm_fail(p_code text)
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $fn$
+BEGIN
+  RAISE EXCEPTION 'CRM_POOL:%', p_code USING ERRCODE = 'P0001';
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION crm_pool_private.new_id(p_prefix text)
+RETURNS text
+LANGUAGE sql
+VOLATILE
+SET search_path = pg_catalog
+AS $fn$
+  SELECT left(coalesce(p_prefix, 'id'), 12) || '_' || md5(random()::text || clock_timestamp()::text || pg_backend_pid()::text || coalesce(p_prefix, ''));
+$fn$;
+
+-- 来源渠道 / 票种受控白名单：未知自由文本一律归一为「其他」，杜绝姓名/手机号随自由文本进入公海 DTO
+CREATE OR REPLACE FUNCTION crm_pool_private.sanitize_source(p_value text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog
+AS $fn$
+  SELECT CASE
+    WHEN btrim(coalesce(p_value, '')) = '' THEN ''
+    WHEN btrim(p_value) IN ('排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他') THEN btrim(p_value)
+    ELSE '其他'
+  END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION crm_pool_private.sanitize_ticket(p_value text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog
+AS $fn$
+  SELECT CASE
+    WHEN btrim(coalesce(p_value, '')) = '' THEN ''
+    WHEN btrim(p_value) IN ('成人单次票', '亲子单次票', '儿童单次票', '其他') THEN btrim(p_value)
+    ELSE '其他'
+  END;
+$fn$;
+
+-- 3. 4 张表
 CREATE TABLE IF NOT EXISTS crm_pool_private.crm_leads (
   seq bigserial,
   id text PRIMARY KEY CHECK (length(btrim(id)) BETWEEN 1 AND 80),
@@ -37,6 +85,7 @@ CREATE TABLE IF NOT EXISTS crm_pool_private.crm_leads (
   pool_status text NOT NULL DEFAULT 'pool' CHECK (pool_status IN ('pool', 'claimed', 'converted', 'invalid_stopped')),
   owner_id text NOT NULL DEFAULT '' CHECK (length(owner_id) <= 80),
   owner_name text NOT NULL DEFAULT '' CHECK (length(owner_name) <= 80),
+  department text NOT NULL DEFAULT '' CHECK (length(department) <= 20),
   claimed_at timestamptz,
   first_followup_at timestamptz,
   last_followup_at timestamptz,
@@ -52,6 +101,7 @@ CREATE TABLE IF NOT EXISTS crm_pool_private.crm_leads (
   unfreeze_at timestamptz,
   last_pool_reason text NOT NULL DEFAULT '' CHECK (length(last_pool_reason) <= 160),
   import_batch_id text NOT NULL DEFAULT '' CHECK (length(import_batch_id) <= 64),
+  is_synthetic boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT crm_leads_status_owner_check CHECK (
@@ -61,9 +111,13 @@ CREATE TABLE IF NOT EXISTS crm_pool_private.crm_leads (
   CONSTRAINT crm_leads_claim_times_check CHECK (pool_status <> 'claimed' OR claimed_at IS NOT NULL),
   CONSTRAINT crm_leads_import_batch_status_check CHECK (import_batch_id = '' OR pool_status IN ('pool', 'claimed', 'converted', 'invalid_stopped'))
 );
+ALTER TABLE crm_pool_private.crm_leads
+  ADD COLUMN IF NOT EXISTS department text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS is_synthetic boolean NOT NULL DEFAULT true;
 CREATE INDEX IF NOT EXISTS crm_leads_owner_status_idx ON crm_pool_private.crm_leads (owner_id, pool_status);
 CREATE INDEX IF NOT EXISTS crm_leads_status_cooldown_idx ON crm_pool_private.crm_leads (pool_status, cooldown_until);
 CREATE INDEX IF NOT EXISTS crm_leads_batch_idx ON crm_pool_private.crm_leads (import_batch_id);
+CREATE INDEX IF NOT EXISTS crm_leads_department_status_idx ON crm_pool_private.crm_leads (department, pool_status, last_visit_at DESC);
 
 CREATE TABLE IF NOT EXISTS crm_pool_private.crm_lead_orders (
   seq bigserial,
@@ -119,7 +173,53 @@ CREATE TABLE IF NOT EXISTS crm_pool_private.crm_lead_pool_logs (
 CREATE INDEX IF NOT EXISTS crm_lead_pool_logs_lead_idx ON crm_pool_private.crm_lead_pool_logs (lead_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS crm_lead_pool_logs_batch_idx ON crm_pool_private.crm_lead_pool_logs (batch_id, action);
 
--- 3. RLS 默认 deny + 表/序列权限全部收回
+-- 3.1 既有数据清洗 + 受控枚举/部门约束（升级旧版迁移时也保证满足白名单）
+UPDATE crm_pool_private.crm_leads
+SET source_channel = crm_pool_private.sanitize_source(source_channel)
+WHERE source_channel IS DISTINCT FROM crm_pool_private.sanitize_source(source_channel);
+UPDATE crm_pool_private.crm_leads
+SET ticket_types = coalesce((
+  SELECT jsonb_agg(DISTINCT crm_pool_private.sanitize_ticket(x))
+  FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(ticket_types) = 'array' THEN ticket_types ELSE '[]'::jsonb END) AS x
+  WHERE crm_pool_private.sanitize_ticket(x) <> ''
+), '[]'::jsonb)
+WHERE NOT (ticket_types <@ '["成人单次票","亲子单次票","儿童单次票","其他"]'::jsonb);
+UPDATE crm_pool_private.crm_lead_orders
+SET ticket_type = crm_pool_private.sanitize_ticket(ticket_type)
+WHERE ticket_type IS DISTINCT FROM crm_pool_private.sanitize_ticket(ticket_type);
+UPDATE crm_pool_private.crm_lead_orders
+SET source = crm_pool_private.sanitize_source(source)
+WHERE source IS DISTINCT FROM crm_pool_private.sanitize_source(source);
+UPDATE crm_pool_private.crm_leads
+SET department = CASE WHEN pool_status = 'pool' THEN '' WHEN department IN ('huiji', 'yongxun', 'admin') THEN department ELSE 'admin' END
+WHERE (pool_status = 'pool' AND department <> '') OR (pool_status <> 'pool' AND department NOT IN ('huiji', 'yongxun', 'admin'));
+
+DO $constraints$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_leads_source_enum_check') THEN
+    ALTER TABLE crm_pool_private.crm_leads ADD CONSTRAINT crm_leads_source_enum_check
+      CHECK (source_channel IN ('', '排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_leads_ticket_enum_check') THEN
+    ALTER TABLE crm_pool_private.crm_leads ADD CONSTRAINT crm_leads_ticket_enum_check
+      CHECK (jsonb_typeof(ticket_types) = 'array' AND ticket_types <@ '["成人单次票","亲子单次票","儿童单次票","其他"]'::jsonb);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_leads_department_enum_check') THEN
+    ALTER TABLE crm_pool_private.crm_leads ADD CONSTRAINT crm_leads_department_enum_check
+      CHECK (department IN ('', 'huiji', 'yongxun', 'admin'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_lead_orders_ticket_enum_check') THEN
+    ALTER TABLE crm_pool_private.crm_lead_orders ADD CONSTRAINT crm_lead_orders_ticket_enum_check
+      CHECK (ticket_type IN ('', '成人单次票', '亲子单次票', '儿童单次票', '其他'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_lead_orders_source_enum_check') THEN
+    ALTER TABLE crm_pool_private.crm_lead_orders ADD CONSTRAINT crm_lead_orders_source_enum_check
+      CHECK (source IN ('', '排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他'));
+  END IF;
+END
+$constraints$;
+
+-- 3.2 RLS 默认 deny + 表/序列权限全部收回
 ALTER TABLE crm_pool_private.crm_leads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_pool_private.crm_lead_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_pool_private.crm_lead_followups ENABLE ROW LEVEL SECURITY;
@@ -130,34 +230,20 @@ REVOKE ALL ON TABLE
   crm_pool_private.crm_lead_followups, crm_pool_private.crm_lead_pool_logs
 FROM PUBLIC, anon, authenticated, service_role, crm_pool_bff;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA crm_pool_private FROM PUBLIC, anon, authenticated, service_role, crm_pool_bff;
-
--- 4. 私有辅助函数（仅 SECURITY DEFINER RPC 内部调用）
-CREATE OR REPLACE FUNCTION crm_pool_private.crm_fail(p_code text)
-RETURNS void
-LANGUAGE plpgsql
-SET search_path = pg_catalog
-AS $fn$
-BEGIN
-  RAISE EXCEPTION 'CRM_POOL:%', p_code USING ERRCODE = 'P0001';
-END
-$fn$;
-
-CREATE OR REPLACE FUNCTION crm_pool_private.new_id(p_prefix text)
-RETURNS text
-LANGUAGE sql
-VOLATILE
-SET search_path = pg_catalog
-AS $fn$
-  SELECT left(coalesce(p_prefix, 'id'), 12) || '_' || md5(random()::text || clock_timestamp()::text || pg_backend_pid()::text || coalesce(p_prefix, ''));
-$fn$;
-
-REVOKE ALL ON FUNCTION crm_pool_private.crm_fail(text), crm_pool_private.new_id(text)
+REVOKE ALL ON FUNCTION
+  crm_pool_private.crm_fail(text), crm_pool_private.new_id(text),
+  crm_pool_private.sanitize_source(text), crm_pool_private.sanitize_ticket(text)
 FROM PUBLIC, anon, authenticated, service_role, crm_pool_bff;
 
--- 5. 对外最小权限 RPC（public schema；SECURITY DEFINER + 固定 search_path = pg_catalog）
+-- 兼容旧版签名：删除已废弃/变更签名的公开 RPC（幂等）
+DROP FUNCTION IF EXISTS public.crm_pool_list(text);
+DROP FUNCTION IF EXISTS public.crm_pool_claim(text, text, text, timestamptz);
+DROP FUNCTION IF EXISTS public.crm_pool_recycle(timestamptz);
 
--- 5.1 列表（仅 BFF 调用；BFF 负责按角色切片、硬脱敏与字段白名单）
-CREATE OR REPLACE FUNCTION public.crm_pool_list(p_resource text)
+-- 4. 对外最小权限 RPC（public schema；SECURITY DEFINER + 固定 search_path = pg_catalog）
+
+-- 4.1 服务端分页/筛选列表（BFF 强制 pageSize<=50；返回脱敏筛选所需原始行由 BFF 统一映射 DTO）
+CREATE OR REPLACE FUNCTION public.crm_pool_list_page(p_query jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -165,26 +251,257 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $fn$
 DECLARE
-  v_resource text := lower(btrim(coalesce(p_resource, '')));
-  v_rows jsonb;
+  v_q jsonb := coalesce(p_query, '{}'::jsonb);
+  v_status text := lower(btrim(coalesce(v_q->>'status', 'pool')));
+  v_source text := btrim(coalesce(v_q->>'source', ''));
+  v_search text := btrim(coalesce(v_q->>'search', ''));
+  v_owner text := btrim(coalesce(v_q->>'ownerId', ''));
+  v_dept text := btrim(coalesce(v_q->>'department', ''));
+  v_actor text := btrim(coalesce(v_q->>'actorId', ''));
+  v_now timestamptz := coalesce(nullif(btrim(coalesce(v_q->>'now', '')), '')::timestamptz, now());
+  v_page integer := greatest(1, coalesce((v_q->>'page')::integer, 1));
+  v_size integer := least(100, greatest(1, coalesce((v_q->>'pageSize')::integer, 30)));
+  v_pattern text;
+  v_total bigint;
+  v_items jsonb;
 BEGIN
-  IF v_resource = 'leads' THEN
-    SELECT coalesce(jsonb_agg(to_jsonb(t) - 'seq' ORDER BY t.seq), '[]'::jsonb) INTO v_rows FROM crm_pool_private.crm_leads t;
-  ELSIF v_resource = 'orders' THEN
-    SELECT coalesce(jsonb_agg(to_jsonb(t) - 'seq' ORDER BY t.seq), '[]'::jsonb) INTO v_rows FROM crm_pool_private.crm_lead_orders t;
-  ELSIF v_resource = 'followups' THEN
-    SELECT coalesce(jsonb_agg(to_jsonb(t) - 'seq' ORDER BY t.seq), '[]'::jsonb) INTO v_rows FROM crm_pool_private.crm_lead_followups t;
-  ELSIF v_resource = 'logs' THEN
-    SELECT coalesce(jsonb_agg(to_jsonb(t) - 'seq' ORDER BY t.seq), '[]'::jsonb) INTO v_rows FROM crm_pool_private.crm_lead_pool_logs t;
-  ELSE
+  IF v_status NOT IN ('pool', 'claimed', 'converted', 'invalid_stopped', 'active', 'all') THEN
     PERFORM crm_pool_private.crm_fail('INVALID_RESOURCE');
   END IF;
-  RETURN v_rows;
+  IF v_search <> '' THEN
+    v_pattern := '%' || replace(replace(replace(v_search, '!', '!!'), '%', '!%'), '_', '!_') || '%';
+  END IF;
+  WITH filtered AS (
+    SELECT l.*,
+      CASE WHEN v_actor <> '' AND l.pool_status = 'pool' THEN EXISTS (
+        SELECT 1 FROM crm_pool_private.crm_lead_pool_logs lg
+        WHERE lg.lead_id = l.id AND lg.action IN ('return', 'recycle')
+          AND lg.before_owner_id = v_actor
+          AND lg.created_at > v_now - interval '168 hours'
+      ) ELSE false END AS original_claimer_blocked
+    FROM crm_pool_private.crm_leads l
+    WHERE (CASE
+        WHEN v_status = 'all' THEN true
+        WHEN v_status = 'active' THEN l.pool_status <> 'pool'
+        ELSE l.pool_status = v_status
+      END)
+      AND (v_source = '' OR l.source_channel = v_source)
+      AND (v_owner = '' OR l.owner_id = v_owner)
+      AND (v_dept = '' OR l.department = v_dept)
+      AND (v_pattern IS NULL
+        OR l.phone_masked ILIKE v_pattern ESCAPE '!'
+        OR l.name_masked ILIKE v_pattern ESCAPE '!'
+        OR l.id ILIKE v_pattern ESCAPE '!'
+        OR l.source_channel ILIKE v_pattern ESCAPE '!'
+        OR l.ticket_types::text ILIKE v_pattern ESCAPE '!')
+  ),
+  paged AS (
+    SELECT * FROM filtered
+    ORDER BY (CASE WHEN v_status = 'active' THEN CASE WHEN pool_status = 'claimed' THEN 0 ELSE 1 END ELSE 0 END),
+             last_visit_at DESC NULLS LAST, id ASC
+    LIMIT v_size OFFSET (v_page - 1) * v_size
+  )
+  SELECT
+    (SELECT count(*) FROM filtered),
+    coalesce((
+      SELECT jsonb_agg(to_jsonb(t) - 'seq'
+        ORDER BY (CASE WHEN v_status = 'active' THEN CASE WHEN t.pool_status = 'claimed' THEN 0 ELSE 1 END ELSE 0 END),
+                 t.last_visit_at DESC NULLS LAST, t.id ASC)
+      FROM paged t
+    ), '[]'::jsonb)
+  INTO v_total, v_items;
+  RETURN jsonb_build_object(
+    'items', v_items, 'total', v_total, 'page', v_page, 'pageSize', v_size,
+    'hasMore', (v_page * v_size) < v_total
+  );
 END
 $fn$;
 
--- 5.2 原子乐观锁领取（库容 20 / 双冷却 / 逾期禁领 / 条件更新影响行数=0 即被抢）
-CREATE OR REPLACE FUNCTION public.crm_pool_claim(p_lead_id text, p_actor_id text, p_actor_name text, p_now timestamptz)
+-- 4.2 单条详情（仅返回目标客户 + 其历史跟进 + 原领取人 7 天冷却标记）
+CREATE OR REPLACE FUNCTION public.crm_pool_detail(p_lead_id text, p_actor_id text, p_now timestamptz)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_lead crm_pool_private.crm_leads%ROWTYPE;
+  v_followups jsonb;
+  v_blocked boolean := false;
+  v_actor text := btrim(coalesce(p_actor_id, ''));
+  v_now timestamptz := coalesce(p_now, now());
+BEGIN
+  SELECT * INTO v_lead FROM crm_pool_private.crm_leads WHERE id = btrim(coalesce(p_lead_id, ''));
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('lead', NULL, 'followups', '[]'::jsonb, 'original_claimer_blocked', false);
+  END IF;
+  SELECT coalesce(jsonb_agg(to_jsonb(f) - 'seq' ORDER BY f.created_at DESC, f.id DESC), '[]'::jsonb)
+  INTO v_followups
+  FROM crm_pool_private.crm_lead_followups f WHERE f.lead_id = v_lead.id;
+  IF v_lead.pool_status = 'pool' AND v_actor <> '' THEN
+    SELECT EXISTS (
+      SELECT 1 FROM crm_pool_private.crm_lead_pool_logs lg
+      WHERE lg.lead_id = v_lead.id AND lg.action IN ('return', 'recycle')
+        AND lg.before_owner_id = v_actor AND lg.created_at > v_now - interval '168 hours'
+    ) INTO v_blocked;
+  END IF;
+  RETURN jsonb_build_object(
+    'lead', to_jsonb(v_lead) - 'seq', 'followups', v_followups, 'original_claimer_blocked', v_blocked
+  );
+END
+$fn$;
+
+-- 4.3 轻量聚合看板（当前周期与累计口径分离；按部门/可信员工目录过滤；不返回全表/全日志）
+CREATE OR REPLACE FUNCTION public.crm_pool_aggregate(p_args jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_args jsonb := coalesce(p_args, '{}'::jsonb);
+  v_dept text := btrim(coalesce(v_args->>'department', ''));
+  v_now timestamptz := coalesce(nullif(btrim(coalesce(v_args->>'now', '')), '')::timestamptz, now());
+  v_owner_ids text[];
+  v_result jsonb;
+BEGIN
+  IF v_args ? 'ownerIds' AND jsonb_typeof(v_args->'ownerIds') = 'array' THEN
+    SELECT coalesce(array_agg(x), ARRAY[]::text[]) INTO v_owner_ids
+    FROM jsonb_array_elements_text(v_args->'ownerIds') AS x;
+  ELSE
+    v_owner_ids := NULL;
+  END IF;
+  WITH scoped_leads AS (
+    SELECT l.* FROM crm_pool_private.crm_leads l
+    WHERE v_dept = '' OR l.pool_status = 'pool' OR l.department = v_dept
+  ),
+  scoped_logs AS (
+    SELECT lg.* FROM crm_pool_private.crm_lead_pool_logs lg
+    WHERE lg.action IN ('import_batch', 'rollback_batch')
+       OR v_owner_ids IS NULL
+       OR lg.before_owner_id = ANY(v_owner_ids)
+       OR lg.after_owner_id = ANY(v_owner_ids)
+       OR lg.actor_id = ANY(v_owner_ids)
+  ),
+  scoped_followups AS (
+    SELECT f.* FROM crm_pool_private.crm_lead_followups f WHERE f.lead_id IN (SELECT id FROM scoped_leads)
+  ),
+  owner_ids AS (
+    SELECT owner_id AS id FROM scoped_leads WHERE owner_id <> '' AND owner_id <> 'system'
+    UNION
+    SELECT before_owner_id FROM scoped_logs WHERE before_owner_id <> '' AND before_owner_id <> 'system'
+    UNION
+    SELECT after_owner_id FROM scoped_logs WHERE after_owner_id <> '' AND after_owner_id <> 'system'
+    UNION
+    SELECT actor_id FROM scoped_logs WHERE actor_id <> '' AND actor_id <> 'system'
+  ),
+  owner_rows AS (
+    SELECT
+      i.id AS owner_id,
+      coalesce((
+        SELECT max(x) FROM (
+          SELECT l.owner_name AS x FROM scoped_leads l WHERE l.owner_id = i.id
+          UNION ALL
+          SELECT lg.actor_name AS x FROM scoped_logs lg WHERE lg.actor_id = i.id
+        ) s WHERE btrim(coalesce(x, '')) <> ''
+      ), i.id) AS owner_name,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'claim' AND lg.after_owner_id = i.id) AS claimed_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action IN ('return', 'recycle', 'admin_return') AND lg.before_owner_id = i.id) AS returned_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'recycle' AND lg.before_owner_id = i.id) AS recycled_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'admin_return' AND lg.before_owner_id = i.id) AS admin_returned_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'transfer' AND lg.before_owner_id = i.id) AS transferred_out_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'convert' AND lg.before_owner_id = i.id) AS converted_events,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id = i.id AND l.pool_status = 'claimed') AS holding,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id = i.id AND l.pool_status = 'converted') AS converted_total,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id = i.id AND l.pool_status IN ('claimed', 'converted') AND l.intent_level IN ('high', 'medium')) AS intent_total,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id = i.id AND l.pool_status IN ('claimed', 'converted') AND l.appointment_at IS NOT NULL) AS appointment_total,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id = i.id AND l.pool_status = 'claimed' AND (
+        (l.first_followup_at IS NULL AND l.claimed_at <= v_now - interval '24 hours')
+        OR (l.first_followup_at IS NOT NULL AND coalesce(l.last_followup_at, l.first_followup_at) <= v_now - interval '168 hours')
+      )) AS overdue_total,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id = i.id AND l.claimed_at IS NOT NULL
+        AND l.first_followup_at IS NOT NULL AND l.first_followup_at >= l.claimed_at
+        AND l.first_followup_at < l.claimed_at + interval '24 hours') AS first_followup_24h
+    FROM owner_ids i
+  ),
+  totals AS (
+    SELECT
+      (SELECT count(*) FROM scoped_leads) AS leads_total,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status = 'pool') AS pool_remaining,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status = 'pool' AND l.cooldown_until IS NOT NULL AND l.cooldown_until > v_now) AS pool_cooldown,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status = 'claimed') AS held,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status = 'converted') AS converted,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status = 'invalid_stopped') AS invalid_stopped,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status = 'claimed' AND (
+        (l.first_followup_at IS NULL AND l.claimed_at <= v_now - interval '24 hours')
+        OR (l.first_followup_at IS NOT NULL AND coalesce(l.last_followup_at, l.first_followup_at) <= v_now - interval '168 hours')
+      )) AS overdue,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status IN ('claimed', 'converted') AND l.appointment_at IS NOT NULL) AS appointment,
+      (SELECT count(*) FROM scoped_leads l WHERE l.pool_status IN ('claimed', 'converted') AND l.intent_level IN ('high', 'medium')) AS intent,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'claim') AS claimed_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action IN ('return', 'recycle', 'admin_return')) AS returned_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'recycle') AS recycled_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'admin_return') AS admin_returned_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'transfer') AS transferred_total,
+      (SELECT count(*) FROM scoped_logs lg WHERE lg.action = 'convert') AS converted_events,
+      (SELECT count(*) FROM scoped_leads l WHERE l.owner_id <> '' AND l.claimed_at IS NOT NULL
+        AND l.first_followup_at IS NOT NULL AND l.first_followup_at >= l.claimed_at
+        AND l.first_followup_at < l.claimed_at + interval '24 hours') AS first_followup_24h,
+      (SELECT count(*) FROM scoped_followups) AS followups_total
+  )
+  SELECT jsonb_build_object(
+    'generated_at', v_now,
+    'totals', jsonb_build_object(
+      'leads_total', t.leads_total, 'pool_remaining', t.pool_remaining, 'pool_cooldown', t.pool_cooldown,
+      'held', t.held, 'holding', t.held, 'converted', t.converted, 'invalid_stopped', t.invalid_stopped,
+      'overdue', t.overdue, 'appointment', t.appointment, 'intent', t.intent,
+      'claimed_total', t.claimed_total, 'returned_total', t.returned_total,
+      'recycled_total', t.recycled_total, 'admin_returned_total', t.admin_returned_total,
+      'transferred_total', t.transferred_total, 'converted_events', t.converted_events,
+      'first_followup_24h', t.first_followup_24h, 'followups_total', t.followups_total
+    ),
+    'funnel', jsonb_build_object(
+      'current_cycle', jsonb_build_object(
+        'held', t.held, 'first_followup_24h', t.first_followup_24h, 'intent', t.intent,
+        'appointment', t.appointment, 'converted', t.converted, 'overdue', t.overdue
+      ),
+      'cumulative', jsonb_build_object(
+        'claimed_total', t.claimed_total, 'returned_total', t.returned_total,
+        'recycled_total', t.recycled_total, 'admin_returned_total', t.admin_returned_total,
+        'transferred_total', t.transferred_total, 'converted_events', t.converted_events,
+        'followups_total', t.followups_total
+      )
+    ),
+    'owners', coalesce((
+      SELECT jsonb_agg(to_jsonb(o) ORDER BY o.claimed_total DESC, o.owner_id ASC)
+      FROM (
+        SELECT owner_id, owner_name, claimed_total, first_followup_24h, intent_total, appointment_total,
+               converted_total, converted_events, returned_total, recycled_total, admin_returned_total,
+               transferred_out_total, overdue_total, holding
+        FROM owner_rows
+        WHERE v_owner_ids IS NULL OR owner_id = ANY(v_owner_ids)
+      ) o
+    ), '[]'::jsonb),
+    'batches', coalesce((
+      SELECT jsonb_agg(to_jsonb(b) - 'seq' ORDER BY b.created_at DESC)
+      FROM (
+        SELECT seq, batch_id, action, actor_name, detail, created_at
+        FROM scoped_logs
+        WHERE action IN ('import_batch', 'rollback_batch')
+        ORDER BY created_at DESC LIMIT 50
+      ) b
+    ), '[]'::jsonb),
+    'active_total', (SELECT count(*) FROM scoped_leads l WHERE l.pool_status <> 'pool')
+  ) INTO v_result
+  FROM totals t;
+  RETURN v_result;
+END
+$fn$;
+
+-- 4.4 原子乐观锁领取（库容 20 / 双冷却 / 逾期禁领 / 部门落库；统一目标归属人 advisory lock 先于客户行锁）
+CREATE OR REPLACE FUNCTION public.crm_pool_claim(p_lead_id text, p_actor_id text, p_actor_name text, p_department text, p_now timestamptz)
 RETURNS jsonb
 LANGUAGE plpgsql
 VOLATILE
@@ -197,13 +514,17 @@ DECLARE
   v_actor text := btrim(coalesce(p_actor_id, ''));
   v_name text := btrim(coalesce(p_actor_name, p_actor_id, ''));
   v_lead_id text := btrim(coalesce(p_lead_id, ''));
+  v_dept text := btrim(coalesce(p_department, ''));
   v_count integer;
 BEGIN
   IF v_actor = '' OR length(v_actor) > 80 THEN
     PERFORM crm_pool_private.crm_fail('INVALID_ACTOR');
   END IF;
-  -- 同一操作者串行化：保证“库容 20 / 逾期禁领”检查与领取原子一致
-  PERFORM pg_advisory_xact_lock(hashtext('crm_pool_claim_actor:' || v_actor));
+  IF v_dept NOT IN ('huiji', 'yongxun', 'admin') THEN
+    PERFORM crm_pool_private.crm_fail('DEPARTMENT_UNMAPPED');
+  END IF;
+  -- 所有增加库容的入口统一使用目标归属人键：先锁归属人，再锁客户行（固定顺序避免死锁）
+  PERFORM pg_advisory_xact_lock(hashtext('crm_pool_capacity:' || v_actor));
   SELECT * INTO v_lead FROM crm_pool_private.crm_leads WHERE id = v_lead_id FOR UPDATE;
   IF NOT FOUND THEN
     PERFORM crm_pool_private.crm_fail('LEAD_NOT_FOUND');
@@ -221,7 +542,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM crm_pool_private.crm_lead_pool_logs l
     WHERE l.lead_id = v_lead.id AND l.action IN ('return', 'recycle')
-      AND l.before_owner_id = v_actor AND l.created_at > v_now - interval '7 days'
+      AND l.before_owner_id = v_actor AND l.created_at > v_now - interval '168 hours'
   ) THEN
     PERFORM crm_pool_private.crm_fail('COOLDOWN_ACTIVE');
   END IF;
@@ -234,13 +555,13 @@ BEGIN
     SELECT 1 FROM crm_pool_private.crm_leads x
     WHERE x.owner_id = v_actor AND x.pool_status = 'claimed' AND (
       (x.first_followup_at IS NULL AND x.claimed_at <= v_now - interval '24 hours')
-      OR (x.first_followup_at IS NOT NULL AND coalesce(x.last_followup_at, x.first_followup_at) <= v_now - interval '7 days')
+      OR (x.first_followup_at IS NOT NULL AND coalesce(x.last_followup_at, x.first_followup_at) <= v_now - interval '168 hours')
     )
   ) THEN
     PERFORM crm_pool_private.crm_fail('OVERDUE_CLAIM_BLOCKED');
   END IF;
   UPDATE crm_pool_private.crm_leads SET
-    pool_status = 'claimed', owner_id = v_actor, owner_name = v_name, claimed_at = v_now,
+    pool_status = 'claimed', owner_id = v_actor, owner_name = v_name, department = v_dept, claimed_at = v_now,
     first_followup_at = NULL, last_followup_at = NULL, next_followup_at = NULL,
     appointment_at = NULL, appointment_note = '', intent_level = '',
     cooldown_until = NULL, frozen_reason = '', unfreeze_at = NULL, last_pool_reason = '', updated_at = v_now
@@ -262,7 +583,7 @@ BEGIN
 END
 $fn$;
 
--- 5.3 新建跟进/预约（仅当前归属人；空号/明确拒联自动转 invalid_stopped 并写审计）
+-- 4.5 新建跟进/预约（仅当前归属人；空号/明确拒联自动转 invalid_stopped 并写审计；预约 result 统一 NULL）
 CREATE OR REPLACE FUNCTION public.crm_pool_followup(p_payload jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -368,7 +689,8 @@ BEGIN
 END
 $fn$;
 
--- 5.4 状态流转（return / stop / convert / transfer / admin_return）
+-- 4.6 状态流转（return / stop / convert / transfer / admin_return）
+-- 转交与领取共用目标归属人 advisory lock，且先锁归属人再锁客户行（固定顺序）；审计摘要与内存统一为 160 字。
 CREATE OR REPLACE FUNCTION public.crm_pool_action(p_action text, p_payload jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -386,6 +708,7 @@ DECLARE
   v_note text := left(btrim(coalesce(v_p->>'note', '')), 500);
   v_target text := btrim(coalesce(v_p->>'toOwnerId', ''));
   v_target_name text := btrim(coalesce(v_p->>'toOwnerName', v_p->>'toOwnerId', ''));
+  v_target_dept text := btrim(coalesce(v_p->>'toOwnerDepartment', ''));
   v_now timestamptz := coalesce(nullif(btrim(coalesce(v_p->>'now', '')), '')::timestamptz, now());
   v_lead crm_pool_private.crm_leads%ROWTYPE;
   v_prev text;
@@ -396,6 +719,10 @@ BEGIN
   END IF;
   IF v_action NOT IN ('return', 'stop', 'convert', 'transfer', 'admin_return') THEN
     PERFORM crm_pool_private.crm_fail('INVALID_ACTION');
+  END IF;
+  -- 固定加锁顺序：转交先锁目标归属人容量锁，再锁客户行（与 crm_pool_claim / 批量转交一致）
+  IF v_action = 'transfer' AND v_target <> '' THEN
+    PERFORM pg_advisory_xact_lock(hashtext('crm_pool_capacity:' || v_target));
   END IF;
   SELECT * INTO v_lead FROM crm_pool_private.crm_leads WHERE id = v_lead_id FOR UPDATE;
   IF NOT FOUND THEN
@@ -408,9 +735,10 @@ BEGIN
     IF v_lead.pool_status <> 'claimed' THEN PERFORM crm_pool_private.crm_fail('LEAD_NOT_ACTIVE'); END IF;
     IF v_reason NOT IN ('暂无意向', '未接通', '预算不符', '其他') THEN PERFORM crm_pool_private.crm_fail('INVALID_REASON'); END IF;
     UPDATE crm_pool_private.crm_leads SET
-      pool_status = 'pool', owner_id = '', owner_name = '', claimed_at = NULL, first_followup_at = NULL, last_followup_at = NULL,
-      next_followup_at = NULL, appointment_at = NULL, appointment_note = '', intent_level = '',
-      cooldown_until = v_now + interval '3 days', last_pool_reason = v_reason, frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
+      pool_status = 'pool', owner_id = '', owner_name = '', department = '', claimed_at = NULL,
+      first_followup_at = NULL, last_followup_at = NULL, next_followup_at = NULL,
+      appointment_at = NULL, appointment_note = '', intent_level = '',
+      cooldown_until = v_now + interval '72 hours', last_pool_reason = v_reason, frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
     WHERE id = v_lead.id;
     INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, before_owner_id, after_owner_id, actor_id, actor_name, reason, created_at)
     VALUES (crm_pool_private.new_id('cplog'), v_lead.id, 'return', v_prev, '', v_actor, v_actor_name, v_reason, v_now);
@@ -436,10 +764,14 @@ BEGIN
     IF v_lead.pool_status <> 'claimed' THEN PERFORM crm_pool_private.crm_fail('LEAD_NOT_ACTIVE'); END IF;
     IF v_target = '' THEN PERFORM crm_pool_private.crm_fail('INVALID_TARGET_OWNER'); END IF;
     IF v_target = v_lead.owner_id THEN PERFORM crm_pool_private.crm_fail('TRANSFER_TO_SELF'); END IF;
+    IF v_target_dept NOT IN ('huiji', 'yongxun', 'admin') THEN
+      PERFORM crm_pool_private.crm_fail('INVALID_TARGET_OWNER');
+    END IF;
     SELECT count(*) INTO v_count FROM crm_pool_private.crm_leads x WHERE x.owner_id = v_target AND x.pool_status = 'claimed';
     IF v_count >= 20 THEN PERFORM crm_pool_private.crm_fail('CAPACITY_LIMIT_REACHED'); END IF;
     UPDATE crm_pool_private.crm_leads SET
       owner_id = v_target, owner_name = coalesce(nullif(v_target_name, ''), v_target),
+      department = v_target_dept,
       claimed_at = v_now, first_followup_at = NULL, last_followup_at = NULL, next_followup_at = NULL, intent_level = '', updated_at = v_now
     WHERE id = v_lead.id;
     INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, before_owner_id, after_owner_id, actor_id, actor_name, reason, detail, created_at)
@@ -447,9 +779,10 @@ BEGIN
   ELSIF v_action = 'admin_return' THEN
     IF v_lead.pool_status <> 'claimed' THEN PERFORM crm_pool_private.crm_fail('LEAD_NOT_ACTIVE'); END IF;
     UPDATE crm_pool_private.crm_leads SET
-      pool_status = 'pool', owner_id = '', owner_name = '', claimed_at = NULL, first_followup_at = NULL, last_followup_at = NULL,
-      next_followup_at = NULL, appointment_at = NULL, appointment_note = '', intent_level = '',
-      cooldown_until = NULL, last_pool_reason = coalesce(nullif(v_reason, ''), '主管回池'), frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
+      pool_status = 'pool', owner_id = '', owner_name = '', department = '', claimed_at = NULL,
+      first_followup_at = NULL, last_followup_at = NULL, next_followup_at = NULL,
+      appointment_at = NULL, appointment_note = '', intent_level = '',
+      cooldown_until = NULL, last_pool_reason = left(coalesce(nullif(v_reason, ''), '主管回池'), 160), frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
     WHERE id = v_lead.id;
     INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, before_owner_id, after_owner_id, actor_id, actor_name, reason, detail, created_at)
     VALUES (crm_pool_private.new_id('cplog'), v_lead.id, 'admin_return', v_prev, '', v_actor, v_actor_name, '主管回池', jsonb_build_object('note', v_note), v_now);
@@ -459,8 +792,8 @@ BEGIN
 END
 $fn$;
 
--- 5.5 自动回收（幂等可调度：领取 24h 未首跟 或 连续 7 天无新跟进；写 system_* 日志、保留历史、触发全局 3 天冷却与原领取人 7 天限制）
-CREATE OR REPLACE FUNCTION public.crm_pool_recycle(p_now timestamptz)
+-- 4.7 自动回收（幂等可调度；p_department 非空时仅回收本部门客户；固定 UTC 小时边界）
+CREATE OR REPLACE FUNCTION public.crm_pool_recycle(p_now timestamptz, p_department text DEFAULT '')
 RETURNS jsonb
 LANGUAGE plpgsql
 VOLATILE
@@ -469,25 +802,32 @@ SET search_path = pg_catalog
 AS $fn$
 DECLARE
   v_now timestamptz := coalesce(p_now, now());
+  v_dept text := btrim(coalesce(p_department, ''));
   v_lead crm_pool_private.crm_leads%ROWTYPE;
   v_kind text;
   v_prev text;
   v_count integer := 0;
   v_ids jsonb := '[]'::jsonb;
 BEGIN
+  IF v_dept NOT IN ('', 'huiji', 'yongxun', 'admin') THEN
+    PERFORM crm_pool_private.crm_fail('INVALID_ACTOR');
+  END IF;
   FOR v_lead IN
     SELECT * FROM crm_pool_private.crm_leads l
-    WHERE l.pool_status = 'claimed' AND (
-      (l.first_followup_at IS NULL AND l.claimed_at <= v_now - interval '24 hours')
-      OR (l.first_followup_at IS NOT NULL AND coalesce(l.last_followup_at, l.first_followup_at) <= v_now - interval '7 days')
-    ) ORDER BY l.id FOR UPDATE
+    WHERE l.pool_status = 'claimed'
+      AND (v_dept = '' OR l.department = v_dept)
+      AND (
+        (l.first_followup_at IS NULL AND l.claimed_at <= v_now - interval '24 hours')
+        OR (l.first_followup_at IS NOT NULL AND coalesce(l.last_followup_at, l.first_followup_at) <= v_now - interval '168 hours')
+      ) ORDER BY l.id FOR UPDATE
   LOOP
     v_kind := CASE WHEN v_lead.first_followup_at IS NULL THEN 'system_no_first_followup_24h' ELSE 'system_no_followup_7d' END;
     v_prev := v_lead.owner_id;
     UPDATE crm_pool_private.crm_leads SET
-      pool_status = 'pool', owner_id = '', owner_name = '', claimed_at = NULL, first_followup_at = NULL, last_followup_at = NULL,
-      next_followup_at = NULL, appointment_at = NULL, appointment_note = '', intent_level = '',
-      cooldown_until = v_now + interval '3 days', last_pool_reason = v_kind, frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
+      pool_status = 'pool', owner_id = '', owner_name = '', department = '', claimed_at = NULL,
+      first_followup_at = NULL, last_followup_at = NULL, next_followup_at = NULL,
+      appointment_at = NULL, appointment_note = '', intent_level = '',
+      cooldown_until = v_now + interval '72 hours', last_pool_reason = v_kind, frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
     WHERE id = v_lead.id;
     INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, before_owner_id, after_owner_id, actor_id, actor_name, reason, created_at)
     VALUES (crm_pool_private.new_id('cplog'), v_lead.id, 'recycle', v_prev, '', 'system', 'system', v_kind, v_now);
@@ -498,7 +838,7 @@ BEGIN
 END
 $fn$;
 
--- 5.6 批次导入（幂等；整批原子；重复运行 0 新增；已回滚批次禁止复用）
+-- 4.8 批次导入（幂等 + 指纹冲突 409 + 批次内计数对账 + 空批次拒绝 + 受控枚举清洗；整批原子）
 CREATE OR REPLACE FUNCTION public.crm_pool_import_batch(p_batch jsonb, p_actor_id text, p_actor_name text, p_now timestamptz)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -510,6 +850,8 @@ DECLARE
   v_b jsonb := coalesce(p_batch, '{}'::jsonb);
   v_batch_id text := btrim(coalesce(v_b->>'batchId', ''));
   v_source text := left(btrim(coalesce(v_b->>'sourceName', '')), 200);
+  v_fixture text := left(btrim(coalesce(v_b->>'fixtureId', '')), 80);
+  v_fingerprint text := btrim(coalesce(v_b->>'fingerprint', ''));
   v_leads jsonb := coalesce(v_b->'leads', '[]'::jsonb);
   v_now timestamptz := coalesce(p_now, now());
   v_actor text := btrim(coalesce(p_actor_id, ''));
@@ -527,11 +869,22 @@ DECLARE
   v_tickets jsonb;
   v_i integer := 0;
   v_o integer := 0;
+  v_batch_leads integer;
+  v_batch_orders integer;
+  v_leads_before integer;
+  v_orders_before integer;
+  v_leads_after integer;
+  v_orders_after integer;
+  v_summary jsonb;
+  v_stored_fp text;
 BEGIN
   IF v_batch_id !~ '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$' THEN
     PERFORM crm_pool_private.crm_fail('INVALID_BATCH');
   END IF;
-  IF jsonb_typeof(v_leads) <> 'array' OR jsonb_array_length(v_leads) = 0 OR jsonb_array_length(v_leads) > 2000 THEN
+  IF v_fingerprint !~ '^[a-f0-9]{64}$' THEN
+    PERFORM crm_pool_private.crm_fail('INVALID_BATCH');
+  END IF;
+  IF jsonb_typeof(v_leads) <> 'array' THEN
     PERFORM crm_pool_private.crm_fail('INVALID_BATCH');
   END IF;
   PERFORM pg_advisory_xact_lock(hashtext('crm_pool_batch:' || v_batch_id));
@@ -541,8 +894,36 @@ BEGIN
   END IF;
   SELECT to_jsonb(l) - 'seq' INTO v_log FROM crm_pool_private.crm_lead_pool_logs l WHERE l.action = 'import_batch' AND l.batch_id = v_batch_id LIMIT 1;
   IF v_log IS NOT NULL THEN
-    RETURN jsonb_build_object('idempotent', true, 'insertedLeads', 0, 'insertedOrders', 0, 'batchId', v_batch_id, 'summary', coalesce(v_log->'detail', '{}'::jsonb));
+    v_stored_fp := coalesce(v_log->'detail'->>'fingerprint', '');
+    IF v_stored_fp = '' OR v_stored_fp <> v_fingerprint THEN
+      PERFORM crm_pool_private.crm_fail('BATCH_CONFLICT');
+    END IF;
+    SELECT count(*) INTO v_batch_leads FROM crm_pool_private.crm_leads l WHERE l.import_batch_id = v_batch_id;
+    SELECT count(*) INTO v_batch_orders FROM crm_pool_private.crm_lead_orders o
+      WHERE o.import_batch_id = v_batch_id OR o.lead_id IN (SELECT l.id FROM crm_pool_private.crm_leads l WHERE l.import_batch_id = v_batch_id);
+    SELECT count(*) INTO v_leads_before FROM crm_pool_private.crm_leads;
+    SELECT count(*) INTO v_orders_before FROM crm_pool_private.crm_lead_orders;
+    v_summary := jsonb_build_object(
+      'leads', coalesce((v_log->'detail'->>'leads')::integer, 0),
+      'orders', coalesce((v_log->'detail'->>'orders')::integer, 0),
+      'source', coalesce(v_log->'detail'->>'source', ''),
+      'fixtureId', coalesce(v_log->'detail'->>'fixtureId', '')
+    );
+    RETURN jsonb_build_object(
+      'idempotent', true, 'insertedLeads', 0, 'insertedOrders', 0, 'batchId', v_batch_id,
+      'summary', v_summary, 'fingerprint', v_stored_fp,
+      'batchCounts', jsonb_build_object('leads', v_batch_leads, 'orders', v_batch_orders),
+      'tableCounts', jsonb_build_object('leadsBefore', v_leads_before, 'ordersBefore', v_orders_before, 'leadsAfter', v_leads_before, 'ordersAfter', v_orders_before)
+    );
   END IF;
+  IF jsonb_array_length(v_leads) = 0 THEN
+    PERFORM crm_pool_private.crm_fail('EMPTY_IMPORT_BATCH');
+  END IF;
+  IF jsonb_array_length(v_leads) > 2000 THEN
+    PERFORM crm_pool_private.crm_fail('INVALID_BATCH');
+  END IF;
+  SELECT count(*) INTO v_leads_before FROM crm_pool_private.crm_leads;
+  SELECT count(*) INTO v_orders_before FROM crm_pool_private.crm_lead_orders;
 
   FOR v_lead IN SELECT value FROM jsonb_array_elements(v_leads) LOOP
     v_phone := btrim(coalesce(v_lead->>'phone', ''));
@@ -568,44 +949,88 @@ BEGIN
     END IF;
     SELECT max(coalesce(nullif(o->>'redeemed_at', '')::timestamptz, nullif(o->>'consumed_at', '')::timestamptz))
       INTO v_visit FROM jsonb_array_elements(v_orders) o;
-    SELECT coalesce(jsonb_agg(DISTINCT nullif(btrim(coalesce(o->>'ticket_type', '')), '')), '[]'::jsonb)
-      INTO v_tickets FROM jsonb_array_elements(v_orders) o WHERE nullif(btrim(coalesce(o->>'ticket_type', '')), '') IS NOT NULL;
+    SELECT coalesce(jsonb_agg(DISTINCT crm_pool_private.sanitize_ticket(o->>'ticket_type')), '[]'::jsonb)
+      INTO v_tickets FROM jsonb_array_elements(v_orders) o
+      WHERE crm_pool_private.sanitize_ticket(o->>'ticket_type') <> '';
     INSERT INTO crm_pool_private.crm_leads (
-      id, phone, phone_masked, name, name_masked, source_channel, pool_status, owner_id, owner_name,
-      order_count, last_visit_at, ticket_types, import_batch_id, created_at, updated_at
+      id, phone, phone_masked, name, name_masked, source_channel, pool_status, owner_id, owner_name, department,
+      order_count, last_visit_at, ticket_types, import_batch_id, is_synthetic, created_at, updated_at
     ) VALUES (
       v_lead_id, v_phone, v_phone_masked, v_name, v_name_masked,
-      left(coalesce(nullif(btrim(v_lead->>'source_channel'), ''), nullif(v_source, ''), '模拟导入'), 80),
-      'pool', '', '', jsonb_array_length(v_orders), v_visit, v_tickets, v_batch_id, v_now, v_now
+      coalesce(nullif(crm_pool_private.sanitize_source(v_lead->>'source_channel'), ''), nullif(crm_pool_private.sanitize_source(v_source), ''), '其他'),
+      'pool', '', '', '', jsonb_array_length(v_orders), v_visit, v_tickets, v_batch_id, true, v_now, v_now
     );
     v_i := v_i + 1;
     FOR v_order IN SELECT value FROM jsonb_array_elements(v_orders) LOOP
+      IF btrim(coalesce(v_order->>'order_no', '')) = '' OR btrim(coalesce(v_order->>'dedupe_key', '')) = '' THEN
+        PERFORM crm_pool_private.crm_fail('INVALID_BATCH');
+      END IF;
       INSERT INTO crm_pool_private.crm_lead_orders (
         id, lead_id, phone, order_no, dedupe_key, ticket_type, consumed_at, redeemed_at, source, import_batch_id, created_at
       ) VALUES (
         crm_pool_private.new_id('cpo'), v_lead_id, v_phone,
         left(btrim(coalesce(v_order->>'order_no', '')), 80),
         left(btrim(coalesce(v_order->>'dedupe_key', '')), 120),
-        left(btrim(coalesce(v_order->>'ticket_type', '')), 40),
+        crm_pool_private.sanitize_ticket(v_order->>'ticket_type'),
         nullif(btrim(coalesce(v_order->>'consumed_at', '')), '')::timestamptz,
         nullif(btrim(coalesce(v_order->>'redeemed_at', '')), '')::timestamptz,
-        left(btrim(coalesce(v_order->>'source', '')), 40),
+        crm_pool_private.sanitize_source(v_order->>'source'),
         v_batch_id, v_now
       );
       v_o := v_o + 1;
     END LOOP;
   END LOOP;
 
+  v_summary := jsonb_build_object('leads', v_i, 'orders', v_o, 'source', v_source, 'fixtureId', v_fixture);
   INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, actor_id, actor_name, batch_id, detail, created_at)
   VALUES (
     crm_pool_private.new_id('cplog'), '', 'import_batch', v_actor, v_actor_name, v_batch_id,
-    jsonb_build_object('leads', v_i, 'orders', v_o, 'source', v_source), v_now
+    v_summary || jsonb_build_object('fingerprint', v_fingerprint), v_now
   );
-  RETURN jsonb_build_object('idempotent', false, 'insertedLeads', v_i, 'insertedOrders', v_o, 'batchId', v_batch_id, 'summary', jsonb_build_object('leads', v_i, 'orders', v_o, 'source', v_source));
+  SELECT count(*) INTO v_leads_after FROM crm_pool_private.crm_leads;
+  SELECT count(*) INTO v_orders_after FROM crm_pool_private.crm_lead_orders;
+  RETURN jsonb_build_object(
+    'idempotent', false, 'insertedLeads', v_i, 'insertedOrders', v_o, 'batchId', v_batch_id,
+    'summary', v_summary, 'fingerprint', v_fingerprint,
+    'batchCounts', jsonb_build_object('leads', v_i, 'orders', v_o),
+    'tableCounts', jsonb_build_object('leadsBefore', v_leads_before, 'ordersBefore', v_orders_before, 'leadsAfter', v_leads_after, 'ordersAfter', v_orders_after)
+  );
 END
 $fn$;
 
--- 5.7 按 import_batch_id 一键回滚（已领取/已跟进/已成交批次拒绝；校验数量一致后删除主档与订单并保留回滚审计）
+-- 4.9 导入上下文（仅手机号/订单去重键集合、表计数与批次日志摘要；供预检/幂等判断，不返回全量主档/全量日志）
+CREATE OR REPLACE FUNCTION public.crm_pool_import_context()
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_result jsonb;
+BEGIN
+  SELECT jsonb_build_object(
+    'phones', coalesce((SELECT jsonb_agg(l.phone ORDER BY l.phone) FROM crm_pool_private.crm_leads l), '[]'::jsonb),
+    'orderKeys', coalesce((SELECT jsonb_agg(o.dedupe_key ORDER BY o.dedupe_key) FROM crm_pool_private.crm_lead_orders o), '[]'::jsonb),
+    'counts', jsonb_build_object(
+      'leads', (SELECT count(*) FROM crm_pool_private.crm_leads),
+      'orders', (SELECT count(*) FROM crm_pool_private.crm_lead_orders)
+    ),
+    'batches', coalesce((
+      SELECT jsonb_agg(to_jsonb(b) - 'seq' ORDER BY b.created_at DESC)
+      FROM (
+        SELECT seq, batch_id, action, actor_name, detail, created_at
+        FROM crm_pool_private.crm_lead_pool_logs
+        WHERE action IN ('import_batch', 'rollback_batch')
+        ORDER BY created_at DESC LIMIT 100
+      ) b
+    ), '[]'::jsonb)
+  ) INTO v_result;
+  RETURN v_result;
+END
+$fn$;
+
+-- 4.10 按 import_batch_id 一键回滚（B1：先按固定顺序锁定整批客户行，再在锁内复查状态/跟进/所有非 import_batch 日志）
 CREATE OR REPLACE FUNCTION public.crm_pool_rollback_batch(p_batch_id text, p_actor_id text, p_actor_name text, p_now timestamptz)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -620,10 +1045,16 @@ DECLARE
   v_actor_name text := btrim(coalesce(p_actor_name, p_actor_id, ''));
   v_import jsonb;
   v_rolled jsonb;
+  v_lock record;
   v_leads integer;
   v_orders integer;
   v_expected_leads integer;
   v_expected_orders integer;
+  v_leads_before integer;
+  v_orders_before integer;
+  v_leads_after integer;
+  v_orders_after integer;
+  v_summary jsonb;
 BEGIN
   IF v_batch = '' THEN
     PERFORM crm_pool_private.crm_fail('BATCH_NOT_FOUND');
@@ -633,18 +1064,40 @@ BEGIN
   IF v_import IS NULL THEN
     PERFORM crm_pool_private.crm_fail('BATCH_NOT_FOUND');
   END IF;
+  v_summary := jsonb_build_object(
+    'leads', coalesce((v_import->'detail'->>'leads')::integer, 0),
+    'orders', coalesce((v_import->'detail'->>'orders')::integer, 0),
+    'source', coalesce(v_import->'detail'->>'source', ''),
+    'fixtureId', coalesce(v_import->'detail'->>'fixtureId', '')
+  );
   SELECT to_jsonb(l) - 'seq' INTO v_rolled FROM crm_pool_private.crm_lead_pool_logs l WHERE l.action = 'rollback_batch' AND l.batch_id = v_batch LIMIT 1;
   IF v_rolled IS NOT NULL THEN
-    RETURN jsonb_build_object('idempotent', true, 'alreadyRolledBack', true, 'removedLeads', 0, 'removedOrders', 0, 'batchId', v_batch);
+    SELECT count(*) INTO v_leads_before FROM crm_pool_private.crm_leads;
+    SELECT count(*) INTO v_orders_before FROM crm_pool_private.crm_lead_orders;
+    RETURN jsonb_build_object(
+      'idempotent', true, 'alreadyRolledBack', true, 'removedLeads', 0, 'removedOrders', 0, 'batchId', v_batch,
+      'summary', v_summary,
+      'tableCounts', jsonb_build_object('leadsBefore', v_leads_before, 'ordersBefore', v_orders_before, 'leadsAfter', v_leads_before, 'ordersAfter', v_orders_before)
+    );
   END IF;
+  -- 统一加锁顺序：先锁同批全部客户行（ORDER BY id FOR UPDATE），再复查状态与历史日志
+  FOR v_lock IN
+    SELECT l.id FROM crm_pool_private.crm_leads l WHERE l.import_batch_id = v_batch ORDER BY l.id FOR UPDATE
+  LOOP
+    NULL;
+  END LOOP;
   IF EXISTS (
     SELECT 1 FROM crm_pool_private.crm_leads l
     WHERE l.import_batch_id = v_batch AND (
-      l.pool_status <> 'pool' OR EXISTS (SELECT 1 FROM crm_pool_private.crm_lead_followups f WHERE f.lead_id = l.id)
+      l.pool_status <> 'pool'
+      OR EXISTS (SELECT 1 FROM crm_pool_private.crm_lead_followups f WHERE f.lead_id = l.id)
+      OR EXISTS (SELECT 1 FROM crm_pool_private.crm_lead_pool_logs lg WHERE lg.lead_id = l.id AND lg.action <> 'import_batch')
     )
   ) THEN
     PERFORM crm_pool_private.crm_fail('ROLLBACK_BLOCKED');
   END IF;
+  SELECT count(*) INTO v_leads_before FROM crm_pool_private.crm_leads;
+  SELECT count(*) INTO v_orders_before FROM crm_pool_private.crm_lead_orders;
   SELECT count(*) INTO v_leads FROM crm_pool_private.crm_leads l WHERE l.import_batch_id = v_batch;
   SELECT count(*) INTO v_orders FROM crm_pool_private.crm_lead_orders o
    WHERE o.import_batch_id = v_batch OR o.lead_id IN (SELECT l.id FROM crm_pool_private.crm_leads l WHERE l.import_batch_id = v_batch);
@@ -664,37 +1117,173 @@ BEGIN
     crm_pool_private.new_id('cplog'), '', 'rollback_batch', v_actor, v_actor_name, v_batch,
     jsonb_build_object('leads', v_leads, 'orders', v_orders), v_now
   );
-  RETURN jsonb_build_object('idempotent', false, 'alreadyRolledBack', false, 'removedLeads', v_leads, 'removedOrders', v_orders, 'batchId', v_batch);
+  SELECT count(*) INTO v_leads_after FROM crm_pool_private.crm_leads;
+  SELECT count(*) INTO v_orders_after FROM crm_pool_private.crm_lead_orders;
+  RETURN jsonb_build_object(
+    'idempotent', false, 'alreadyRolledBack', false, 'removedLeads', v_leads, 'removedOrders', v_orders, 'batchId', v_batch,
+    'summary', v_summary,
+    'tableCounts', jsonb_build_object('leadsBefore', v_leads_before, 'ordersBefore', v_orders_before, 'leadsAfter', v_leads_after, 'ordersAfter', v_orders_after)
+  );
 END
 $fn$;
 
--- 6. 权限矩阵：先全收回，再仅授予 crm_pool_bff 对 7 个 RPC 的 EXECUTE
+-- 4.11 按人一键回池（单事务原子；锁源归属人容量锁后按 id 顺序锁定其全部在库客户；无冷却）
+CREATE OR REPLACE FUNCTION public.crm_pool_owner_return_all(p_owner_id text, p_actor_id text, p_actor_name text, p_note text, p_now timestamptz)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_owner text := btrim(coalesce(p_owner_id, ''));
+  v_actor text := btrim(coalesce(p_actor_id, ''));
+  v_actor_name text := btrim(coalesce(p_actor_name, p_actor_id, ''));
+  v_note text := left(btrim(coalesce(p_note, '')), 500);
+  v_now timestamptz := coalesce(p_now, now());
+  v_lead crm_pool_private.crm_leads%ROWTYPE;
+  v_count integer := 0;
+  v_ids jsonb := '[]'::jsonb;
+BEGIN
+  IF v_owner = '' OR v_actor = '' THEN
+    PERFORM crm_pool_private.crm_fail('INVALID_ACTOR');
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('crm_pool_capacity:' || v_owner));
+  FOR v_lead IN
+    SELECT * FROM crm_pool_private.crm_leads l
+    WHERE l.owner_id = v_owner AND l.pool_status = 'claimed' ORDER BY l.id FOR UPDATE
+  LOOP
+    UPDATE crm_pool_private.crm_leads SET
+      pool_status = 'pool', owner_id = '', owner_name = '', department = '', claimed_at = NULL,
+      first_followup_at = NULL, last_followup_at = NULL, next_followup_at = NULL,
+      appointment_at = NULL, appointment_note = '', intent_level = '',
+      cooldown_until = NULL, last_pool_reason = '主管回池', frozen_reason = '', unfreeze_at = NULL, updated_at = v_now
+    WHERE id = v_lead.id;
+    INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, before_owner_id, after_owner_id, actor_id, actor_name, reason, detail, created_at)
+    VALUES (crm_pool_private.new_id('cplog'), v_lead.id, 'admin_return', v_owner, '', v_actor, v_actor_name, '主管回池', jsonb_build_object('note', v_note), v_now);
+    v_count := v_count + 1;
+    v_ids := v_ids || to_jsonb(v_lead.id);
+  END LOOP;
+  RETURN jsonb_build_object('owner_id', v_owner, 'affected', v_count, 'leadIds', v_ids, 'action', 'admin_return');
+END
+$fn$;
+
+-- 4.12 按人一键转交（单事务原子；先按固定顺序获取涉及归属人容量锁，再按 id 顺序锁定源归属人全部在库客户；容量/自转/去向校验失败整批回滚）
+CREATE OR REPLACE FUNCTION public.crm_pool_owner_transfer_all(
+  p_owner_id text, p_to_owner_id text, p_to_owner_name text, p_to_owner_department text,
+  p_actor_id text, p_actor_name text, p_note text, p_now timestamptz
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_owner text := btrim(coalesce(p_owner_id, ''));
+  v_target text := btrim(coalesce(p_to_owner_id, ''));
+  v_target_name text := btrim(coalesce(p_to_owner_name, p_to_owner_id, ''));
+  v_target_dept text := btrim(coalesce(p_to_owner_department, ''));
+  v_actor text := btrim(coalesce(p_actor_id, ''));
+  v_actor_name text := btrim(coalesce(p_actor_name, p_actor_id, ''));
+  v_note text := left(btrim(coalesce(p_note, '主管批量转交')), 500);
+  v_now timestamptz := coalesce(p_now, now());
+  v_key text;
+  v_lock record;
+  v_lead crm_pool_private.crm_leads%ROWTYPE;
+  v_count integer := 0;
+  v_target_held integer;
+  v_ids jsonb := '[]'::jsonb;
+BEGIN
+  IF v_owner = '' OR v_actor = '' OR v_target = '' THEN
+    PERFORM crm_pool_private.crm_fail('INVALID_ACTOR');
+  END IF;
+  -- 固定顺序获取所有涉及归属人的容量锁（防止与领取/单转交/反向批量转交互锁）
+  FOR v_key IN
+    SELECT DISTINCT k FROM unnest(ARRAY[v_owner, v_target]) AS k ORDER BY k
+  LOOP
+    PERFORM pg_advisory_xact_lock(hashtext('crm_pool_capacity:' || v_key));
+  END LOOP;
+  -- 先按 id 顺序锁定源归属人的全部在库客户
+  FOR v_lock IN
+    SELECT l.id FROM crm_pool_private.crm_leads l
+    WHERE l.owner_id = v_owner AND l.pool_status = 'claimed' ORDER BY l.id FOR UPDATE
+  LOOP
+    NULL;
+  END LOOP;
+  SELECT count(*) INTO v_count FROM crm_pool_private.crm_leads l WHERE l.owner_id = v_owner AND l.pool_status = 'claimed';
+  IF v_count = 0 THEN
+    RETURN jsonb_build_object('from_owner_id', v_owner, 'to_owner_id', v_target, 'to_owner_name', v_target_name, 'affected', 0, 'leadIds', v_ids, 'action', 'transfer');
+  END IF;
+  IF v_target = v_owner THEN
+    PERFORM crm_pool_private.crm_fail('TRANSFER_TO_SELF');
+  END IF;
+  IF v_target_dept NOT IN ('huiji', 'yongxun', 'admin') THEN
+    PERFORM crm_pool_private.crm_fail('INVALID_TARGET_OWNER');
+  END IF;
+  SELECT count(*) INTO v_target_held FROM crm_pool_private.crm_leads l
+    WHERE l.owner_id = v_target AND l.pool_status = 'claimed';
+  IF v_target_held + v_count > 20 THEN
+    PERFORM crm_pool_private.crm_fail('CAPACITY_LIMIT_REACHED');
+  END IF;
+  FOR v_lead IN
+    SELECT * FROM crm_pool_private.crm_leads l
+    WHERE l.owner_id = v_owner AND l.pool_status = 'claimed' ORDER BY l.id FOR UPDATE
+  LOOP
+    UPDATE crm_pool_private.crm_leads SET
+      owner_id = v_target, owner_name = coalesce(nullif(v_target_name, ''), v_target),
+      department = v_target_dept, claimed_at = v_now, first_followup_at = NULL, last_followup_at = NULL,
+      next_followup_at = NULL, intent_level = '', updated_at = v_now
+    WHERE id = v_lead.id;
+    INSERT INTO crm_pool_private.crm_lead_pool_logs (id, lead_id, action, before_owner_id, after_owner_id, actor_id, actor_name, reason, detail, created_at)
+    VALUES (crm_pool_private.new_id('cplog'), v_lead.id, 'transfer', v_owner, v_target, v_actor, v_actor_name, left(v_note, 160), jsonb_build_object('note', v_note), v_now);
+    v_ids := v_ids || to_jsonb(v_lead.id);
+  END LOOP;
+  RETURN jsonb_build_object('from_owner_id', v_owner, 'to_owner_id', v_target, 'to_owner_name', v_target_name, 'affected', v_count, 'leadIds', v_ids, 'action', 'transfer');
+END
+$fn$;
+
+-- 5. 权限矩阵：先全收回，再仅授予 crm_pool_bff 对 12 个 RPC 的 EXECUTE
 REVOKE ALL ON FUNCTION
-  public.crm_pool_list(text),
-  public.crm_pool_claim(text, text, text, timestamptz),
+  public.crm_pool_list_page(jsonb),
+  public.crm_pool_detail(text, text, timestamptz),
+  public.crm_pool_aggregate(jsonb),
+  public.crm_pool_claim(text, text, text, text, timestamptz),
   public.crm_pool_followup(jsonb),
   public.crm_pool_action(text, jsonb),
-  public.crm_pool_recycle(timestamptz),
+  public.crm_pool_recycle(timestamptz, text),
   public.crm_pool_import_batch(jsonb, text, text, timestamptz),
-  public.crm_pool_rollback_batch(text, text, text, timestamptz)
+  public.crm_pool_import_context(),
+  public.crm_pool_rollback_batch(text, text, text, timestamptz),
+  public.crm_pool_owner_return_all(text, text, text, text, timestamptz),
+  public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz)
 FROM PUBLIC, anon, authenticated, service_role, crm_pool_bff;
 
 GRANT EXECUTE ON FUNCTION
-  public.crm_pool_list(text),
-  public.crm_pool_claim(text, text, text, timestamptz),
+  public.crm_pool_list_page(jsonb),
+  public.crm_pool_detail(text, text, timestamptz),
+  public.crm_pool_aggregate(jsonb),
+  public.crm_pool_claim(text, text, text, text, timestamptz),
   public.crm_pool_followup(jsonb),
   public.crm_pool_action(text, jsonb),
-  public.crm_pool_recycle(timestamptz),
+  public.crm_pool_recycle(timestamptz, text),
   public.crm_pool_import_batch(jsonb, text, text, timestamptz),
-  public.crm_pool_rollback_batch(text, text, text, timestamptz)
+  public.crm_pool_import_context(),
+  public.crm_pool_rollback_batch(text, text, text, timestamptz),
+  public.crm_pool_owner_return_all(text, text, text, text, timestamptz),
+  public.crm_pool_owner_transfer_all(text, text, text, text, text, text, text, timestamptz)
 TO crm_pool_bff;
 
--- 7. 迁移内自检：权限/RLS 异常即抛错回滚整个事务
+-- 6. 迁移内自检：权限/RLS/对象数量异常即抛错回滚整个事务
 DO $verify_crm_pool_matrix$
 BEGIN
   IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'crm_pool_private' AND c.relkind = 'r' AND c.relname IN ('crm_leads', 'crm_lead_orders', 'crm_lead_followups', 'crm_lead_pool_logs')) <> 4 THEN
     RAISE EXCEPTION '客户公海 4 张表未全部创建';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND p.proname LIKE 'crm\_pool\_%') <> 12 THEN
+    RAISE EXCEPTION '客户公海 RPC 数量应恰好为 12 个';
   END IF;
   IF EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

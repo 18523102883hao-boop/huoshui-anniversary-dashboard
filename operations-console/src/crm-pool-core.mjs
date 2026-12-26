@@ -37,6 +37,85 @@ export const CRM_RECYCLE_REASONS = Object.freeze({
   no_first_followup_24h: 'system_no_first_followup_24h',
   no_followup_7d: 'system_no_followup_7d'
 });
+export const CRM_SOURCE_CHANNELS = Object.freeze(['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他']);
+export const CRM_TICKET_TYPES = Object.freeze(['成人单次票', '亲子单次票', '儿童单次票', '其他']);
+export const CRM_DIAL_MODES = Object.freeze(['simulated', 'tel']);
+export const CRM_STAFF_DEPARTMENTS = Object.freeze(['huiji', 'yongxun']);
+export const CRM_DEPARTMENTS = Object.freeze(['huiji', 'yongxun', 'admin', '']);
+
+/** 来源渠道受控白名单：自由文本一律归一为「其他」，避免姓名/手机号等自由文本进入公海 DTO */
+export function sanitizeSourceChannel(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return CRM_SOURCE_CHANNELS.includes(text) ? text : '其他';
+}
+/** 票种受控白名单：自由文本一律归一为「其他」 */
+export function sanitizeTicketType(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return CRM_TICKET_TYPES.includes(text) ? text : '其他';
+}
+export function sanitizeTicketTypes(list) {
+  const items = Array.isArray(list) ? list : [];
+  return [...new Set(items.map(sanitizeTicketType).filter(Boolean))];
+}
+
+/** 解析一线员工部门映射（CRM_POOL_STAFF_DEPARTMENTS：phone=huiji|yongxun） */
+export function parseCrmStaffDepartments(raw) {
+  const entries = new Map();
+  const put = (key, value) => {
+    const phone = String(key ?? '').replace(/[^\d]/g, '');
+    const dept = String(value ?? '').trim().toLowerCase();
+    if (!/^\d{6,15}$/.test(phone) || !CRM_STAFF_DEPARTMENTS.includes(dept)) return;
+    entries.set(phone, dept);
+  };
+  if (raw instanceof Map) { for (const [k, v] of raw) put(k, v); return entries; }
+  if (Array.isArray(raw)) {
+    for (const item of raw) { const text = String(item ?? '').trim(); const i = text.search(/[=:]/); if (i > 0) put(text.slice(0, i), text.slice(i + 1)); }
+    return entries;
+  }
+  if (raw && typeof raw === 'object') { for (const [k, v] of Object.entries(raw)) put(k, v); return entries; }
+  for (const part of String(raw ?? '').split(',')) { const text = part.trim(); const i = text.search(/[=:]/); if (i > 0) put(text.slice(0, i), text.slice(i + 1)); }
+  return entries;
+}
+
+/** 解析可信在职员工目录（仅 admin/manager/coach 且 active === true；排除市场部/系统/离职账号） */
+export function normalizeCrmStaffDirectory(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id ?? '').trim();
+    if (!id || id.length > 80 || seen.has(id)) continue;
+    if (/^system(?:_|$)/i.test(id) || id === 'system') continue;
+    const role = String(item.role ?? 'coach').trim().toLowerCase();
+    if (!['admin', 'manager', 'coach'].includes(role)) continue;
+    if (item.active !== true) continue;
+    const phone = String(item.phone ?? '').replace(/[^\d]/g, '');
+    const department = String(item.department ?? '').trim().toLowerCase();
+    out.push({
+      id, name: String(item.name ?? '').trim().slice(0, 80) || id, phone,
+      role, department: CRM_DEPARTMENTS.includes(department) ? department : '', active: true
+    });
+    seen.add(id);
+  }
+  return out;
+}
+
+export function computeCrmImportFingerprint(report) {
+  const leads = (Array.isArray(report?.leads) ? report.leads : []).map((lead) => ({
+    id: lead.id, phone: lead.phone, name: lead.name, source_channel: lead.source_channel,
+    ticket_types: lead.ticket_types,
+    orders: (lead.orders || []).map((order) => ({
+      order_no: order.order_no, dedupe_key: order.dedupe_key, ticket_type: order.ticket_type,
+      consumed_at: order.consumed_at || null, redeemed_at: order.redeemed_at || null, source: order.source || ''
+    })).sort((a, b) => a.dedupe_key.localeCompare(b.dedupe_key))
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  return createHash('sha256').update(JSON.stringify({
+    batchId: report?.batchId || '', sourceName: report?.sourceName || '', leads
+  })).digest('hex');
+}
 
 export const CRM_POOL_ERRORS = Object.freeze({
   LEAD_NOT_FOUND: [404, '客户不存在'],
@@ -54,13 +133,21 @@ export const CRM_POOL_ERRORS = Object.freeze({
   INVALID_FOLLOWUP: [400, '跟进信息格式无效'],
   INVALID_APPOINTMENT: [400, '预约时间格式无效'],
   INVALID_BATCH: [400, '导入批次数据无效'],
+  INVALID_FIXTURE: [400, '仅支持服务端受控的合成导入夹具'],
+  EMPTY_IMPORT_BATCH: [400, '导入批次没有可导入的有效客户'],
+  BATCH_CONFLICT: [409, '该批次号已被不同内容使用，请更换批次号后重新导入'],
   BATCH_NOT_FOUND: [404, '导入批次不存在'],
   BATCH_ROLLED_BACK: [409, '该批次已回滚，请使用新的批次号重新导入'],
-  ROLLBACK_BLOCKED: [409, '批次内客户已被领取、跟进或成交，不能回滚'],
+  ROLLBACK_BLOCKED: [409, '批次内客户已有领取、跟进、退回、回收或成交记录，不能回滚'],
   ROLLBACK_MISMATCH: [409, '回滚数量与导入记录不一致，已中止'],
   IMPORT_CONFLICT: [409, '导入数据与现有客户冲突'],
   INVALID_RESOURCE: [400, '不支持的客户公海资源'],
-  INVALID_ACTOR: [400, '操作人身份无效']
+  INVALID_ACTOR: [400, '操作人身份无效'],
+  DEPARTMENT_UNMAPPED: [403, '当前账号未配置业务部门，请联系管理员'],
+  CROSS_DEPARTMENT: [403, '仅可查看与操作本部门客户'],
+  TARGET_NOT_ELIGIBLE: [400, '接收人不存在、已停用或无客户公海权限'],
+  TARGET_OUT_OF_DEPARTMENT: [403, '仅可转交本部门在职员工'],
+  TARGET_DEPARTMENT_UNMAPPED: [400, '接收人未配置业务部门，暂不可接收客户']
 });
 
 export function crmPoolError(code, field = '') {
@@ -177,22 +264,27 @@ export function countClaimedForOwner(leads, ownerId) {
 
 /* ------------------------------ 安全 DTO（硬脱敏） ------------------------------ */
 
-/** 公海/未领取客户：仅脱敏字段，绝不含明文手机号/姓名/跟进记录 */
-export function toPoolLeadDto(lead, { nowMs, logs = [], actorId = '' } = {}) {
+/** 公海/未领取客户：仅脱敏字段与受控枚举，绝不含明文手机号/姓名/自由文本/跟进记录 */
+export function toPoolLeadDto(lead, { nowMs, logs = [], actorId = '', originalClaimerBlocked: precomputedBlocked = null } = {}) {
   const cooldownActive = globalCooldownActive(lead, nowMs);
-  const originalBlocked = originalClaimerBlocked(logs, lead.id, actorId, nowMs);
+  const originalBlocked = typeof precomputedBlocked === 'boolean'
+    ? precomputedBlocked
+    : (typeof lead.original_claimer_blocked === 'boolean'
+      ? lead.original_claimer_blocked
+      : originalClaimerBlocked(logs, lead.id, actorId, nowMs));
   return {
     id: lead.id,
     pool_status: 'pool',
     name_masked: lead.name_masked || maskCrmName(lead.name),
     phone_masked: lead.phone_masked || maskCrmPhone(lead.phone),
-    source_channel: lead.source_channel || '',
+    source_channel: sanitizeSourceChannel(lead.source_channel),
     order_count: Number(lead.order_count) || 0,
     last_visit_at: lead.last_visit_at || null,
-    ticket_types: Array.isArray(lead.ticket_types) ? lead.ticket_types : [],
+    ticket_types: sanitizeTicketTypes(lead.ticket_types),
     cooldown_until: lead.cooldown_until || null,
     cooldown_active: cooldownActive,
     original_claimer_blocked: originalBlocked,
+    is_synthetic: lead.is_synthetic !== false,
     reason: lead.last_pool_reason || ''
   };
 }
@@ -208,9 +300,10 @@ export function toOwnedLeadDto(lead, { nowMs, followups = [] } = {}) {
     name_masked: lead.name_masked || maskCrmName(lead.name),
     phone: lead.phone,
     phone_masked: lead.phone_masked || maskCrmPhone(lead.phone),
-    source_channel: lead.source_channel || '',
+    source_channel: sanitizeSourceChannel(lead.source_channel),
     owner_id: lead.owner_id || '',
     owner_name: lead.owner_name || '',
+    department: lead.department || '',
     claimed_at: lead.claimed_at || null,
     first_followup_at: lead.first_followup_at || null,
     last_followup_at: lead.last_followup_at || null,
@@ -221,7 +314,8 @@ export function toOwnedLeadDto(lead, { nowMs, followups = [] } = {}) {
     intent_label: CRM_INTENT_LABELS[lead.intent_level || ''] || '待判断',
     order_count: Number(lead.order_count) || 0,
     last_visit_at: lead.last_visit_at || null,
-    ticket_types: Array.isArray(lead.ticket_types) ? lead.ticket_types : [],
+    ticket_types: sanitizeTicketTypes(lead.ticket_types),
+    is_synthetic: lead.is_synthetic !== false,
     frozen_reason: lead.frozen_reason || '',
     unfreeze_at: lead.unfreeze_at || null,
     cooldown_until: lead.cooldown_until || null,
@@ -420,23 +514,24 @@ export function processImportRows(rows, {
     if (row.existing_member === true) { excluded.existing_member += 1; continue; }
     if (row.has_owner === true) { excluded.has_owner += 1; continue; }
     if (row.do_not_contact === true) { excluded.do_not_contact += 1; continue; }
-    if (row.authorization_verified === false) { excluded.authorization_unverified += 1; continue; }
+    // 联络资格必须显式为 boolean true；缺失、null、"true" 等字符串一律按授权未核实排除
+    if (row.authorization_verified !== true) { excluded.authorization_unverified += 1; continue; }
     if (existingPhones.has(phone)) { existingPoolLeadsSkipped += 1; continue; }
     const orderNo = String(row.order_no ?? row.orderNo ?? '').trim() || `SYN-AUTO-${pad(++syntheticOrderSeq, 5)}`;
     const dedupeKey = String(row.dedupe_key ?? `douyin:${orderNo}`).trim();
     const order = {
       order_no: orderNo,
       dedupe_key: dedupeKey,
-      ticket_type: String(row.ticket_type ?? row.ticketType ?? '').trim().slice(0, 40),
+      ticket_type: sanitizeTicketType(row.ticket_type ?? row.ticketType),
       consumed_at: row.consumed_at ? isoFromMsSafe(row.consumed_at) : null,
       redeemed_at: row.redeemed_at ? isoFromMsSafe(row.redeemed_at) : null,
-      source: String(row.source ?? '').trim().slice(0, 40)
+      source: sanitizeSourceChannel(row.source)
     };
     let lead = byPhone.get(phone);
     if (!lead) {
       lead = {
         phone, phone_masked: maskCrmPhone(phone), name, name_masked: maskCrmName(name),
-        source_channel: order.source || sourceName || '模拟导入', orders: []
+        source_channel: order.source || sanitizeSourceChannel(sourceName) || '其他', orders: []
       };
       byPhone.set(phone, lead);
     }
@@ -499,113 +594,182 @@ function isoFromMsSafe(value) {
   return Number.isFinite(ms) ? isoFromMs(ms) : null;
 }
 
-/** 管理看板统计（纯函数；仅基于服务端已加载数据，BFF 仅对 admin/manager 调用） */
-export function buildCrmPoolOverview({ leads = [], followups = [], logs = [], staff = [], nowMs = Date.now(), actorId = '', canManage = false } = {}) {
-  const leadById = new Map(leads.map((lead) => [String(lead.id), lead]));
+/**
+ * 管理看板统计（纯函数；BFF 已按角色/部门/可信员工目录切片后调用）。
+ * 口径分离（m5）：
+ * - 当前周期 current_cycle：基于当前客户主档（在库/当前归属周期），24h 首跟达标使用严格 `< 24h` 边界
+ *   （恰好 24h 视为逾期/可回收，回收优先于达标）；
+ * - 累计 cumulative：基于历史流转日志（领取/退回/回收/主管回池/转交/成交事件）与跟进表。
+ */
+export function buildCrmPoolOverview({
+  leads = [], followups = [], logs = [], staff = [], nowMs = Date.now(), actorId = '', canManage = false,
+  department = '', ownerIds = null
+} = {}) {
+  const ownerSet = Array.isArray(ownerIds) ? new Set(ownerIds.map(String).filter(Boolean)) : null;
+  const dept = String(department || '').trim();
+  const scopedLeads = dept
+    ? leads.filter((lead) => lead.pool_status === 'pool' || String(lead.department || '') === dept)
+    : leads;
+  const leadIds = new Set(scopedLeads.map((lead) => String(lead.id)));
+  const scopedFollowups = followups.filter((row) => leadIds.has(String(row.lead_id)));
+  const scopedLogs = logs.filter((log) => {
+    const action = String(log.action || '');
+    if (action === 'import_batch' || action === 'rollback_batch') return true;
+    if (ownerSet) {
+      return [log.before_owner_id, log.after_owner_id, log.actor_id]
+        .some((id) => id && ownerSet.has(String(id)));
+    }
+    return true;
+  });
+
   const staffMap = new Map();
   const putStaff = (id, name) => {
     const key = String(id || '').trim();
-    if (!key) return;
+    if (!key || key === 'system') return;
     if (!staffMap.has(key)) staffMap.set(key, { id: key, name: String(name || key) });
     else if (name && (!staffMap.get(key).name || staffMap.get(key).name === key)) staffMap.get(key).name = String(name);
   };
   for (const item of staff) putStaff(item.id, item.name);
-  for (const lead of leads) putStaff(lead.owner_id, lead.owner_name);
-  for (const log of logs) {
+  for (const lead of scopedLeads) putStaff(lead.owner_id, lead.owner_name);
+  for (const log of scopedLogs) {
     putStaff(log.before_owner_id, '');
     putStaff(log.after_owner_id, '');
     putStaff(log.actor_id, log.actor_name);
   }
-  // 从日志补齐姓名
-  for (const log of logs) { if (log.actor_id && log.actor_name) putStaff(log.actor_id, log.actor_name); }
+  for (const log of scopedLogs) { if (log.actor_id && log.actor_name) putStaff(log.actor_id, log.actor_name); }
 
   const perOwner = new Map();
   const ensureOwner = (id, name = '') => {
     const key = String(id || '').trim();
-    if (!key) return null;
+    if (!key || key === 'system') return null;
+    if (ownerSet && !ownerSet.has(key)) return null;
     putStaff(key, name);
     if (!perOwner.has(key)) {
       perOwner.set(key, {
         owner_id: key, owner_name: staffMap.get(key)?.name || name || key,
         claimed_total: 0, first_followup_24h: 0, intent_total: 0, appointment_total: 0,
-        converted_total: 0, returned_total: 0, overdue_total: 0, holding: 0
+        converted_total: 0, converted_events: 0, returned_total: 0, recycled_total: 0,
+        admin_returned_total: 0, transferred_out_total: 0, overdue_total: 0, holding: 0
       });
     }
     if (name && (!perOwner.get(key).owner_name || perOwner.get(key).owner_name === key)) perOwner.get(key).owner_name = name;
     return perOwner.get(key);
   };
 
-  for (const log of logs) {
+  let claimedTotal = 0;
+  let returnedTotal = 0;
+  let recycledTotal = 0;
+  let adminReturnedTotal = 0;
+  let transferredTotal = 0;
+  let convertedEvents = 0;
+  for (const log of scopedLogs) {
     const action = String(log.action || '');
     if (action === 'claim') {
+      claimedTotal += 1;
       const row = ensureOwner(log.after_owner_id);
       if (row) row.claimed_total += 1;
     } else if (action === 'return' || action === 'recycle' || action === 'admin_return') {
+      returnedTotal += 1;
+      if (action === 'recycle') recycledTotal += 1;
+      if (action === 'admin_return') adminReturnedTotal += 1;
       const row = ensureOwner(log.before_owner_id);
-      if (row) row.returned_total += 1;
+      if (row) {
+        row.returned_total += 1;
+        if (action === 'recycle') row.recycled_total += 1;
+        if (action === 'admin_return') row.admin_returned_total += 1;
+      }
     } else if (action === 'invalid_stop' && log.before_owner_id) {
       ensureOwner(log.before_owner_id);
     } else if (action === 'transfer') {
-      ensureOwner(log.before_owner_id); ensureOwner(log.after_owner_id);
+      transferredTotal += 1;
+      const from = ensureOwner(log.before_owner_id);
+      if (from) from.transferred_out_total += 1;
+      ensureOwner(log.after_owner_id);
     } else if (action === 'convert') {
-      ensureOwner(log.before_owner_id);
+      convertedEvents += 1;
+      const row = ensureOwner(log.before_owner_id);
+      if (row) row.converted_events += 1;
     } else if (action === 'followup') {
       ensureOwner(log.actor_id, log.actor_name);
     }
   }
 
-  for (const lead of leads) {
+  for (const lead of scopedLeads) {
     const row = ensureOwner(lead.owner_id, lead.owner_name);
-    if (row) {
-      if (lead.pool_status === 'claimed') row.holding += 1;
-      if (lead.pool_status === 'converted') row.converted_total += 1;
-      if (lead.intent_level === 'high' || lead.intent_level === 'medium') row.intent_total += 1;
-      if (lead.appointment_at && ['claimed', 'converted'].includes(lead.pool_status)) row.appointment_total += 1;
-      if (isLeadOverdue(lead, nowMs)) row.overdue_total += 1;
-    }
-  }
-  // 24h 首跟达标：按当前归属周期（claimed_at → first_followup_at）统计当前主档
-  for (const lead of leads) {
-    if (!lead.owner_id || !lead.claimed_at || !lead.first_followup_at) continue;
-    const delta = toMs(lead.first_followup_at) - toMs(lead.claimed_at);
-    if (Number.isFinite(delta) && delta >= 0 && delta <= CRM_FIRST_FOLLOWUP_HOURS * 3600000) {
-      const row = ensureOwner(lead.owner_id, lead.owner_name);
-      if (row) row.first_followup_24h += 1;
+    if (!row) continue;
+    if (lead.pool_status === 'claimed') row.holding += 1;
+    if (lead.pool_status === 'converted') row.converted_total += 1;
+    if (lead.intent_level === 'high' || lead.intent_level === 'medium') row.intent_total += 1;
+    if (lead.appointment_at && ['claimed', 'converted'].includes(lead.pool_status)) row.appointment_total += 1;
+    if (isLeadOverdue(lead, nowMs)) row.overdue_total += 1;
+    // 24h 首跟达标（当前归属周期）：严格 < 24h；恰好 24h 优先判定为逾期/可回收
+    if (lead.owner_id && lead.claimed_at && lead.first_followup_at) {
+      const delta = toMs(lead.first_followup_at) - toMs(lead.claimed_at);
+      if (Number.isFinite(delta) && delta >= 0 && delta < CRM_FIRST_FOLLOWUP_HOURS * 3600000) row.first_followup_24h += 1;
     }
   }
   const owners = [...perOwner.values()].sort((a, b) => b.claimed_total - a.claimed_total || a.owner_id.localeCompare(b.owner_id));
-  const batchLogs = logs.filter((log) => ['import_batch', 'rollback_batch'].includes(log.action));
+  const batchLogs = scopedLogs.filter((log) => ['import_batch', 'rollback_batch'].includes(log.action));
   const batches = batchLogs
     .slice().sort((a, b) => toMs(b.created_at) - toMs(a.created_at))
+    .slice(0, 50)
     .map((log) => ({
       batch_id: log.batch_id, action: log.action, actor_name: log.actor_name || '',
       detail: log.detail || {}, created_at: log.created_at
     }));
-  const poolCount = leads.filter((lead) => lead.pool_status === 'pool').length;
-  const holdingCount = leads.filter((lead) => lead.pool_status === 'claimed').length;
+  const poolCount = scopedLeads.filter((lead) => lead.pool_status === 'pool').length;
+  const holdingCount = scopedLeads.filter((lead) => lead.pool_status === 'claimed').length;
+  const convertedCount = scopedLeads.filter((lead) => lead.pool_status === 'converted').length;
+  const invalidStoppedCount = scopedLeads.filter((lead) => lead.pool_status === 'invalid_stopped').length;
+  const overdueCount = scopedLeads.filter((lead) => isLeadOverdue(lead, nowMs)).length;
+  const appointmentCount = scopedLeads.filter((lead) => lead.appointment_at && ['claimed', 'converted'].includes(lead.pool_status)).length;
+  const intentCount = scopedLeads.filter((lead) => ['high', 'medium'].includes(lead.intent_level) && ['claimed', 'converted'].includes(lead.pool_status)).length;
+  const firstFollowup24h = owners.reduce((sum, row) => sum + row.first_followup_24h, 0);
   const totals = {
-    leads_total: leads.length,
+    leads_total: scopedLeads.length,
     pool_remaining: poolCount,
-    pool_cooldown: leads.filter((lead) => lead.pool_status === 'pool' && globalCooldownActive(lead, nowMs)).length,
+    pool_cooldown: scopedLeads.filter((lead) => lead.pool_status === 'pool' && globalCooldownActive(lead, nowMs)).length,
     held: holdingCount,
     holding: holdingCount,
-    converted: leads.filter((lead) => lead.pool_status === 'converted').length,
-    invalid_stopped: leads.filter((lead) => lead.pool_status === 'invalid_stopped').length,
-    overdue: leads.filter((lead) => isLeadOverdue(lead, nowMs)).length,
-    appointment: leads.filter((lead) => lead.appointment_at && ['claimed', 'converted'].includes(lead.pool_status)).length,
-    intent: leads.filter((lead) => ['high', 'medium'].includes(lead.intent_level) && ['claimed', 'converted'].includes(lead.pool_status)).length,
-    claimed_total: logs.filter((log) => log.action === 'claim').length,
-    returned_total: logs.filter((log) => ['return', 'recycle', 'admin_return'].includes(log.action)).length,
-    first_followup_24h: owners.reduce((sum, row) => sum + row.first_followup_24h, 0),
-    followups_total: followups.length
+    converted: convertedCount,
+    invalid_stopped: invalidStoppedCount,
+    overdue: overdueCount,
+    appointment: appointmentCount,
+    intent: intentCount,
+    claimed_total: claimedTotal,
+    returned_total: returnedTotal,
+    recycled_total: recycledTotal,
+    admin_returned_total: adminReturnedTotal,
+    transferred_total: transferredTotal,
+    converted_events: convertedEvents,
+    first_followup_24h: firstFollowup24h,
+    followups_total: scopedFollowups.length
   };
+  const funnel = {
+    current_cycle: {
+      held: holdingCount, first_followup_24h: firstFollowup24h, intent: intentCount,
+      appointment: appointmentCount, converted: convertedCount, overdue: overdueCount
+    },
+    cumulative: {
+      claimed_total: claimedTotal, returned_total: returnedTotal, recycled_total: recycledTotal,
+      admin_returned_total: adminReturnedTotal, transferred_total: transferredTotal,
+      converted_events: convertedEvents, followups_total: scopedFollowups.length
+    }
+  };
+  const staffList = Array.isArray(staff) && staff.length
+    ? staff.map((item) => ({
+        id: String(item.id), name: String(item.name || item.id), department: item.department || '', role: item.role || ''
+      }))
+    : [...staffMap.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   return {
     generated_at: isoFromMs(nowMs),
     totals,
+    funnel,
     owners,
-    staff: [...staffMap.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
+    staff: staffList,
     batches,
     actor_can_manage: Boolean(canManage),
-    actor_owner_id: actorId
+    actor_owner_id: actorId,
+    scope: { department: dept || 'all', owner_count: ownerSet ? ownerSet.size : owners.length }
   };
 }

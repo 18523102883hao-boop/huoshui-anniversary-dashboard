@@ -166,3 +166,38 @@ test('年视图：部门切换读取该部门年度五档目标并联动实绩/�
   assert.equal(selection.trend.daily.length, 12);
   assert.notEqual(selection.tierRows[0].target, buildS4Selection(model, ADMIN, 'all').tierRows[0].target);
 });
+
+test('M12 单部门排行不计定金：合成 300 元定金只进「全部」个人实绩，部门金额/笔数与单部门排行保持一致', () => {
+  const baseSnap = directorSnapshot();
+  const baseModel = buildS4Model(baseSnap, 'month', 'month');
+  const huijiBase = baseModel.summaries.find((item) => item.name === '会籍部');
+  const salesName = baseModel.ranking.find((person) => person.dept?.name === '会籍部')?.name;
+  assert.ok(salesName, '需要会籍部员工样本');
+  const baseSingle = buildS4Selection(baseModel, ADMIN, '会籍部');
+  const basePerson = baseSingle.ranking.find((person) => person.name === salesName);
+  const baseAllPerson = buildS4Selection(baseModel, ADMIN, 'all').ranking.find((person) => person.name === salesName);
+  assert.ok(basePerson && baseAllPerson);
+  const baseModelTotal = baseModel.allActual;
+
+  const depositSnap = directorSnapshot();
+  depositSnap.deals.push({ dept: '定金', staff_name: salesName, deal_date: '2026-12-17', product: '定金', attribute: '新客', amount: '300.00' });
+  const depositModel = buildS4Model(depositSnap, 'month', 'month');
+  const huijiAfter = depositModel.summaries.find((item) => item.name === '会籍部');
+  const singleAfter = buildS4Selection(depositModel, ADMIN, '会籍部');
+  const personAfter = singleAfter.ranking.find((person) => person.name === salesName);
+  const allAfterPerson = buildS4Selection(depositModel, ADMIN, 'all').ranking.find((person) => person.name === salesName);
+
+  assert.equal(huijiAfter.actual, huijiBase.actual, '定金不改变部门金额');
+  assert.equal(huijiAfter.count, huijiBase.count, '定金不改变部门成交笔数');
+  assert.equal(singleAfter.actual, baseSingle.actual, '单部门实绩不含定金');
+  assert.equal(singleAfter.count, baseSingle.count, '单部门笔数不含定金');
+  assert.ok(personAfter, '单部门排行仍包含该员工');
+  assert.equal(personAfter.actual, basePerson.actual, '单部门排行个人金额不含定金');
+  assert.equal(personAfter.dealCount, basePerson.dealCount, '单部门排行个人笔数不含定金');
+  assert.equal(personAfter.depAmt, 0n, '单部门视角不携带定金');
+  assert.equal(allAfterPerson.actual, baseAllPerson.actual + 30000n, '全部视角个人金额计入 300 元定金');
+  assert.equal(allAfterPerson.dealCount, baseAllPerson.dealCount + 1, '全部视角个人笔数计入定金单');
+  assert.equal(allAfterPerson.depAmt, 30000n);
+  assert.equal(depositModel.allActual, baseModelTotal + 30000n, '全部实际额计入定金');
+  assert.equal(depositModel.depositTotal, 30000n);
+});

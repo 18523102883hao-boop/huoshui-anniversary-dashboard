@@ -26,7 +26,7 @@ ALTER TABLE marketing_private.marketing_templates
 
 -- 2. 归属人回填（先补归属，再判定旧收藏私有）
 UPDATE marketing_private.marketing_topics
-SET owner_id = COALESCE(NULLIF(btrim(owner_id), ''), NULLIF(btrim(created_by), ''), NULLIF(btrim(captured_by), ''))
+SET owner_id = COALESCE(NULLIF(btrim(owner_id), ''), NULLIF(btrim(created_by), ''), NULLIF(btrim(captured_by), ''), 'legacy_unassigned')
 WHERE btrim(owner_id) = '';
 
 -- 3. 旧收藏默认私有：仅当从未主动分享（shared_at 为空）且当前仍为 team 时回落；重复执行不会覆盖已分享记录
@@ -36,7 +36,7 @@ WHERE source_type = 'collection' AND visibility = 'team' AND shared_at IS NULL;
 
 -- 4. AI 拆解模板归属与私有状态跟随关联选题
 UPDATE marketing_private.marketing_templates t
-SET owner_id = COALESCE(NULLIF(btrim(t.owner_id), ''), tp.owner_id)
+SET owner_id = COALESCE(NULLIF(btrim(t.owner_id), ''), NULLIF(btrim(tp.owner_id), ''), 'legacy_unassigned')
 FROM marketing_private.marketing_topics tp
 WHERE t.source_asset = 'topic:' || tp.id AND btrim(t.owner_id) = '';
 
@@ -161,6 +161,48 @@ REVOKE ALL ON FUNCTION
   marketing_private.resource_defaults(text)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
+-- 6.1 原子分享/收回 RPC（M13）：在同一事务内更新选题可见性并同步关联 AI 拆解模板可见性
+CREATE OR REPLACE FUNCTION public.marketing_topic_share(p_topic_id text, p_topic_patch jsonb, p_template_patch jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_topic_id text := btrim(coalesce(p_topic_id, ''));
+  v_topic jsonb;
+  v_templates jsonb := '[]'::jsonb;
+BEGIN
+  IF v_topic_id = '' THEN
+    RAISE EXCEPTION '营销选题编号无效' USING ERRCODE = '22023';
+  END IF;
+  IF p_topic_patch IS NULL OR jsonb_typeof(p_topic_patch) <> 'object' THEN
+    RAISE EXCEPTION '营销分享参数无效' USING ERRCODE = '22023';
+  END IF;
+  v_topic := public.marketing_update('topics', v_topic_id, p_topic_patch - '_capture_guard');
+  IF v_topic IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF p_template_patch IS NOT NULL AND jsonb_typeof(p_template_patch) = 'object' THEN
+    UPDATE marketing_private.marketing_templates t
+    SET visibility = CASE WHEN p_template_patch->>'visibility' IN ('private', 'team') THEN p_template_patch->>'visibility' ELSE t.visibility END,
+        owner_id = COALESCE(NULLIF(btrim(t.owner_id), ''), NULLIF(btrim(coalesce(p_template_patch->>'owner_id', '')), ''), t.owner_id),
+        updated_at = COALESCE((p_template_patch->>'updated_at')::timestamptz, t.updated_at)
+    WHERE t.source_asset = 'topic:' || v_topic_id;
+    SELECT coalesce(jsonb_agg(to_jsonb(t) - 'seq' ORDER BY t.id), '[]'::jsonb)
+    INTO v_templates
+    FROM marketing_private.marketing_templates t
+    WHERE t.source_asset = 'topic:' || v_topic_id;
+  END IF;
+  RETURN jsonb_build_object('topic', v_topic, 'templates', v_templates);
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION public.marketing_topic_share(text, jsonb, jsonb)
+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+GRANT EXECUTE ON FUNCTION public.marketing_topic_share(text, jsonb, jsonb) TO marketing_bff;
+
 -- 7. 迁移自检：新列/约束/索引存在，权限矩阵不回归（异常则回滚）
 DO $verify_marketing_privacy_share$
 BEGIN
@@ -196,6 +238,15 @@ BEGIN
         OR has_function_privilege('service_role', p.oid, 'EXECUTE') OR has_function_privilege('marketing_bff', p.oid, 'EXECUTE'))
   ) THEN
     RAISE EXCEPTION '营销私有辅助函数不应可被外部角色执行';
+  END IF;
+  IF to_regprocedure('public.marketing_topic_share(text, jsonb, jsonb)') IS NULL THEN
+    RAISE EXCEPTION '缺少原子分享/收回 RPC marketing_topic_share';
+  END IF;
+  IF has_function_privilege('anon', 'public.marketing_topic_share(text, jsonb, jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.marketing_topic_share(text, jsonb, jsonb)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.marketing_topic_share(text, jsonb, jsonb)', 'EXECUTE')
+     OR NOT has_function_privilege('marketing_bff', 'public.marketing_topic_share(text, jsonb, jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'marketing_topic_share 权限矩阵异常（仅 marketing_bff 可执行）';
   END IF;
 END
 $verify_marketing_privacy_share$;

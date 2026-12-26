@@ -16,6 +16,15 @@ import {
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TEST_PASSWORD = 'CrmPoolTest2026';
 const T0 = Date.parse('2026-12-26T02:00:00.000Z'); // 2026-12-26 10:00 北京时间
+const CRM_TEST_STAFF_DEPARTMENTS = '13800000001=huiji,13800000002=yongxun,13800000003=huiji';
+const CRM_TEST_STAFF_DIRECTORY = [
+  { id: 'demo_admin', name: '杨馆长', phone: '13800000000', role: 'admin', department: 'admin', active: true },
+  { id: 'demo_coach_a', name: '陈教练', phone: '13800000001', role: 'coach', department: 'huiji', active: true },
+  { id: 'demo_coach_b', name: '林教练', phone: '13800000002', role: 'coach', department: 'yongxun', active: true },
+  { id: 'demo_coach_c', name: '赵教练', phone: '13800000003', role: 'coach', department: 'huiji', active: true },
+  { id: 'demo_manager', name: '周经理', phone: '13800000004', role: 'manager', department: 'huiji', active: true },
+  { id: 'demo_manager_m', name: '钱经理', phone: '13800000005', role: 'manager', department: 'yongxun', active: true }
+];
 
 function buildSeed() {
   const seed = demoSeed();
@@ -41,6 +50,8 @@ async function startServer({ nowRef = { ms: T0 } } = {}) {
       secret: 'test-crm-pool-secret', pepper: '', staticDir: join(ROOT, 'dist-web'), performanceDir: join(ROOT, 'performance'),
       adminPhones: ['13800000000'], managerPhones: ['13800000004', '13800000005'], marketingPhones: ['13800000006'],
       managerDepartments: '13800000004=huiji,13800000005=yongxun',
+      crmStaffDepartments: CRM_TEST_STAFF_DEPARTMENTS,
+      crmStaffDirectory: CRM_TEST_STAFF_DIRECTORY,
       crmPoolStore, now: () => nowRef.ms, localPublicMount: true, sessionCacheTtlMs: 0, sessionTtlMs: 365 * 86400 * 1000
     }
   });
@@ -208,12 +219,16 @@ test('公海隔离：营销角色 403；公海列表硬脱敏；未领取仅脱�
     // 公海列表（教练视角）：硬脱敏，绝无明文手机号/姓名；在库 0/20
     const bootA = await coachA.request('/api/crm-pool/bootstrap');
     assert.equal(bootA.status, 200);
-    assert.equal(bootA.body.data.pool.length, 325);
+    assert.equal(bootA.body.data.pool.length, 30);
+    assert.equal(bootA.body.data.poolPaging.total, 325);
+    assert.equal(bootA.body.data.poolPaging.pageSize, 30);
     assert.deepEqual(bootA.body.data.capacity, { held: 0, limit: 20, remaining: 20 });
     assert.equal(/1390002\d{4}/.test(bootA.text), false, '公海 bootstrap/列表响应全文不得出现明文手机号');
     assert.equal(/1[3-9]\d{9}/.test(JSON.stringify(bootA.body.data.pool)), false, '公海列表不得出现任何 11 位明文手机号');
     assert.equal(JSON.stringify(bootA.body.data.pool).includes('合成家长'), false, '公海列表不得出现明文姓名');
-    const poolItem = bootA.body.data.pool.find((item) => item.phone_masked === '139****0001');
+    const poolSearch = await coachA.request('/api/crm-pool/pool?search=139****0001&pageSize=10');
+    assert.equal(poolSearch.status, 200);
+    const poolItem = poolSearch.body.data.items.find((item) => item.phone_masked === '139****0001');
     assert.ok(poolItem);
     assert.equal(poolItem.phone, undefined);
     assert.equal(poolItem.name, undefined);
@@ -341,7 +356,10 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     const returned = await coachA.request(`/api/crm-pool/leads/${ids[4]}/return`, { method: 'POST', body: { reason: '暂无意向' } });
     assert.equal(returned.status, 200);
     assert.equal(returned.body.data.lead.pool_status, 'pool');
-    assert.equal(returned.body.data.lead.owner_id, '');
+    assert.equal(returned.body.data.masked, true);
+    assert.equal(returned.body.data.lead.phone, undefined);
+    assert.equal(returned.body.data.lead.name, undefined);
+    assert.equal(JSON.stringify(returned.body).includes('1390002'), false, '退回响应不得泄露明文手机号');
     assert.equal(returned.body.data.lead.cooldown_until, new Date(T0 + 3 * 86400000).toISOString());
     // 全局冷却：任何人立即领取都 409 COOLDOWN_ACTIVE
     assert.equal((await claim(coachB, ids[4])).body.code, 'COOLDOWN_ACTIVE');
@@ -371,7 +389,7 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     assert.equal((await coachA.request(`/api/crm-pool/leads/${ids[6]}/followups`, { method: 'POST', body: { result: 'connected', note: '首次跟进已完成' } })).status, 200);
     // tBase + 24h - 1ms：coachB 的 ids[5] 尚未满 24h，不回收
     nowRef.ms = tBase + 24 * 3600000 - 1;
-    assert.equal((await manager.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} })).body.data.recycled, 0);
+    assert.equal((await admin.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} })).body.data.recycled, 0);
     // 恰好 24h：coachB 名下 ids[5] 未首跟 → 逾期禁领；管理回收仅回收该客户；coachA 的 ids[6] 已首跟未逾期
     nowRef.ms = tBase + 24 * 3600000;
     const blockedB = await claim(coachB, ids[7]);
@@ -382,11 +400,11 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     assert.equal(bootBOverdue.body.data.overdue.noFirst, 1);
     assert.deepEqual(bootBOverdue.body.data.overdueLeadIds, [ids[5]]);
     assert.equal((await coachA.request('/api/crm-pool/bootstrap')).body.data.overdue.blocked, false);
-    const recycle1 = await manager.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} });
+    const recycle1 = await admin.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} });
     assert.equal(recycle1.status, 200);
     assert.equal(recycle1.body.data.recycled, 1);
     assert.deepEqual(recycle1.body.data.leadIds, [ids[5]]);
-    const recycleAgain = await manager.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} });
+    const recycleAgain = await admin.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} });
     assert.equal(recycleAgain.body.data.recycled, 0, '自动回收幂等');
     const recycledDetail = await coachB.request(`/api/crm-pool/leads/${ids[5]}`);
     assert.equal(recycledDetail.body.data.masked, true, '回收后回到公海仅脱敏');
@@ -403,9 +421,9 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
     // 连续 7 天未跟进：coachA 的 ids[6] 在 tBase+1h 跟进；推进到满 7 天 -1ms 不回收，恰好满 7 天回收
     const tFollow = tBase + 3600000;
     nowRef.ms = tFollow + 7 * 86400000 - 1;
-    assert.equal((await manager.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} })).body.data.recycled, 0);
+    assert.equal((await admin.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} })).body.data.recycled, 0);
     nowRef.ms = tFollow + 7 * 86400000;
-    const recycle7 = await manager.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} });
+    const recycle7 = await admin.request('/api/crm-pool/admin/recycle', { method: 'POST', body: {} });
     assert.ok(recycle7.body.data.leadIds.includes(ids[6]), '连续 7 天未跟进自动回收');
     const recycle7Log = srv.crmPoolStore._db.logs.filter((log) => log.lead_id === ids[6] && log.action === 'recycle').at(-1);
     assert.equal(recycle7Log.actor_id, 'system');
@@ -455,15 +473,25 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
       assert.equal(newOwnerDetail.status, 200);
       assert.equal(newOwnerDetail.body.data.lead.phone.startsWith('1390002'), true);
       assert.equal(newOwnerDetail.body.data.permissions.can_followup, true);
-      // 转交给当前归属人 → 400
-      const transferSelf = await manager2.request(`/api/crm-pool/leads/${poolIds[2]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b' } });
+      // M2：会籍经理不可读取/操作泳训经理部门客户；转交目标仅可本部门在职员工
+      assert.equal((await manager2.request(`/api/crm-pool/leads/${poolIds[2]}`)).status, 403);
+      assert.equal((await manager2.request(`/api/crm-pool/leads/${poolIds[2]}`)).body.code, 'CROSS_DEPARTMENT');
+      const crossDeptReturn = await manager2.request(`/api/crm-pool/leads/${poolIds[2]}/admin-return`, { method: 'POST', body: { note: '越权回池' } });
+      assert.equal(crossDeptReturn.status, 403);
+      assert.equal(crossDeptReturn.body.code, 'CROSS_DEPARTMENT');
+      const crossDeptTransfer = await manager2.request(`/api/crm-pool/leads/${poolIds[3]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_b' } });
+      assert.equal(crossDeptTransfer.status, 403);
+      assert.equal(crossDeptTransfer.body.code, 'TARGET_OUT_OF_DEPARTMENT');
+      // 转交给当前归属人 → 400（管理员视角 / 本部门经理视角均可）
+      const transferSelf = await manager2.request(`/api/crm-pool/leads/${poolIds[3]}/transfer`, { method: 'POST', body: { toOwnerId: 'demo_coach_a' } });
       assert.equal(transferSelf.status, 400, JSON.stringify(transferSelf.body));
       assert.equal(transferSelf.body.code, 'TRANSFER_TO_SELF');
-      // 主管单客户回池（无冷却，立即回公海）
-      const adminReturn = await manager2.request(`/api/crm-pool/leads/${poolIds[2]}/admin-return`, { method: 'POST', body: { note: '客户异议' } });
+      // 主管单客户回池（管理员对泳训部门客户操作；无冷却，立即回公海）
+      const adminReturn = await admin2.request(`/api/crm-pool/leads/${poolIds[2]}/admin-return`, { method: 'POST', body: { note: '客户异议' } });
       assert.equal(adminReturn.status, 200);
       assert.equal(adminReturn.body.data.lead.pool_status, 'pool');
-      assert.equal(adminReturn.body.data.lead.owner_id, '');
+      assert.equal(adminReturn.body.data.lead.phone, undefined);
+      assert.equal(adminReturn.body.data.masked, true);
       const adminReturnedLead = srv2.crmPoolStore._db.leads.find((item) => item.id === poolIds[2]);
       assert.equal(adminReturnedLead.cooldown_until, null);
       // 按人员批量回池（离职）：coachB2 名下当前 0 个（刚被回池）；把 ids[3..] 转给 coachB2 再转交全部给 coachC 或回池
@@ -474,7 +502,11 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
       // 按人员批量转交：coachB2 无在库 → 先领 2 个，再从 coachA2? coachA2 已空；让 coachB2 领 2 个后转到 demo_coach_c
       assert.equal((await coachB2.request(`/api/crm-pool/leads/${poolIds[10]}/claim`, { method: 'POST', body: {} })).status, 200);
       assert.equal((await coachB2.request(`/api/crm-pool/leads/${poolIds[11]}/claim`, { method: 'POST', body: {} })).status, 200);
-      const transferAll = await manager2.request('/api/crm-pool/admin/owners/demo_coach_b/transfer-all', { method: 'POST', body: { toOwnerId: 'demo_coach_c', toOwnerName: '赵教练', note: '组内交接' } });
+      // M2：会籍经理跨部门批量转交泳训员工被拒 403；由管理员执行
+      const crossBulk = await manager2.request('/api/crm-pool/admin/owners/demo_coach_b/transfer-all', { method: 'POST', body: { toOwnerId: 'demo_coach_c', note: '越权批量转交' } });
+      assert.equal(crossBulk.status, 403);
+      assert.equal(crossBulk.body.code, 'CROSS_DEPARTMENT');
+      const transferAll = await admin2.request('/api/crm-pool/admin/owners/demo_coach_b/transfer-all', { method: 'POST', body: { toOwnerId: 'demo_coach_c', toOwnerName: '赵教练', note: '组内交接' } });
       assert.equal(transferAll.status, 200, JSON.stringify(transferAll.body).slice(0, 200));
       assert.equal(transferAll.body.data.affected, 2);
       assert.equal((await coachB2.request('/api/crm-pool/bootstrap')).body.data.capacity.held, 0);
@@ -496,7 +528,8 @@ test('状态流转与风控：跟进/预约、空号拒联停联、成交释放�
       // （此处目标 coachC 在库 2，不触发；已在 store 层单测容量上限）
       const managerOverview = await manager2.request('/api/crm-pool/admin/overview');
       assert.equal(managerOverview.status, 200);
-      assert.equal(managerOverview.body.data.totals.leads_total, 325);
+      assert.equal(managerOverview.body.data.staff.every((item) => item.department === 'huiji'), true, '经理转交下拉仅本部门可信员工');
+      assert.equal(managerOverview.body.data.owners.some((row) => row.owner_id === 'demo_coach_b'), false, '会籍经理看板不包含泳训员工');
     } finally { await srv2.close(); }
   } finally { await srv.close(); }
 });

@@ -9,16 +9,17 @@ const adapterPath = new URL('../src/crm-pool-postgrest-store.mjs', import.meta.u
 
 const TABLES = ['crm_leads', 'crm_lead_orders', 'crm_lead_followups', 'crm_lead_pool_logs'];
 const PUBLIC_RPCS = [
-  'crm_pool_list', 'crm_pool_claim', 'crm_pool_followup', 'crm_pool_action', 'crm_pool_recycle',
-  'crm_pool_import_batch', 'crm_pool_rollback_batch'
+  'crm_pool_list_page', 'crm_pool_detail', 'crm_pool_aggregate', 'crm_pool_claim', 'crm_pool_followup',
+  'crm_pool_action', 'crm_pool_recycle', 'crm_pool_import_batch', 'crm_pool_import_context',
+  'crm_pool_rollback_batch', 'crm_pool_owner_return_all', 'crm_pool_owner_transfer_all'
 ];
-const PRIVATE_HELPERS = ['crm_fail', 'new_id'];
+const PRIVATE_HELPERS = ['crm_fail', 'new_id', 'sanitize_source', 'sanitize_ticket'];
 
 function stripComments(sql) {
   return sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
 }
 
-test('CRM 公海迁移：独立 schema、4 张表、RLS 默认 deny、仅 crm_pool_bff 可执行 7 个 RPC、不触碰既有表', async () => {
+test('CRM 公海迁移：独立 schema、4 张表、RLS 默认 deny、仅 crm_pool_bff 可执行 12 个 RPC、不触碰既有表', async () => {
   const raw = await readFile(migrationPath, 'utf8');
   const sql = stripComments(raw);
 
@@ -44,7 +45,7 @@ test('CRM 公海迁移：独立 schema、4 张表、RLS 默认 deny、仅 crm_po
   assert.match(sql, /REVOKE ALL ON ALL SEQUENCES IN SCHEMA crm_pool_private FROM PUBLIC, anon, authenticated, service_role, crm_pool_bff;/);
   assert.doesNotMatch(sql, /GRANT\s+(?:SELECT|INSERT|UPDATE|DELETE|ALL)[^;]*\sON\s+(?:TABLE\s+)?crm_pool_private/i, '禁止向任何角色授予表级权限');
 
-  // GRANT 仅允许：角色成员授予 authenticator、public schema USAGE、7 个 RPC 给 crm_pool_bff
+  // GRANT 仅允许：角色成员授予 authenticator、public schema USAGE、12 个 RPC 给 crm_pool_bff
   const grants = sql.match(/\bGRANT\s+[^;]+;/gi) || [];
   assert.ok(grants.length >= 3);
   for (const stmt of grants) {
@@ -85,19 +86,42 @@ test('CRM 公海迁移：独立 schema、4 张表、RLS 默认 deny、仅 crm_po
   assert.match(sql, /CONSTRAINT crm_lead_followups_kind_shape CHECK/);
   assert.match(sql, /action text NOT NULL CHECK \(action IN \('import_batch', 'rollback_batch', 'claim', 'return', 'recycle', 'invalid_stop', 'convert', 'transfer', 'admin_return'\)\)/);
   // 关键规则在 SQL 中强校验：条件更新影响行数=0、advisory lock、冷却 3 天/7 天、24h/7d 回收、库容 20
-  assert.match(sql, /pg_advisory_xact_lock\(hashtext\('crm_pool_claim_actor:' \|\| v_actor\)\)/);
+  assert.match(sql, /pg_advisory_xact_lock\(hashtext\('crm_pool_capacity:' \|\| v_actor\)\)/);
+  assert.match(sql, /pg_advisory_xact_lock\(hashtext\('crm_pool_capacity:' \|\| v_target\)\)/);
+  assert.match(sql, /pg_advisory_xact_lock\(hashtext\('crm_pool_capacity:' \|\| v_key\)\)/);
   assert.match(sql, /UPDATE crm_pool_private\.crm_leads SET[\s\S]*?WHERE id = v_lead\.id AND pool_status = 'pool' AND \(cooldown_until IS NULL OR cooldown_until <= v_now\);/);
   assert.match(sql, /IF NOT FOUND THEN[\s\S]*?LEAD_ALREADY_CLAIMED/);
-  assert.match(sql, /l\.action IN \('return', 'recycle'\)[\s\S]*?l\.before_owner_id = v_actor AND l\.created_at > v_now - interval '7 days'/);
+  assert.match(sql, /l\.action IN \('return', 'recycle'\)[\s\S]*?l\.before_owner_id = v_actor AND l\.created_at > v_now - interval '168 hours'/);
   assert.match(sql, /IF v_count >= 20 THEN[\s\S]*?CAPACITY_LIMIT_REACHED/);
   assert.match(sql, /OVERDUE_CLAIM_BLOCKED/);
   assert.match(sql, /claimed_at <= v_now - interval '24 hours'/);
   assert.match(sql, /x\.first_followup_at IS NULL AND x\.claimed_at <= v_now - interval '24 hours'/);
-  assert.match(sql, /coalesce\(l\.last_followup_at, l\.first_followup_at\) <= v_now - interval '7 days'/);
-  assert.match(sql, /cooldown_until = v_now \+ interval '3 days'/);
+  assert.match(sql, /coalesce\(l\.last_followup_at, l\.first_followup_at\) <= v_now - interval '168 hours'/);
+  assert.match(sql, /cooldown_until = v_now \+ interval '72 hours'/);
   assert.match(sql, /ROLLBACK_BLOCKED/);
   assert.match(sql, /ROLLBACK_MISMATCH/);
   assert.match(sql, /BATCH_ROLLED_BACK/);
+  assert.match(sql, /BATCH_CONFLICT/);
+  assert.match(sql, /EMPTY_IMPORT_BATCH/);
+  // B1：回滚先按固定顺序锁定整批客户行，再复查状态/跟进/所有非 import_batch 日志
+  assert.match(sql, /FOR v_lock IN\s+SELECT l\.id FROM crm_pool_private\.crm_leads l WHERE l\.import_batch_id = v_batch ORDER BY l\.id FOR UPDATE/);
+  assert.match(sql, /lg\.lead_id = l\.id AND lg\.action <> 'import_batch'/);
+  // M1/M3：批量转交先按固定顺序锁涉及归属人容量锁，再按 id 锁客户行
+  assert.match(sql, /SELECT DISTINCT k FROM unnest\(ARRAY\[v_owner, v_target\]\) AS k ORDER BY k/);
+  assert.match(sql, /WHERE l\.owner_id = v_owner AND l\.pool_status = 'claimed' ORDER BY l\.id FOR UPDATE/);
+  // m6：不得再出现日历日 interval，统一固定小时 UTC 时长
+  assert.doesNotMatch(sql, /interval '\d+ days?'/i);
+  assert.match(sql, /interval '168 hours'/);
+  assert.match(sql, /interval '72 hours'/);
+  // m5：聚合函数区分当前周期与累计口径，严格 < 24h 达标
+  assert.match(sql, /'current_cycle'/);
+  assert.match(sql, /'cumulative'/);
+  assert.match(sql, /l\.first_followup_at < l\.claimed_at \+ interval '24 hours'/);
+  // B2：来源渠道与票种白名单清洗 + 数据库 CHECK
+  assert.match(sql, /crm_pool_private\.sanitize_source\(/);
+  assert.match(sql, /crm_pool_private\.sanitize_ticket\(/);
+  assert.match(sql, /ADD CONSTRAINT crm_leads_source_enum_check\s+CHECK/);
+  assert.match(sql, /ADD CONSTRAINT crm_lead_orders_ticket_enum_check\s+CHECK/);
 
   // 幂等标记与 schema 缓存刷新
   for (const marker of [/CREATE OR REPLACE FUNCTION/g, /CREATE TABLE IF NOT EXISTS/g, /CREATE INDEX IF NOT EXISTS/g]) {
@@ -110,7 +134,7 @@ test('CRM 公海迁移：独立 schema、4 张表、RLS 默认 deny、仅 crm_po
   assert.match(sql, /NOT has_function_privilege\('crm_pool_bff', p\.oid, 'EXECUTE'\)/);
 });
 
-test('CRM 公海回滚脚本：幂等移除 7 个 RPC / 4 张表 / schema / 角色，不触碰既有对象', async () => {
+test('CRM 公海回滚脚本：幂等移除 12 个 RPC（含旧签名）/ 4 张表 / schema / 角色，不触碰既有对象', async () => {
   const raw = await readFile(rollbackPath, 'utf8');
   const sql = stripComments(raw);
   assert.equal(/assessment_|wecom_/i.test(sql), false, '回滚脚本不得触碰 assessment_*/wecom_* 体系');

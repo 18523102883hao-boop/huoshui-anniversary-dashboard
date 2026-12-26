@@ -1,7 +1,11 @@
 -- 营销增长中心 · 隐私/分享迁移回退脚本（仅回退 sql/20261226_marketing_privacy_share.sql）
 -- 范围：恢复旧版私有辅助函数（不含 visibility/owner_id/shared_* 列）、恢复全局作品唯一索引、删除新增列与索引。
 --       不删除 marketing_private schema 或任何营销数据行；如需整库回退营销模块，请使用 deploy/marketing-rollback.sql。
--- 注意：若已出现不同归属人重复收藏同一作品（新唯一键允许），恢复旧全局唯一索引会失败；请先按需清理重复行后再执行。
+-- 去重与隐私备份（M9）：合法的跨归属人重复收藏不会被静默丢弃：
+--   1) 将冲突重复行完整备份到私有表 marketing_private.marketing_topics_privacy_rollback_backup（RLS 开启零 policy、不向任何外部角色授权）；
+--   2) 将模板/任务/点评对重复行的引用归并到保留行（备份表记录 kept_topic_id 供人工追溯/恢复）；
+--   3) 仅在主表按 (platform, platform_item_id) 保留一条（优先团队可见、最早创建、id 最小）后恢复旧全局唯一索引，再删除新增列。
+-- 备份表用于保留隐私与无损追溯，不随增量回滚删除；整库回退请使用 deploy/marketing-rollback.sql。
 -- 幂等：可重复执行；末尾 NOTIFY pgrst 重载 schema。
 
 BEGIN;
@@ -113,7 +117,95 @@ REVOKE ALL ON FUNCTION
   marketing_private.resource_defaults(text)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
--- 2. 索引回退（先恢复旧全局唯一索引，再删新索引；重复收藏冲突时此处报错回滚，需人工清理）
+-- 2. 删除原子分享 RPC（增量能力，回退后不再存在）
+DROP FUNCTION IF EXISTS public.marketing_topic_share(text, jsonb, jsonb);
+
+-- 3. 跨归属人重复收藏：先隔离备份 + 归并引用，再恢复旧全局唯一索引（全程单事务）
+DO $quarantine_duplicates$
+DECLARE
+  v_has_visibility boolean;
+  v_cols text;
+  v_dup record;
+  v_backup_exists boolean;
+BEGIN
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'marketing_private' AND table_name = 'marketing_topics' AND column_name = 'visibility'
+  ) INTO v_has_visibility;
+  IF NOT v_has_visibility THEN
+    RETURN;
+  END IF;
+  IF to_regclass('marketing_private.marketing_topics') IS NULL THEN
+    RETURN;
+  END IF;
+
+  CREATE TABLE IF NOT EXISTS marketing_private.marketing_topics_privacy_rollback_backup (
+    LIKE marketing_private.marketing_topics INCLUDING DEFAULTS,
+    backup_seq bigserial PRIMARY KEY,
+    backed_up_at timestamptz NOT NULL DEFAULT now(),
+    backup_reason text NOT NULL DEFAULT 'duplicate_platform_item_across_owners',
+    kept_topic_id text NOT NULL DEFAULT ''
+  );
+  ALTER TABLE marketing_private.marketing_topics_privacy_rollback_backup ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON TABLE marketing_private.marketing_topics_privacy_rollback_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+  CREATE INDEX IF NOT EXISTS marketing_topics_rollback_backup_kept_idx
+    ON marketing_private.marketing_topics_privacy_rollback_backup (kept_topic_id, id);
+
+  CREATE TEMP TABLE _marketing_topic_dups ON COMMIT DROP AS
+  SELECT id, platform, platform_item_id, kept_id
+  FROM (
+    SELECT id, platform, platform_item_id,
+      first_value(id) OVER (
+        PARTITION BY platform, platform_item_id
+        ORDER BY (CASE WHEN visibility = 'team' THEN 0 ELSE 1 END), created_at ASC NULLS LAST, id ASC
+      ) AS kept_id,
+      row_number() OVER (
+        PARTITION BY platform, platform_item_id
+        ORDER BY (CASE WHEN visibility = 'team' THEN 0 ELSE 1 END), created_at ASC NULLS LAST, id ASC
+      ) AS rn
+    FROM marketing_private.marketing_topics
+    WHERE platform_item_id <> ''
+  ) ranked
+  WHERE rn > 1;
+
+  SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+  INTO v_cols
+  FROM information_schema.columns
+  WHERE table_schema = 'marketing_private' AND table_name = 'marketing_topics';
+
+  FOR v_dup IN SELECT id, kept_id FROM _marketing_topic_dups ORDER BY id LOOP
+    -- 备份完整原始行（含 owner_id/visibility/notes 等隐私字段；备份表仅数据库所有者可访问）
+    EXECUTE format(
+      'INSERT INTO marketing_private.marketing_topics_privacy_rollback_backup (%s, backup_reason, kept_topic_id)
+       SELECT %s, %L, $2 FROM marketing_private.marketing_topics WHERE id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM marketing_private.marketing_topics_privacy_rollback_backup b
+           WHERE b.id = $1 AND b.kept_topic_id = $2 AND b.backup_reason = %L
+         )',
+      v_cols, v_cols, 'duplicate_platform_item_across_owners', 'duplicate_platform_item_across_owners'
+    ) USING v_dup.id, v_dup.kept_id;
+    -- 归并引用到保留行，避免模板/任务/点评悬挂在已隔离行上
+    UPDATE marketing_private.marketing_templates
+      SET source_asset = 'topic:' || v_dup.kept_id
+      WHERE source_asset = 'topic:' || v_dup.id;
+    UPDATE marketing_private.marketing_tasks
+      SET topic_id = v_dup.kept_id
+      WHERE topic_id = v_dup.id;
+    UPDATE marketing_private.marketing_comments
+      SET target_id = v_dup.kept_id
+      WHERE target_type = 'topic' AND target_id = v_dup.id;
+  END LOOP;
+
+  DELETE FROM marketing_private.marketing_topics t
+  USING _marketing_topic_dups d
+  WHERE t.id = d.id;
+
+  -- 备份表/临时表结构已就绪提示（仅 owner 可见）
+  SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'marketing_private' AND c.relname = 'marketing_topics_privacy_rollback_backup') INTO v_backup_exists;
+END
+$quarantine_duplicates$;
+
 DO $restore_index$
 BEGIN
   IF to_regclass('marketing_private.marketing_topics') IS NOT NULL THEN
@@ -125,7 +217,7 @@ BEGIN
 END
 $restore_index$;
 
--- 3. 删除新增列
+-- 4. 删除新增列（backup 表保留隐私列与原始数据）
 ALTER TABLE marketing_private.marketing_topics
   DROP COLUMN IF EXISTS shared_at,
   DROP COLUMN IF EXISTS shared_by,

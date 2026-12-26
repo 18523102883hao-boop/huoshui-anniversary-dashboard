@@ -159,6 +159,8 @@ export interface S4StaffRow {
   deptAmt: bigint;
   depAmt: bigint;
   dealCount: number;
+  deptDealCount: number;
+  depositDealCount: number;
   lastDeal: string | null;
   daysSince: number;
   work: { days: number; metrics: Map<string, number> } | null;
@@ -416,9 +418,11 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
         ? Math.max(0, Math.round(dayDistance(lastDeal, todayInView)))
         : Math.max(0, Math.round(dayDistance(basePeriod.start, todayInView)));
       const work = workByStaff.get(person.name) ?? null;
-      const dealCount = eligibleDeals.filter((d) => d.staff_name === person.name).length;
+      const deptDealCount = eligibleDeals.filter((d) => d.staff_name === person.name && d.dept === dept.name).length;
+      const depositDealCount = eligibleDeals.filter((d) => d.staff_name === person.name && d.dept === '定金').length;
+      const dealCount = deptDealCount + depositDealCount;
       const effortScore = work ? [...work.metrics.values()].reduce((acc, n) => acc + n, 0) : null;
-      return { ...person, dept: { name: dept.name, role: dept.role }, goal, actual, deptAmt, depAmt, work, lastDeal, daysSince, dealCount, effortScore };
+      return { ...person, dept: { name: dept.name, role: dept.role }, goal, actual, deptAmt, depAmt, deptDealCount, depositDealCount, work, lastDeal, daysSince, dealCount, effortScore };
     })
     .sort((a, b) => compareMoney(b.actual, a.actual) || a.name.localeCompare(b.name, 'zh-CN'));
 
@@ -800,7 +804,13 @@ export function buildS4Selection(model: S4Model, actor: S4HomeActor | null | und
   const actual = isAll ? model.allActual : summary!.actual;
   const goal = isAll ? model.allGoal : summary!.goal;
   const baseRow = tierRows.find((row) => row.tier === 100) || null;
-  const ranking = isAll ? model.ranking : model.ranking.filter((person) => person.dept?.name === summary!.name);
+  // M12：单部门排行使用部门实际额与部门成交笔数重算（不含定金）；「全部」视角才计入定金个人实绩
+  const ranking = isAll
+    ? model.ranking
+    : model.ranking
+        .filter((person) => person.dept?.name === summary!.name)
+        .map((person) => ({ ...person, actual: person.deptAmt, depAmt: 0n, dealCount: person.deptDealCount }))
+        .sort((a, b) => compareMoney(b.actual, a.actual) || a.name.localeCompare(b.name, 'zh-CN'));
   const yesterdayByDept = new Map<string, { actual: bigint; count: number }>();
   if (isAll) {
     for (const item of model.summaries) {
@@ -841,4 +851,3 @@ export function buildS4Selection(model: S4Model, actor: S4HomeActor | null | und
     defaultKey
   };
 }
-

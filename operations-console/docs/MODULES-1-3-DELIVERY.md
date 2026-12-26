@@ -135,9 +135,9 @@
 | 验证 | 命令 | 结果 |
 |---|---|---|
 | 类型检查 | `npm run typecheck` | 通过（0 error） |
-| 单元/接口测试（含构建） | `npm test` | **196/196 通过**（基线 188；新增模块1 5 项 + 模块2 1 项 + 模块3 1 项 + SQL 1 项） |
-| PGlite 真实 SQL + 适配器全链路 | `PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs` | **ALL PASSED: 224 checks**（rpc calls 257；基线 203） |
-| 双端实测（Chromium mock-server） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<free> LOCAL_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npx playwright test --config e2e/playwright.config.ts e2e/marketing.spec.ts` | 桌面 4/4 + 手机 2/2 通过（结果见 `/tmp/ops-crm-e2e-final.log`；截图外接盘 `/Volumes/28AQUATICSCENTRE2T-DATA/ops-crm-e2e-shots/`） |
+| 单元/接口测试（含构建） | `npm test` | **221/221 通过**（0 失败 0 跳过；含 R1 新增 CRM/权限/营销回归） |
+| PGlite 真实 SQL + 适配器全链路 | `PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs` | **ALL PASSED: 245 checks**（rpc calls 322；含 R1：M9 无归属兜底/重复收藏回滚备份与引用归并、B3 同作品手动采集保持私有、M13 原子分享部分失败回滚/模板联动/任务模板反查隐藏与点评统一授权） |
+| 双端实测（Chromium mock-server） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<free> LOCAL_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ASSESSMENT_SCREENSHOT_DIR=/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2 npx playwright test --config e2e/playwright.config.ts e2e/crm-pool.spec.ts e2e/marketing.spec.ts e2e/s4-home.spec.ts` | **17 通过 / 11 跳过 / 0 失败**（营销 6 通过 4 跳过；S4 首页 5 通过 3 跳过；CRM 6 通过 4 跳过；日志与截图见 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/`） |
 
 > 说明：`/tmp/s4-pglite` 原先缺少 `dist/index.js`，本轮用 `npm install @electric-sql/pglite@0.6.3` 在 `/tmp/s4-pglite` 恢复后执行；不影响仓库依赖。`node_modules` 链接到外接盘 `/Volumes/28AQUATICSCENTRE2T-DATA/ops-crm-pool-nm/node_modules`（已加入本 worktree 的 git exclude，不提交）。
 
@@ -159,6 +159,25 @@
 2. **未做真实 AI 桥调用（模块 2 生产）**：本轮隔离测试用 mock AI 桥/本地模板降级；生产 AI 桥 `MARKETING_AI_BRIDGE_URL` 不变，仍需确认 Nginx 读超时 ≥130s（既有部署说明已配置 150s）。
 3. **管理员=张浩的角色口径**：实现按 `admin` 角色判定“可看并拆全部”，若未来新增 admin 账号将同样获得全量可见；如需仅限张浩本人需另行改为手机号白名单。
 4. **AI 拆解模板与选题 business_line 的既有口径**：模板 `business_line` 仍取 `topic.business_line`（非改写目标赛道），沿用既有行为；分享后按 general/原业务线切片可见。
-5. **旧全局唯一索引回退条件**：新去重键允许不同归属人收藏同一作品；若上线后出现此类重复，增量回滚脚本恢复旧全局唯一索引会报错，需先人工去重。
+5. **旧全局唯一索引回退条件（R1 已整改）**：新去重键允许不同归属人收藏同一作品；`deploy/marketing-privacy-share-rollback.sql` 现会先把冲突重复行完整备份到私有表 `marketing_private.marketing_topics_privacy_rollback_backup`（RLS 开启、零 policy、无外部角色授权，保留 `owner_id/visibility/标题/备注` 等原行及 `kept_topic_id`），并把模板/任务/点评引用归并到保留行后再恢复旧全局唯一索引；整库回退 `deploy/marketing-rollback.sql` 会清理该备份表。
 6. **“保留分配接收”释义**：本轮按“保留既有宣传任务分配（部门/责任人）→ 经理提交验收（接收）”实现，并补充分享后团队选题的「分配宣传任务」入口；未新增独立“公海/团队选题领取”状态机。
 7. **e2e 为 mock-server 合成数据**（非生产真机）；真机企微内置浏览器未测。
+
+---
+
+## 7. R1 独立盲审整改记录（模块 1–3，2026-12-26）
+
+| 项 | 整改内容 | 回归证据 |
+|---|---|---|
+| B3 手动采集泄露私有笔记 | `http-app.mjs` `findTopicDuplicateForActor` 对 `source_type='collection'` 传 `ownOnly:true`，只匹配 `actor.id` 本人记录；团队已有同作品时另建本人默认私有记录，绝不复用/合并团队行；团队副本仅经显式分享产生 | PGlite：`b3_manual_collection_same_team_item_stays_private`、`b3_team_cannot_see_peer_private_collection`、`b3_admin_sees_both_team_and_private_rows`、`b3_peer_marketing_cannot_see_private_collection`、`b3_own_collection_dedupe_still_works` |
+| M9 迁移/回滚 | 正向迁移旧行 `owner_id` 兜底 `'legacy_unassigned'`（保持私有仅管理员可见，无 `23502`）；回滚新增冲突重复项私有隔离备份表 + 引用归并，再恢复旧全局唯一索引，支持合法跨归属人重复收藏无损回滚 | PGlite：`privacy_backfill_unowned_fallback_private`、`privacy_rollback_quarantines_duplicate_with_backup`、`privacy_rollback_merges_references`、`privacy_rollback_backup_private_table`、`privacy_rollback_old_rpc_still_works`、`privacy_migration_reapply_after_rollback` |
+| M10 CRM/体测能力解耦 | `src/rbac-core.mjs` 独立输出 `canAccessCrmPool`/`canAccessAssessment`（`isNonCoachStaffActor` 识别 sales/advisor/staff 等 webRole/accountRole）；actor 与 `/api/auth/me` 输出 `capabilities`；App/AppLayout 按能力渲染菜单与底部导航：会籍顾问仅见「客户公海」、无体测入口与体测权限（`/api/assessment/bootstrap` 403）；普通教练保留公海+体测入口且默认落地体测总览 | 单元：`crm-pool-r1.test.mjs` `M10 CRM 与体测能力解耦…`；**真实角色/账号矩阵仍待授权后脱敏核对**（本轮未读取生产人员或生产配置；`resolveWebRole` 对非显式匹配账号仍回落 coach，但 `accountRole/webRole` 为 sales/advisor/staff 时体测能力为 false） |
+| M11 物理/Hash 路由 | 新增 `web/src/lib/routes.ts` 统一规范化路由；App 守卫/渲染与 AppLayout 菜单高亮共用；物理 `/assessment/crm-pool` 与 hash `/assessment/#/crm-pool` 解析相同 | 单元：`M11 统一路由规范化…`；E2E：`CRM公海·路由一致：/assessment/crm-pool 与 /assessment/#/crm-pool 深链、刷新与返回均保持一致` |
+| M12 部门排行定金 | `web/src/lib/s4-model.ts` 单部门排行用部门非定金金额/笔数重算并 `depAmt=0n`；「全部」视角才计入定金个人实绩；同时清理文件末尾多余空行 | 单元：`s4-home-scope.test.mjs` `M12 单部门排行不计定金（合成 300 元定金反例）` |
+| M13 原子分享与关联授权 | 新增单事务 RPC `public.marketing_topic_share(text,jsonb,jsonb)`（`SECURITY DEFINER`、固定 search_path、仅 `marketing_bff` EXECUTE；回滚移除）；共享/私有同步更新选题与全部关联 AI 拆解模板；`resolveMarketingTaskAccess`/`canActorViewMarketingTask` 统一列表、写响应、任务提交与点评授权（模板反查关联选题、隐藏时清空标题/正文/来源/提交说明/凭据/验收意见），`visibleMarketingComments` 异步按同一关联授权过滤 | PGlite：`share_topic_makes_team_visible`、`unshare_topic_returns_private`、`m13_atomic_share_partial_failure_rolls_back_topic_and_template`、`m13_atomic_share_updates_topic_and_template_together`、`m13_task_linked_template_reverse_topic_hidden_in_list`、`m13_hidden_task_comments_not_projected`、`m13_hidden_task_write_and_comment_denied`、`m13_admin_still_sees_task_detail` |
+| m6 / m7 其他 | 模块 1 排行定金与空行已修；`e2e/admin.spec.ts`（入口改 `/assessment/`）、`e2e/mobile.spec.ts`（抽屉「默认」徽标断言）陈旧项已修，并标注需独立 CoachMate 拆分夹具的用例边界（本地 mock 仅校验经营中枢壳降级页 `coachmate-unavailable`） | `npm run typecheck`、`npm test`、Playwright：`marketing.spec.ts` + `s4-home.spec.ts` 11 通过 / 7 跳过 / 0 失败 |
+
+### 7.1 CoachMate 分流边界与真实角色核对说明
+- 独立 CoachMate 服务（4178）继续承接 `/overview`、`/assessment`、`/students`、`/coaches`（由统一入口/`route-owner.mjs` 分流）；本轮只改经营中枢（4179）壳与 CRM 页面，**不能证明 CoachMate 自身底栏可直接进入公海**；需在合并部署或独立拆分夹具中验证两端入口协同。
+- 生产真实账号是否映射为 sales/advisor/staff 及具体 `webRole` 需授权后以脱敏角色矩阵核对（本轮未读取真实人员与生产配置）；在核对前，未显式标记的完整登录账号仍按 `coach` 处理：可访问公海与体测，但经理/市场部 CRM 部门隔离、白名单、后台 403 始终以服务端为准。
+- 移动端入口：普通教练（公海+体测）底栏为「公海 / 总览 / 体测 / 更多」；仅 CRM 的非教练顾问底栏仅「公海 / 更多」，不再出现无关体测入口；市场部为「营销 / 社媒 / 更多」。

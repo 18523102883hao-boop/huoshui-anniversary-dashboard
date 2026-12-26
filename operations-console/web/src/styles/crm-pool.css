@@ -47,11 +47,23 @@
 button.crm-lead-row { cursor: pointer; }
 button.crm-lead-row:active { background: #fafafc; }
 .crm-pool-item { align-items: center; flex-wrap: wrap; }
+.crm-pool-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .crm-lead-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 220px; }
 .crm-lead-main > strong { font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .crm-lead-main > span { font-size: 12.5px; color: #48484a; line-height: 1.45; overflow-wrap: anywhere; }
 .crm-lead-meta { color: #6e6e73 !important; font-size: 12px !important; }
 .crm-lead-warn { color: #9a5b00 !important; font-weight: 600; }
+/* m1：详情标签与值使用 grid 分栏，标签字重/间距清晰，长备注自动换行不粘连 */
+.crm-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 10px 16px; padding: 12px 13px; border-radius: 14px; background: #f7f7fa; }
+.crm-meta-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.crm-meta-grid span { font-size: 11.5px; line-height: 1.35; font-weight: 600; color: #6e6e73; letter-spacing: 0.01em; }
+.crm-meta-grid strong { font-size: 13px; line-height: 1.45; font-weight: 650; color: #1d1d1f; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+.crm-pool-filters { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; padding: 12px 13px; border-radius: 16px; margin-bottom: 4px; }
+.crm-pool-search-field { flex: 1 1 200px; min-width: 0; }
+.crm-pool-source-field { flex: 0 1 150px; min-width: 128px; }
+.crm-pool-filter-actions { flex: none; }
+.crm-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.crm-pager-info { font-size: 12.5px; color: #6e6e73; font-variant-numeric: tabular-nums; }
 .crm-phone-masked { font-variant-numeric: tabular-nums; font-weight: 650; letter-spacing: 0.02em; color: #1d1d1f; }
 .crm-chevron { color: #8e8e93; font-size: 22px; line-height: 1; flex: none; }
 
@@ -112,6 +124,7 @@ button.crm-lead-row:active { background: #fafafc; }
 
 /* 验收点：底部弹层固定于视口底部（长列表滚动后仍完整停在视口内，不落到首屏下方） */
 .crm-sheet-overlay { position: fixed; inset: 0; z-index: 400; background: rgba(0, 0, 0, 0.38); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
+.crm-sheet:focus { outline: none; }
 .crm-sheet { width: min(100%, 540px); max-height: 86dvh; max-height: 86vh; overflow-y: auto; background: #fff; border-radius: 22px 22px 0 0; padding: 16px 16px calc(18px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.22); }
 .crm-sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .crm-sheet-head h3 { margin: 0; font-size: 17px; font-weight: 700; }
@@ -167,6 +180,12 @@ button.crm-lead-row:active { background: #fafafc; }
   .crm-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .crm-tabs { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(14px); background: rgba(233, 234, 238, 0.94); }
   .crm-sheet { border-radius: 22px 22px 0 0; max-height: 88dvh; }
+  .crm-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; padding: 11px 12px; }
+  .crm-meta-grid > div { padding-right: 2px; }
+  .crm-pool-filters { align-items: stretch; }
+  .crm-pool-source-field { flex: 1 1 100%; }
+  .crm-pool-filter-actions { width: 100%; }
+  .crm-pool-filter-actions .crm-btn { flex: 1 1 0; }
   .crm-phone-box { align-items: stretch; }
   .crm-phone-box .crm-dial-btn { width: 100%; }
   .crm-kpi strong { font-size: 23px; }

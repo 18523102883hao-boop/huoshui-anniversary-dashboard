@@ -22,7 +22,8 @@ const RPC = Object.freeze({
   remove: 'marketing_delete',
   getScoringConfig: 'marketing_get_scoring_config',
   setScoringConfig: 'marketing_set_scoring_config',
-  seedIfEmpty: 'marketing_seed_if_empty'
+  seedIfEmpty: 'marketing_seed_if_empty',
+  shareTopic: 'marketing_topic_share'
 });
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -60,6 +61,15 @@ function normalizeRow(row) {
 }
 function normalizeRows(rows) {
   return Array.isArray(rows) ? rows.map(normalizeRow) : [];
+}
+function normalizeValueDeep(value) {
+  if (Array.isArray(value)) return value.map(normalizeValueDeep);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = normalizeValueDeep(item);
+    return out;
+  }
+  return normalizeValue(value);
 }
 function normalizeConfig(config) {
   if (!config || typeof config !== 'object') return config;
@@ -281,6 +291,19 @@ export function createMarketingPostgrestStore({
       return create('topics', record);
     },
     updateTopic: (id, doc, expected) => update('topics', id, expected ? { ...doc, _capture_guard: expected } : doc),
+    /** 原子分享/收回：单 RPC 事务更新选题与关联 AI 拆解模板可见性 */
+    setTopicShare: async ({ topicId, topicPatch = {}, templateOwnerId = '', templateVisibility = 'team', nowIso } = {}) => {
+      const result = await callRpc(RPC.shareTopic, {
+        p_topic_id: String(topicId || ''),
+        p_topic_patch: topicPatch && typeof topicPatch === 'object' ? topicPatch : {},
+        p_template_patch: {
+          visibility: templateVisibility === 'private' ? 'private' : 'team',
+          owner_id: String(templateOwnerId || ''),
+          updated_at: nowIso || new Date(now()).toISOString()
+        }
+      });
+      return result ? normalizeValueDeep(result) : null;
+    },
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),

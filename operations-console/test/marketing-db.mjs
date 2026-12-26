@@ -59,7 +59,8 @@ const RPC_SQL = Object.freeze({
   marketing_delete: { args: ['p_resource', 'p_id'], sql: 'SELECT public.marketing_delete($1::text, $2::text) AS data', json: [] },
   marketing_get_scoring_config: { args: [], sql: 'SELECT public.marketing_get_scoring_config() AS data', json: [] },
   marketing_set_scoring_config: { args: ['p_config'], sql: 'SELECT public.marketing_set_scoring_config($1::jsonb) AS data', json: ['p_config'] },
-  marketing_seed_if_empty: { args: ['p_seed'], sql: 'SELECT public.marketing_seed_if_empty($1::jsonb) AS data', json: ['p_seed'] }
+  marketing_seed_if_empty: { args: ['p_seed'], sql: 'SELECT public.marketing_seed_if_empty($1::jsonb) AS data', json: ['p_seed'] },
+  marketing_topic_share: { args: ['p_topic_id', 'p_topic_patch', 'p_template_patch'], sql: 'SELECT public.marketing_topic_share($1::text, $2::jsonb, $3::jsonb) AS data', json: ['p_topic_patch', 'p_template_patch'] }
 });
 let rpcCalls = 0;
 let dbChain = Promise.resolve();
@@ -170,7 +171,8 @@ const RPC_FUNCTIONS = [
   ['marketing_delete', 'public.marketing_delete(text, text)'],
   ['marketing_get_scoring_config', 'public.marketing_get_scoring_config()'],
   ['marketing_set_scoring_config', 'public.marketing_set_scoring_config(jsonb)'],
-  ['marketing_seed_if_empty', 'public.marketing_seed_if_empty(jsonb)']
+  ['marketing_seed_if_empty', 'public.marketing_seed_if_empty(jsonb)'],
+  ['marketing_topic_share', 'public.marketing_topic_share(text, jsonb, jsonb)']
 ];
 const MARKETING_TABLES = [
   'marketing_topics', 'marketing_benchmarks', 'marketing_templates', 'marketing_tasks', 'marketing_comments',
@@ -209,6 +211,9 @@ try {
     VALUES ('mt_legacy_manual', '旧手工选题', 'manual', 'legacy_owner', '旧收藏人', 'legacy_owner', '旧收藏人') ON CONFLICT (id) DO NOTHING;
     INSERT INTO marketing_private.marketing_templates (id, name, source_asset)
     VALUES ('ml_legacy_ai', 'AI拆解·旧收藏样本', 'topic:mt_legacy_private') ON CONFLICT (id) DO NOTHING;
+    -- M9：历史无归属旧收藏（created_by/captured_by 均为空）不得触发 23502，兜底为 legacy_unassigned 且保持私有
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, created_by, captured_by)
+    VALUES ('mt_legacy_unowned', '无归属旧收藏样本', 'collection', 'douyin', 'legacy-unowned-1', '', '') ON CONFLICT (id) DO NOTHING;
   `);
   await db.exec(privacyMigrationSql);
   await db.exec(privacyMigrationSql);
@@ -216,6 +221,8 @@ try {
   const legacyPrivate = await one(`SELECT visibility, owner_id, shared_at FROM marketing_private.marketing_topics WHERE id='mt_legacy_private'`);
   const legacyManual = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_topics WHERE id='mt_legacy_manual'`);
   const legacyAi = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_templates WHERE id='ml_legacy_ai'`);
+  const legacyUnowned = await one(`SELECT visibility, owner_id FROM marketing_private.marketing_topics WHERE id='mt_legacy_unowned'`);
+  check('privacy_backfill_unowned_fallback_private', legacyUnowned?.visibility === 'private' && legacyUnowned?.owner_id === 'legacy_unassigned', JSON.stringify(legacyUnowned));
   check('privacy_backfill_old_collection_private', legacyPrivate?.visibility === 'private' && legacyPrivate?.owner_id === 'legacy_owner' && legacyPrivate?.shared_at === null, JSON.stringify(legacyPrivate));
   check('privacy_backfill_manual_stays_team', legacyManual?.visibility === 'team' && legacyManual?.owner_id === 'legacy_owner', JSON.stringify(legacyManual));
   check('privacy_backfill_old_ai_template_private', legacyAi?.visibility === 'private' && legacyAi?.owner_id === 'legacy_owner', JSON.stringify(legacyAi));
@@ -224,7 +231,7 @@ try {
   await db.exec(privacyMigrationSql);
   const reshared = await one(`SELECT visibility FROM marketing_private.marketing_topics WHERE id='mt_legacy_private'`);
   check('privacy_migration_keeps_shared_records_team', reshared?.visibility === 'team', JSON.stringify(reshared));
-  await db.exec(`DELETE FROM marketing_private.marketing_templates WHERE id='ml_legacy_ai'; DELETE FROM marketing_private.marketing_topics WHERE id IN ('mt_legacy_private','mt_legacy_manual');`);
+  await db.exec(`DELETE FROM marketing_private.marketing_templates WHERE id='ml_legacy_ai'; DELETE FROM marketing_private.marketing_topics WHERE id IN ('mt_legacy_private','mt_legacy_manual','mt_legacy_unowned');`);
 
   /* ============================== 2. 权限矩阵 / RLS ============================== */
   const tableRows = await sql(`SELECT c.relname, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relkind='r' ORDER BY c.relname`);
@@ -459,13 +466,81 @@ try {
     check('private_isolated_from_peer_marketing', !marketingBBoot.body.data.topics.some((item) => item.id === verified.id || item.id === pending.id) && (await marketingB.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}`, { method: 'PATCH', body: { title: '越权' } })).status === 403 && (await marketingB.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}/share`, { method: 'POST', body: { shared: true } })).status === 403);
     const adminBoot = await admin.request('/api/marketing/bootstrap');
     check('admin_sees_all_private_topics', adminBoot.body.data.topics.some((item) => item.id === verified.id) && adminBoot.body.data.topics.some((item) => item.id === pending.id));
+    // M13：为 verified 私有收藏关联一个 AI 拆解模板，分享/收回必须与模板可见性原子联动
+    await db.exec(`INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+      VALUES ('ml_share_atomic_test', 'AI拆解·分享联动', 'douyin', '分镜', 'huiji', 'active', '{}'::jsonb, '私有拆解正文', 'topic:${verified.id}', 'private', 'demo_marketing')
+      ON CONFLICT (id) DO NOTHING`);
     // 主动分享 → 团队可见（会籍经理可见并收进导出）；收回 → 再次私有不可见
     const sharedVerified = await marketing.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}/share`, { method: 'POST', body: { shared: true } });
     const huijiAfterShare = await huiji.request('/api/marketing/bootstrap');
-    check('share_topic_makes_team_visible', sharedVerified.status === 200 && sharedVerified.body.data.topic.visibility === 'team' && huijiAfterShare.body.data.topics.some((item) => item.id === verified.id));
+    const sharedTpl = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id='ml_share_atomic_test'`);
+    check('share_topic_makes_team_visible', sharedVerified.status === 200 && sharedVerified.body.data.topic.visibility === 'team' && sharedVerified.body.data.templatesUpdated === 1
+      && sharedVerified.body.data.templateIds.includes('ml_share_atomic_test') && sharedTpl?.visibility === 'team'
+      && huijiAfterShare.body.data.topics.some((item) => item.id === verified.id));
     const unsharedVerified = await marketing.request(`/api/marketing/topics/${encodeURIComponent(verified.id)}/share`, { method: 'POST', body: { shared: false } });
     const huijiAfterUnshare = await huiji.request('/api/marketing/bootstrap');
-    check('unshare_topic_returns_private', unsharedVerified.status === 200 && unsharedVerified.body.data.topic.visibility === 'private' && !huijiAfterUnshare.body.data.topics.some((item) => item.id === verified.id));
+    const unsharedTpl = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id='ml_share_atomic_test'`);
+    check('unshare_topic_returns_private', unsharedVerified.status === 200 && unsharedVerified.body.data.topic.visibility === 'private'
+      && unsharedVerified.body.data.templatesUpdated === 1 && unsharedTpl?.visibility === 'private'
+      && !huijiAfterUnshare.body.data.topics.some((item) => item.id === verified.id)
+      && !huijiAfterUnshare.body.data.templates.some((item) => item.id === 'ml_share_atomic_test'));
+
+    // B3：团队已有同作品（mt_seed_3，平台 douyin/demo-7003）时，其他市场同事手动采集必须仅按本人去重新建默认私有记录，不得复用团队行
+    const teamDup = await marketingB.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'B 同事手动采集私有笔记', source_type: 'collection', source_url: 'https://example.com/demo/7003',
+      platform: 'douyin', platform_item_id: 'demo-7003', author_fans: 1000, likes: 200, publish_date: recentDate(2), notes: '私有备注不应外泄'
+    } });
+    const newPrivateId = teamDup.body?.data?.topic?.id;
+    check('b3_manual_collection_same_team_item_stays_private', teamDup.status === 200 && teamDup.body.data.deduped === false
+      && newPrivateId && newPrivateId !== 'mt_seed_3' && teamDup.body.data.topic.visibility === 'private' && teamDup.body.data.topic.owner_id === 'demo_marketing_b');
+    const huijiAfterB3 = await huiji.request('/api/marketing/bootstrap');
+    check('b3_team_cannot_see_peer_private_collection', !huijiAfterB3.body.data.topics.some((item) => item.id === newPrivateId)
+      && !huijiAfterB3.text.includes('B 同事手动采集私有笔记') && huijiAfterB3.body.data.topics.some((item) => item.id === 'mt_seed_3'));
+    const adminAfterB3 = await admin.request('/api/marketing/bootstrap');
+    check('b3_admin_sees_both_team_and_private_rows', adminAfterB3.body.data.topics.some((item) => item.id === 'mt_seed_3') && adminAfterB3.body.data.topics.some((item) => item.id === newPrivateId));
+    const marketingAfterB3 = await marketing.request('/api/marketing/bootstrap');
+    check('b3_peer_marketing_cannot_see_private_collection', !marketingAfterB3.body.data.topics.some((item) => item.id === newPrivateId)
+      && !marketingAfterB3.text.includes('B 同事手动采集私有笔记'));
+    // 本人再次采集同一作品仍按本人记录去重（不新建第二条）
+    const ownDup = await marketingB.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'B 同事手动采集私有笔记（复采）', source_type: 'collection', source_url: 'https://example.com/demo/7003',
+      platform: 'douyin', platform_item_id: 'demo-7003', author_fans: 1200, likes: 260, publish_date: recentDate(2)
+    } });
+    check('b3_own_collection_dedupe_still_works', ownDup.status === 200 && ownDup.body.data.deduped === true && ownDup.body.data.topic.id === newPrivateId);
+
+    // M13：任务仅关联模板（模板 team 但反查关联选题为他人私有）时，列表/写响应/点评统一隐藏派生敏感字段
+    const hiddenTopic = await marketingB.request('/api/marketing/topics', { method: 'POST', body: {
+      title: '私有联动选题', source_type: 'collection', source_url: 'https://example.com/private-link', platform: 'douyin',
+      platform_item_id: 'private-link-item', author_fans: 900, likes: 100, publish_date: recentDate(1), notes: '私有选题敏感要点'
+    } });
+    const hiddenTopicId = hiddenTopic.body.data.topic.id;
+    await db.exec(`INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+      VALUES ('ml_team_private_link', 'AI拆解·仅关联模板', 'douyin', '分镜', 'huiji', 'active', '{}'::jsonb, '模板派生敏感正文', 'topic:${hiddenTopicId}', 'team', 'demo_marketing_b')
+      ON CONFLICT (id) DO NOTHING`);
+    const hiddenTaskId = '9f1c3e2a-7b4d-4c5e-8a6f-00000000cc01';
+    await db.exec(`INSERT INTO marketing_private.marketing_tasks (id, title, detail, status, visibility, department, topic_id, template_id, source_type, source_title, submit_note, evidence, review_note, created_by, created_by_name)
+      VALUES ('${hiddenTaskId}', '模板关联敏感任务标题', '内部敏感派生正文', 'open', 'team', 'huiji', '', 'ml_team_private_link', 'marketing', '敏感来源标题', '历史提交隐私说明', '附件敏感链接', '验收敏感意见', 'seed', 'seed')
+      ON CONFLICT (id) DO NOTHING`);
+    await db.exec(`INSERT INTO marketing_private.marketing_comments (id, target_type, target_id, author_id, author_name, author_role, department, body)
+      VALUES ('mc_hidden_task_comment', 'task', '${hiddenTaskId}', 'seed', 'seed', 'manager', 'huiji', '任务敏感点评正文') ON CONFLICT (id) DO NOTHING`);
+    const huijiHiddenBoot = await huiji.request('/api/marketing/bootstrap');
+    const hiddenInList = huijiHiddenBoot.body.data.tasks.find((item) => item.id === hiddenTaskId);
+    check('m13_task_linked_template_reverse_topic_hidden_in_list', Boolean(hiddenInList) && hiddenInList.title === '宣传任务'
+      && hiddenInList.detail === '' && hiddenInList.source_title === '' && hiddenInList.submit_note === '' && hiddenInList.evidence === ''
+      && hiddenInList.review_note === '' && hiddenInList.template_id === null && hiddenInList.topic_title === '' && hiddenInList.template_name === '',
+      JSON.stringify(hiddenInList || {}).slice(0, 240));
+    const hiddenCommentsTarget = await huiji.request('/api/marketing/comments?target_type=task&target_id=' + hiddenTaskId);
+    const hiddenCommentsAll = await huiji.request('/api/marketing/comments');
+    check('m13_hidden_task_comments_not_projected', hiddenCommentsTarget.status === 403
+      && hiddenCommentsAll.status === 200 && !hiddenCommentsAll.body.data.items.some((item) => item.id === 'mc_hidden_task_comment')
+      && !huijiHiddenBoot.body.data.comments.some((item) => item.id === 'mc_hidden_task_comment'));
+    const submitHidden = await huiji.request(`/api/marketing/tasks/${hiddenTaskId}/submit`, { method: 'POST', body: { submitNote: '尝试提交', evidence: '尝试附件' } });
+    const commentHidden = await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'task', target_id: hiddenTaskId, body: '越权点评' } });
+    check('m13_hidden_task_write_and_comment_denied', submitHidden.status === 403 && commentHidden.status === 403
+      && !JSON.stringify(submitHidden.body).includes('内部敏感派生正文'));
+    const adminHiddenBoot = await admin.request('/api/marketing/bootstrap');
+    const adminHiddenTask = adminHiddenBoot.body.data.tasks.find((item) => item.id === hiddenTaskId);
+    check('m13_admin_still_sees_task_detail', adminHiddenTask?.title === '模板关联敏感任务标题' && adminHiddenTask?.detail === '内部敏感派生正文');
     check('manager_write_403', (await huiji.request('/api/marketing/topics', { method: 'POST', body: { title: '越权', source_url: 'https://example.com/x' } })).status === 403);
     check('manager_cross_dept_comment_403', (await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_1', body: '跨部门点评' } })).status === 403);
     const huijiComment = await huiji.request('/api/marketing/comments', { method: 'POST', body: { target_type: 'topic', target_id: 'mt_seed_3', body: '会籍角度：强调到店体验流程', department: 'yongxun', author_id: 'spoofed' } });
@@ -552,8 +627,13 @@ try {
     check('restart_bootstrap_ok', boot.status === 200, JSON.stringify(boot.body).slice(0, 160));
     const b = boot.body.data;
     const countsAfterRestart = {
-      topics: b.topics.length, knowledge: b.knowledge.length, templates: b.templates.length,
-      benchmarks: b.benchmarks.length, tasks: b.tasks.length, comments: b.comments.length, channels: b.channels.length
+      topics: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics`)).n,
+      knowledge: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_knowledge`)).n,
+      templates: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates`)).n,
+      benchmarks: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_benchmarks`)).n,
+      tasks: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_tasks`)).n,
+      comments: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_comments`)).n,
+      channels: (await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_channels`)).n
     };
     check('restart_no_reseed_duplication', JSON.stringify(countsAfterRestart) === JSON.stringify({
       topics: countsAfterFirstRun.topics, knowledge: countsAfterFirstRun.knowledge, templates: countsAfterFirstRun.templates,
@@ -642,10 +722,83 @@ try {
     await Promise.all([a.close(), b.close()]);
   }
 
+  /* ============================== 5.1 M13 原子分享失败回滚（模板更新中断时选题可见性不得残留变更） ============================== */
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, source_url, platform, platform_item_id, captured_by, captured_by_name, created_by, created_by_name, owner_id, visibility, business_line, status)
+    VALUES ('mt_atomic_fail', '原子失败样本', 'collection', 'https://example.com/atomic-fail', 'douyin', 'atomic-fail-item', 'u_x', '甲', 'u_x', '甲', 'u_x', 'private', 'general', 'idea')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_templates (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+    VALUES ('ml_atomic_fail', 'AI拆解·原子失败', 'douyin', '分镜', 'general', 'active', '{}'::jsonb, '正文', 'topic:mt_atomic_fail', 'private', 'u_x')
+    ON CONFLICT (id) DO NOTHING;
+    CREATE OR REPLACE FUNCTION marketing_private.test_fail_tpl_update() RETURNS trigger LANGUAGE plpgsql AS $trg$
+    BEGIN
+      IF NEW.visibility = 'team' THEN RAISE EXCEPTION 'SIMULATED_PARTIAL_FAILURE'; END IF;
+      RETURN NEW;
+    END $trg$;
+    CREATE TRIGGER trg_test_fail_tpl_update BEFORE UPDATE ON marketing_private.marketing_templates FOR EACH ROW EXECUTE FUNCTION marketing_private.test_fail_tpl_update();
+  `);
+  try {
+    const failedShare = await withRole('marketing_bff', () => one(`SELECT public.marketing_topic_share($1, $2::jsonb, $3::jsonb) AS r`, [
+      'mt_atomic_fail',
+      JSON.stringify({ visibility: 'team', owner_id: 'u_x', shared_by: 'u_x', shared_at: '2026-12-26T02:00:00.000Z', updated_at: '2026-12-26T02:00:00.000Z' }),
+      JSON.stringify({ visibility: 'team', owner_id: 'u_x', updated_at: '2026-12-26T02:00:00.000Z' })
+    ])).catch((error) => error);
+    const afterFailTopic = await one(`SELECT visibility, shared_at, shared_by FROM marketing_private.marketing_topics WHERE id='mt_atomic_fail'`);
+    const afterFailTpl = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id='ml_atomic_fail'`);
+    check('m13_atomic_share_partial_failure_rolls_back_topic_and_template', /SIMULATED_PARTIAL_FAILURE/.test(String(failedShare?.message || ''))
+      && afterFailTopic?.visibility === 'private' && afterFailTopic?.shared_at === null && afterFailTopic?.shared_by === ''
+      && afterFailTpl?.visibility === 'private', JSON.stringify({ failedShare: failedShare?.message, afterFailTopic, afterFailTpl }));
+    // 移除故障触发器后，同一事务内选题与模板同时切换为 team
+    await db.exec('DROP TRIGGER trg_test_fail_tpl_update ON marketing_private.marketing_templates;');
+    const okShare = await withRole('marketing_bff', () => one(`SELECT public.marketing_topic_share($1, $2::jsonb, $3::jsonb) AS r`, [
+      'mt_atomic_fail',
+      JSON.stringify({ visibility: 'team', owner_id: 'u_x', shared_by: 'u_x', shared_at: '2026-12-26T02:00:00.000Z', updated_at: '2026-12-26T02:00:00.000Z' }),
+      JSON.stringify({ visibility: 'team', owner_id: 'u_x', updated_at: '2026-12-26T02:00:00.000Z' })
+    ]));
+    const afterOkTopic = await one(`SELECT visibility FROM marketing_private.marketing_topics WHERE id='mt_atomic_fail'`);
+    const afterOkTpl = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id='ml_atomic_fail'`);
+    check('m13_atomic_share_updates_topic_and_template_together', okShare.r?.topic?.visibility === 'team' && okShare.r?.templates?.[0]?.visibility === 'team'
+      && afterOkTopic?.visibility === 'team' && afterOkTpl?.visibility === 'team');
+  } finally {
+    await db.exec(`
+      DROP TRIGGER IF EXISTS trg_test_fail_tpl_update ON marketing_private.marketing_templates;
+      DROP FUNCTION IF EXISTS marketing_private.test_fail_tpl_update();
+      DELETE FROM marketing_private.marketing_templates WHERE id='ml_atomic_fail';
+      DELETE FROM marketing_private.marketing_topics WHERE id='mt_atomic_fail';
+    `);
+  }
+
   /* ============================== 6. 回滚幂等 + 不影响既有 assessment_* 对象 ============================== */
+  // 6.0 M9：合法跨归属人重复收藏 + 引用对象，回退时隔离备份并归并引用，不因旧全局唯一索引失败
+  await db.exec(`
+    INSERT INTO marketing_private.marketing_topics (id, title, source_type, platform, platform_item_id, created_by, created_by_name, captured_by, captured_by_name, owner_id, visibility, source_url, business_line, status)
+    VALUES
+      ('mt_dup_keep', '重复保留行', 'collection', 'douyin', 'dup-rollback-item', 'u_a', '甲', 'u_a', '甲', 'u_a', 'team', 'https://example.com/dup/a', 'general', 'idea'),
+      ('mt_dup_quarantine', '重复隔离行-私有标题', 'collection', 'douyin', 'dup-rollback-item', 'u_b', '乙', 'u_b', '乙', 'u_b', 'private', 'https://example.com/dup/b', 'huiji', 'idea')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_templates (id, name, source_asset, visibility, owner_id)
+    VALUES ('ml_dup_tpl', 'AI拆解·重复', 'topic:mt_dup_quarantine', 'private', 'u_b') ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_tasks (id, title, topic_id, template_id, department)
+    VALUES ('9f1c3e2a-7b4d-4c5e-8a6f-00000000dd01', '重复任务', 'mt_dup_quarantine', 'ml_dup_tpl', 'huiji') ON CONFLICT (id) DO NOTHING;
+    INSERT INTO marketing_private.marketing_comments (id, target_type, target_id, author_id, author_name, author_role, department, body)
+    VALUES ('mc_dup_comment', 'topic', 'mt_dup_quarantine', 'u_b', '乙', 'manager', 'huiji', '重复点评') ON CONFLICT (id) DO NOTHING;
+  `);
   // 6.1 仅回退模块 3 隐私/分享增量迁移：列/索引恢复旧结构、旧 RPC 仍可用、业务数据行保留；随后可重新应用
   await db.exec(privacyRollbackSql);
   await db.exec(privacyRollbackSql);
+  const dupKept = await one(`SELECT id, title FROM marketing_private.marketing_topics WHERE platform='douyin' AND platform_item_id='dup-rollback-item'`);
+  const dupBackup = await one(`SELECT id, title, owner_id, visibility, kept_topic_id, backup_reason FROM marketing_private.marketing_topics_privacy_rollback_backup WHERE id='mt_dup_quarantine'`);
+  const dupTpl = await one(`SELECT source_asset FROM marketing_private.marketing_templates WHERE id='ml_dup_tpl'`);
+  const dupTask = await one(`SELECT topic_id, template_id FROM marketing_private.marketing_tasks WHERE id='9f1c3e2a-7b4d-4c5e-8a6f-00000000dd01'`);
+  const dupComment = await one(`SELECT target_id FROM marketing_private.marketing_comments WHERE id='mc_dup_comment'`);
+  const backupRls = await one(`SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='marketing_private' AND c.relname='marketing_topics_privacy_rollback_backup'`);
+  const backupLeaks = await one(`SELECT count(*)::int AS n FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) r(role) WHERE has_table_privilege(r.role, 'marketing_private.marketing_topics_privacy_rollback_backup', 'SELECT')`);
+  check('privacy_rollback_quarantines_duplicate_with_backup', dupKept?.id === 'mt_dup_keep' && dupBackup?.id === 'mt_dup_quarantine'
+    && dupBackup?.owner_id === 'u_b' && dupBackup?.visibility === 'private' && dupBackup?.kept_topic_id === 'mt_dup_keep'
+    && dupBackup?.title === '重复隔离行-私有标题' && dupBackup?.backup_reason === 'duplicate_platform_item_across_owners', JSON.stringify({ dupKept, dupBackup }));
+  check('privacy_rollback_merges_references', dupTpl?.source_asset === 'topic:mt_dup_keep'
+    && dupTask?.topic_id === 'mt_dup_keep' && dupComment?.target_id === 'mt_dup_keep', JSON.stringify({ dupTpl, dupTask, dupComment }));
+  check('privacy_rollback_backup_private_table', backupRls?.relrowsecurity === true && backupLeaks?.n === 0);
   const droppedCols = await sql(`SELECT column_name FROM information_schema.columns WHERE table_schema='marketing_private' AND table_name IN ('marketing_topics','marketing_templates') AND column_name IN ('visibility','owner_id','shared_by','shared_at')`);
   const oldIndexBack = await one(`SELECT to_regclass('marketing_private.marketing_topics_platform_item_uidx') AS idx, to_regclass('marketing_private.marketing_topics_platform_item_owner_uidx') AS new_idx`);
   const keptRows = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_topics`);

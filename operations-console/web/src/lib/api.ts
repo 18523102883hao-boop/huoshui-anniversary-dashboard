@@ -156,27 +156,37 @@ export const douyinApi = {
 /** 模块 4 · CRM 客户公海（员工端 / 管理看板 / 合成批次导入；服务端强制硬脱敏与权限隔离） */
 export const crmPoolApi = {
   bootstrap: () => api.get<import('./types').CrmPoolBootstrap>('/api/crm-pool/bootstrap'),
+  pool: (query: { page?: number; pageSize?: number; source?: string; search?: string; status?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.page) params.set('page', String(query.page));
+    if (query.pageSize) params.set('pageSize', String(query.pageSize));
+    if (query.source) params.set('source', query.source);
+    if (query.search) params.set('search', query.search);
+    if (query.status) params.set('status', query.status);
+    const suffix = params.toString();
+    return api.get<import('./types').CrmPoolPageResponse>(`/api/crm-pool/pool${suffix ? `?${suffix}` : ''}`);
+  },
   lead: (id: string) => api.get<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}`),
-  claim: (id: string) => api.post<{ lead: import('./types').CrmPoolLeadOwned }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/claim`, {}),
+  claim: (id: string) => api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/claim`, {}),
   followup: (id: string, payload: Record<string, unknown>) =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned; followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/followups`, payload),
+    api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/followups`, payload),
   appointment: (id: string, payload: Record<string, unknown>) =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned; followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/appointment`, payload),
+    api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/appointment`, payload),
   returnLead: (id: string, reason: string) =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/return`, { reason }),
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/return`, { reason }),
   stopLead: (id: string, reason: string) =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/stop`, { reason }),
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/stop`, { reason }),
   convertLead: (id: string, note = '') =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/convert`, { note }),
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/convert`, { note }),
   transferLead: (id: string, payload: { toOwnerId: string; toOwnerName?: string; note?: string }) =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/transfer`, payload),
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/transfer`, payload),
   adminReturnLead: (id: string, note = '') =>
-    api.post<{ lead: import('./types').CrmPoolLeadOwned }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/admin-return`, { note }),
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/admin-return`, { note }),
   adminOverview: () => api.get<import('./types').CrmPoolAdminOverview>('/api/crm-pool/admin/overview'),
   ownerReturnAll: (ownerId: string, note = '') =>
     api.post<{ owner_id: string; affected: number; leadIds: string[]; action: string }>(`/api/crm-pool/admin/owners/${encodeURIComponent(ownerId)}/return-all`, { note }),
   ownerTransferAll: (ownerId: string, payload: { toOwnerId: string; toOwnerName?: string; note?: string }) =>
-    api.post<{ owner_id: string; to_owner_id: string; affected: number; leadIds: string[]; action: string }>(`/api/crm-pool/admin/owners/${encodeURIComponent(ownerId)}/transfer-all`, payload),
+    api.post<{ from_owner_id: string; to_owner_id: string; to_owner_name: string; affected: number; leadIds: string[]; action: string }>(`/api/crm-pool/admin/owners/${encodeURIComponent(ownerId)}/transfer-all`, payload),
   recycle: () => api.post<{ recycled: number; leadIds: string[] }>('/api/crm-pool/admin/recycle', {}),
   syntheticFixture: () => api.get<{ batchId: string; sourceName: string; rows: Record<string, unknown>[] }>('/api/crm-pool/admin/import/synthetic-fixture'),
   importPrecheck: (payload: import('./types').CrmPoolImportBatchPayload) =>

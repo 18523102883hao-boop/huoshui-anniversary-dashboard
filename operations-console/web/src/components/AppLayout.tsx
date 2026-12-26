@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import centreLogo from '../assets/logo-swimming-centre.jpg';
 import type { Role } from '../lib/types';
+import { resolveAppRoute } from '../lib/routes';
 
 const HUB_TITLE = '28度泳训中心';
 
@@ -32,8 +33,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   const [passwordOpen, setPasswordOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const physicalMatch = /^\/assessment\/(performance|tasks|manager-reports|social-media|marketing|crm-pool|tv-control|overview|assessment|students|coaches)\/?$/.exec(window.location.pathname);
-  const activeRoute = physicalMatch && !window.location.hash ? '/' + physicalMatch[1] : (window.location.pathname.replace(/^\/assessment\/?$/, '/') || '/');
+  const activeRoute = resolveAppRoute(window.location);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -75,9 +75,15 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   ];
   const isDirector = Boolean(user && user.role === 'admin' && user.isAdmin === true);
   const isMarketingRole = Boolean(user && user.role === 'marketing');
+  // 能力判定（M10）：CRM 公海与体测能力独立；非教练一线账号（会籍顾问/销售）仅见被授权入口，不出现无关体测底栏
+  const crmCapable = user?.capabilities?.crmPool ?? Boolean(user && ['admin', 'manager', 'coach'].includes(user.role));
+  const assessmentCapable = user?.capabilities?.assessment ?? Boolean(user && (['admin', 'manager'].includes(user.role) || user.role === 'coach'));
+  const assessmentPaths = new Set(['/overview', '/assessment', '/students', '/coaches']);
   const visibleItems = items.filter((item) => {
     if (!user) return false;
     if (item.to === '/manager-reports') return isDirector;
+    if (item.to === '/crm-pool') return crmCapable && item.roles.includes(user.role);
+    if (assessmentPaths.has(item.to)) return assessmentCapable && item.roles.includes(user.role);
     return item.roles.includes(user.role);
   });
   const roleLabel = user?.role === 'admin' ? '总监' : user?.role === 'manager' ? '经理' : user?.role === 'marketing' ? '市场部' : '教练';
@@ -85,15 +91,23 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     ? '总监口径（全馆可见）'
     : isMarketingRole
       ? '市场部口径（营销库可编辑）'
-      : user?.role === 'coach'
-        ? '员工口径（仅本人客户）'
-        : `经理口径（${user?.departmentLabel || '通用'} · 本部门隔离）`;
+      : user?.role === 'manager'
+        ? `经理口径（${user?.departmentLabel || '通用'} · 本部门隔离）`
+        : crmCapable && assessmentCapable
+          ? '员工口径（公海 + 体测）'
+          : crmCapable
+            ? '员工口径（仅本人客户）'
+            : '教练口径（体测）';
   const currentItem = visibleItems.find((item) => item.to === activeRoute) || (home ? visibleItems[0] : undefined);
 
+  const coachMobilePaths = [
+    ...(crmCapable ? ['/crm-pool'] : []),
+    ...(assessmentCapable ? ['/overview', '/assessment'] : [])
+  ];
   const mobilePrimary: NavItem[] = isMarketingRole
     ? (['/marketing', '/social-media'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
     : user?.role === 'coach'
-      ? (['/crm-pool', '/overview', '/assessment'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+      ? coachMobilePaths.map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
       : isDirector
         ? (['/', '/tasks', '/manager-reports'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
         : (['/', '/tasks', '/performance'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item));

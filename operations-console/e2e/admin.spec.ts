@@ -1,9 +1,12 @@
 import { expect, test } from './fixtures';
 import { ACCOUNTS, expectNoHorizontalOverflow, expectReadablePrimaryButton, expectTableHeaderNotOverlapping, gotoDesktopTab, login, shot } from './helpers';
 
+const MOCK_MODE = process.env.E2E_USE_MOCK_SERVER === '1';
+const COACHMATE_FIXTURE_NOTE = '需独立 CoachMate 拆分夹具（4178/统一入口，本地 mock-server 仅承载经营中枢壳，不含体测页面）';
+
 test.describe('总监（admin）全链路', () => {
   test('登录页：错误密码提示 → 默认经营首页 → 固定侧栏一级菜单 → 旧版业绩看板独立入口 → 独立体测总览', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/assessment/');
     await expect(page.locator('.login-card')).toBeVisible();
     await page.getByLabel('手机号').fill(ACCOUNTS.admin.phone);
     await page.getByLabel('密码', { exact: true }).fill('999999');
@@ -51,9 +54,15 @@ test.describe('总监（admin）全链路', () => {
     expect(layoutMetrics.outerScrollDelta).toBeLessThanOrEqual(2);
     await shot(page, '02b-desktop-performance-retained');
 
-    // 4. 切换到独立「体测总览」
+    // 4. 切换到独立「体测总览」：独立 mock 模式明确校验 CoachMate 拆分边界；拆分夹具模式校验体测页面
     await gotoDesktopTab(page, '体测总览');
     await expect(page).toHaveURL(/\/assessment\/overview(?:#\/overview)?$/);
+    if (MOCK_MODE) {
+      await expect(page.getByTestId('coachmate-unavailable')).toBeVisible();
+      await expect(page.getByTestId('coachmate-unavailable')).toContainText('CoachMate 体测端承接');
+      await expectNoHorizontalOverflow(page);
+      return;
+    }
     await expect(page.getByRole('heading', { level: 1 })).toContainText('杨馆长');
     await expect(page.getByText('您当前正在使用初始密码')).toBeVisible();
     await expect(page.getByText('总监视角 · 全馆数据')).toBeVisible();
@@ -63,6 +72,7 @@ test.describe('总监（admin）全链路', () => {
   });
 
   test('体测总览：全馆 KPI 与批次进度', async ({ page }) => {
+    test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE);
     await login(page, ACCOUNTS.admin);
     await gotoDesktopTab(page, '体测总览');
     const kpi = page.locator('.card', { hasText: '在读学员总数' }).locator('.kpi');
@@ -74,6 +84,7 @@ test.describe('总监（admin）全链路', () => {
   });
 
   test('体测中心：三个视图 + 9 项胶囊条 + 50 米跑全局隐藏', async ({ page }) => {
+    test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE);
     await login(page, ACCOUNTS.admin);
     await gotoDesktopTab(page, '体测中心');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('体测中心');
@@ -117,6 +128,7 @@ test.describe('总监（admin）全链路', () => {
   });
 
   test('新建批次：默认 9 项现行项目，不含 50 米跑；空批次可安全删除', async ({ page }) => {
+    test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE);
     await login(page, ACCOUNTS.admin);
     await gotoDesktopTab(page, '体测中心');
     await page.getByRole('button', { name: '新建批次' }).first().click();
@@ -143,6 +155,7 @@ test.describe('总监（admin）全链路', () => {
   });
 
   test('学员名册与右侧详情抽屉', async ({ page }) => {
+    test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE);
     await login(page, ACCOUNTS.admin);
     await gotoDesktopTab(page, '学员名册');
     await expect(page.getByText('共 24 位学员')).toBeVisible();
@@ -165,6 +178,7 @@ test.describe('总监（admin）全链路', () => {
   });
 
   test('教练团队：重置密码与停用二次确认', async ({ page }) => {
+    test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE);
     await login(page, ACCOUNTS.admin);
     await gotoDesktopTab(page, '教练团队');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('教练团队');
@@ -187,6 +201,7 @@ test.describe('总监（admin）全链路', () => {
 });
 
 test('imports scores by name and requires choosing the right student for duplicate names', async ({ page }) => {
+  test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE);
   await page.route('**/api/assessment/batches/demo_batch_current', async (route) => {
     const response = await route.fetch();
     const payload = await response.json();

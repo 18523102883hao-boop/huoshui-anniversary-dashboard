@@ -72,6 +72,31 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
     },
     createTopic: (doc) => insert('topics', doc, 'mt'),
     updateTopic: (id, doc, expected) => update('topics', id, doc, expected),
+    /** 原子更新选题分享状态并同步所有关联 AI 拆解模板可见性（单步完成，无中间可见性窗口） */
+    setTopicShare: ({ topicId, topicPatch = {}, templateOwnerId = '', templateVisibility = 'team', nowIso = new Date().toISOString() } = {}) => {
+      const index = db.topics.findIndex((item) => String(item.id) === String(topicId));
+      if (index < 0) return null;
+      const current = db.topics[index];
+      const nextTopic = { ...current, ...clone(topicPatch), id: current.id };
+      const templateIndexes = [];
+      db.templates.forEach((template, idx) => {
+        if (String(template.source_asset || '') === `topic:${String(topicId)}`) templateIndexes.push(idx);
+      });
+      db.topics[index] = nextTopic;
+      const templates = [];
+      for (const idx of templateIndexes) {
+        const currentTemplate = db.templates[idx];
+        const nextTemplate = {
+          ...currentTemplate,
+          visibility: templateVisibility === 'private' ? 'private' : 'team',
+          owner_id: currentTemplate.owner_id || nextTopic.owner_id || templateOwnerId,
+          updated_at: nowIso
+        };
+        db.templates[idx] = nextTemplate;
+        templates.push(clone(nextTemplate));
+      }
+      return { topic: clone(nextTopic), templates };
+    },
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),
@@ -145,7 +170,7 @@ export function createUnavailableMarketingStore(cause = null) {
     : '营销数据持久化服务暂不可用，请稍后再试';
   const deny = async () => { throw new StoreError(cause?.code === 'NOT_CONFIGURED' ? 'NOT_CONFIGURED' : 'UPSTREAM_UNAVAILABLE', message, 503); };
   const methods = [
-    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic',
+    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic', 'setTopicShare',
     'listBenchmarks', 'getBenchmark', 'createBenchmark', 'updateBenchmark',
     'listTemplates', 'getTemplate', 'createTemplate', 'updateTemplate',
     'listKnowledge', 'getKnowledge', 'createKnowledge', 'updateKnowledge',

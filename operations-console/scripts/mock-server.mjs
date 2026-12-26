@@ -38,6 +38,18 @@ const handler = createHandler({
     // 合成 AI 拆解白名单：张浩(admin)+傅岩珂(huiji)+冯迪(yongxun)+冉梦婷/湛娟(marketing) 五类角色各一，仅本地隔离演示
     marketingAiPhones: String(process.env.MARKETING_AI_PHONES || '13800000000,13800000004,13800000005,13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
     managerDepartments: String(process.env.WEB_MANAGER_DEPARTMENTS || '13800000004=huiji,13800000005=yongxun'),
+    // 合成 CRM 可信员工部门映射与在职目录（仅本地演示：huiji 会籍=coachA/coachC，yongxun 泳训=coachB；市场部不具 CRM 权限）
+    crmStaffDepartments: String(process.env.CRM_POOL_STAFF_DEPARTMENTS || '13800000001=huiji,13800000002=yongxun,13800000003=huiji'),
+    crmStaffDirectory: [
+      { id: 'demo_admin', name: '杨馆长', phone: '13800000000', role: 'admin', department: 'admin', active: true },
+      { id: 'demo_coach_a', name: '陈教练', phone: '13800000001', role: 'coach', department: 'huiji', active: true },
+      { id: 'demo_coach_b', name: '林教练', phone: '13800000002', role: 'coach', department: 'yongxun', active: true },
+      { id: 'demo_coach_c', name: '赵教练', phone: '13800000003', role: 'coach', department: 'huiji', active: true },
+      { id: 'demo_manager', name: '周经理', phone: '13800000004', role: 'manager', department: 'huiji', active: true },
+      { id: 'demo_manager_m', name: '钱经理', phone: '13800000005', role: 'manager', department: 'yongxun', active: true }
+    ],
+    crmPoolSyntheticOnly: true,
+    crmPoolDialMode: 'simulated',
     // 合成抖音映射（仅本地隔离冒烟；真实手机号只写入生产 root-only env）；DOUYIN_BRIDGE_URL 可指向本地 mock 桥
     douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
     douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach'),

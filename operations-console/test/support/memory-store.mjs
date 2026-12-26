@@ -70,6 +70,7 @@ export function createMemoryStore(seed = {}) {
       const record = auth.get(id);
       return {
         exists: true, role: member.role, isAdmin: member.isAdmin, isManager: member.role === 'manager',
+        accountRole: String(user.role || member.role || ''),
         webRole: String(record?.webRole || ''), name: member.name, phone: member.phone,
         disabled: record?.disabled === true, tokenVersion: Number(record?.tokenVersion) || 0,
         isDefaultPassword: record?.isDefaultPassword === true

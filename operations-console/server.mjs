@@ -21,6 +21,7 @@ import { StoreError } from './src/store-utils.mjs';
 import { createDouyinBridgeClient, parseDouyinAccountMap, DOUYIN_BRIDGE_TIMEOUT_MS } from './src/douyin-core.mjs';
 import { createCrmPoolMemoryStore, createUnavailableCrmPoolStore } from './src/crm-pool-store.mjs';
 import { createCrmPoolPostgrestStore } from './src/crm-pool-postgrest-store.mjs';
+import { resolveCrmPoolStoreConfig, resolveCrmPoolDialPolicy, resolveCrmPoolStaffConfig } from './src/crm-pool-config.mjs';
 
 /**
  * 28° 活水泳训 · 网页端管理中枢 v2.0 —— Node 20+ 原生 HTTP BFF。
@@ -205,43 +206,40 @@ try {
 }
 
 /*
- * 模块 4 · CRM 客户公海数据持久化（与营销中心同款策略）：
- * - CRM_POOL_STORE_MODE=auto（默认）：配置 CRM_POOL_UPSTREAM_TOKEN 时走 PostgREST 最小权限 RPC，否则进程内 store（仅隔离预览）；
- * - CRM_POOL_STORE_MODE=postgrest：强制真实持久化，配置缺失/不合法时失败关闭（仅客户公海接口 503，不影响其他模块）；
- * - CRM_POOL_STORE_MODE=memory：显式进程内模式（仅隔离预览）。
- * 令牌独立（JWT role=crm_pool_bff），绝不复用营销/总监/经理/参谋令牌；不打印令牌。
+ * 模块 4 · CRM 客户公海数据持久化（M8 失败关闭）：
+ * - 默认/auto/postgrest：非预览环境必须显式配齐 CRM_POOL_UPSTREAM_BASE/API_KEY/TOKEN 才启用 PostgREST 最小权限 RPC；
+ *   缺任一配置直接不可用（仅客户公海接口 503），绝不静默回落易失内存 store；
+ * - memory：仅隔离预览/mock/测试显式设置 CRM_POOL_STORE_MODE=memory（或 CRM_POOL_PREVIEW=true 且未指定 mode）时启用；
+ * - CRM_POOL_SYNTHETIC_ONLY 默认开启；CRM_POOL_DIAL_MODE 仅在显式关闭合成试点且设为 tel 时才允许真实拨号策略；
+ * - 令牌独立（JWT role=crm_pool_bff），绝不复用营销/总监/经理/参谋令牌；不打印令牌。
  */
-const crmPoolMode = String(env.CRM_POOL_STORE_MODE || 'auto').trim().toLowerCase() || 'auto';
-const crmPoolBase = String(env.CRM_POOL_UPSTREAM_BASE || env.PERFORMANCE_UPSTREAM_BASE || '').trim();
-const crmPoolApiKey = String(env.CRM_POOL_UPSTREAM_API_KEY || env.PERFORMANCE_UPSTREAM_API_KEY || '').trim();
-const crmPoolToken = String(env.CRM_POOL_UPSTREAM_TOKEN || '').trim();
+const crmPoolConfig = resolveCrmPoolStoreConfig(env);
+const crmPoolDialPolicy = resolveCrmPoolDialPolicy(env);
+const crmPoolStaffConfig = resolveCrmPoolStaffConfig(env);
 let crmPoolStore = null;
 let crmPoolStoreMode = 'unavailable';
 try {
-  if (crmPoolMode === 'memory') {
+  if (crmPoolConfig.mode === 'memory') {
     crmPoolStore = createCrmPoolMemoryStore();
     crmPoolStoreMode = 'memory';
-  } else if (crmPoolMode === 'postgrest' || (crmPoolMode === 'auto' && crmPoolToken)) {
-    if (!crmPoolBase || !crmPoolApiKey || !crmPoolToken) {
-      throw new StoreError('NOT_CONFIGURED', '客户公海数据持久化上游未配置', 503);
+    if (!crmPoolConfig.preview || !crmPoolConfig.explicit) {
+      console.error(JSON.stringify({ event: 'crm_pool.memory_store_enabled', preview: crmPoolConfig.preview, explicit: crmPoolConfig.explicit }));
     }
+  } else if (crmPoolConfig.mode === 'postgrest') {
     crmPoolStore = createCrmPoolPostgrestStore({
-      baseUrl: crmPoolBase,
-      apiKey: crmPoolApiKey,
-      token: crmPoolToken,
-      timeoutMs: Number(env.CRM_POOL_UPSTREAM_TIMEOUT_MS) || 8000
+      baseUrl: crmPoolConfig.baseUrl,
+      apiKey: crmPoolConfig.apiKey,
+      token: crmPoolConfig.token,
+      timeoutMs: crmPoolConfig.timeoutMs
     });
     crmPoolStoreMode = 'postgrest';
-  } else if (crmPoolMode === 'auto') {
-    crmPoolStore = createCrmPoolMemoryStore();
-    crmPoolStoreMode = 'memory';
   } else {
-    throw new StoreError('NOT_CONFIGURED', 'CRM_POOL_STORE_MODE 配置无效', 503);
+    throw new StoreError('NOT_CONFIGURED', '客户公海数据持久化上游未配置', 503);
   }
 } catch (error) {
   crmPoolStore = createUnavailableCrmPoolStore(error);
   crmPoolStoreMode = 'unavailable';
-  console.error(JSON.stringify({ event: 'crm_pool.store_not_ready', code: error?.code || 'NOT_CONFIGURED' }));
+  console.error(JSON.stringify({ event: 'crm_pool.store_not_ready', code: error?.code || 'NOT_CONFIGURED', reason: crmPoolConfig.error || '' }));
 }
 
 // 抖音收藏同步（手动触发）：桥仅监听腾讯云回环 127.0.0.1:18881（SSH 反向隧道到 Mac mini）；映射按手机号→slot 注入，不打印手机号
@@ -267,6 +265,11 @@ const config = {
   // 市场部同事白名单与经理部门映射（如 "<经理手机号>=huiji,<经理手机号>=yongxun"，支持 会籍/泳训/通用 别名）
   marketingPhones: String(env.WEB_MARKETING_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
   managerDepartments: String(env.WEB_MANAGER_DEPARTMENTS || '').trim(),
+  // 客户公海：可信员工部门映射（phone=huiji|yongxun）与可信在职员工目录（JSON 数组）；不填时对应员工/经理按失败关闭处理
+  crmStaffDepartments: crmPoolStaffConfig.staffDepartments,
+  crmStaffDirectory: crmPoolStaffConfig.staffDirectory,
+  crmPoolDialMode: crmPoolDialPolicy.mode,
+  crmPoolSyntheticOnly: crmPoolDialPolicy.syntheticOnly,
   staticDir: join(root, 'dist-web'),
   performanceDir: join(root, 'performance'),
   tvDir: join(root, 'tv'),
@@ -315,6 +318,6 @@ catch { config.release = null; }
 
 const server = createServer(ownedHandler('operations', createHandler({ store, initError, config })));
 server.listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, crmPoolStore: crmPoolStoreMode, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(!marketingAiDisabled && marketingAiBridgeUrl), marketingAiWhitelist: marketingAiPhones.length }));
+  console.log(JSON.stringify({ event: 'console.started', port, store: store ? (gatewayBase ? 'gateway' : 'cloudbase') : 'unavailable', marketingStore: marketingStoreMode, crmPoolStore: crmPoolStoreMode, crmPoolDialMode: crmPoolDialPolicy.mode, crmPoolSyntheticOnly: crmPoolDialPolicy.syntheticOnly, adminWhitelist: config.adminPhones.length, managerWhitelist: config.managerPhones.length, marketingWhitelist: config.marketingPhones.length, managerDepartments: String(config.managerDepartments || '').split(',').filter((item) => item.trim()).length, performanceUpstream: Boolean(performanceUpstream), tasksUpstream: Boolean(tasksUpstream), managerReportsUpstream: Boolean(managerReportsUpstream), advisorUpstream: Boolean(advisorUpstream), advisorBridge: Boolean(advisorUpstream && env.ADVISOR_BRIDGE_TOKEN && env.ADVISOR_BRIDGE_HMAC_SECRET), tvUpstream: Boolean(tvUpstream), reportUpstream: Boolean(reportUpstream), reportMode: reportUpstream ? reportMode : 'disabled', wecomSso: Boolean(wecomSso), douyinBridge: Boolean(douyinBridgeUrl), douyinAccounts: douyinAccountMapped, marketingAiBridge: Boolean(!marketingAiDisabled && marketingAiBridgeUrl), marketingAiWhitelist: marketingAiPhones.length }));
 });
 if (initError) console.error(JSON.stringify({ event: 'console.not_ready', code: initError.code, message: initError.message }));

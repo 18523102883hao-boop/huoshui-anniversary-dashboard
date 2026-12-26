@@ -58,7 +58,7 @@ test('营销持久化迁移：独立 schema 命名隔离、RLS 默认 deny、仅
 
   // 9 个对外 RPC：SECURITY DEFINER + 固定 search_path + 仅 marketing_bff 执行
   const adapterRpcs = Object.values(MARKETING_RPC_NAMES).sort();
-  assert.deepEqual(adapterRpcs, [...PUBLIC_RPCS].sort(), '适配器 RPC 名与迁移必须一致');
+  assert.deepEqual(adapterRpcs, [...PUBLIC_RPCS, 'marketing_topic_share'].sort(), '适配器 RPC 名与迁移（基础 9 个 + 隐私迁移原子分享 1 个）必须一致');
   for (const rpc of PUBLIC_RPCS) {
     assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION public\\.${rpc}\\(`), `缺少 RPC ${rpc}`);
   }
@@ -166,12 +166,25 @@ test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧�
   assert.match(sql, /CREATE OR REPLACE FUNCTION marketing_private\.resource_columns\(p_resource text\)/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION marketing_private\.resource_defaults\(p_resource text\)/);
   assert.match(sql, /'visibility', 'team', 'owner_id', ''/);
+  // 仅允许为新增原子分享 RPC marketing_topic_share 授予 marketing_bff EXECUTE（并先全收回），不得授予表级权限或 PUBLIC/anon
   const grants = sql.match(/\bGRANT\s+[^;]+;/gi) || [];
-  assert.equal(grants.length, 0, '增量迁移不得新增任何 GRANT');
+  assert.equal(grants.length, 1, '增量迁移仅允许营销原子分享 RPC 的单项授权');
+  assert.match(grants[0], /GRANT EXECUTE ON FUNCTION public\.marketing_topic_share\(text, jsonb, jsonb\) TO marketing_bff;/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.marketing_topic_share\(text, jsonb, jsonb\)\s+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/);
   assert.doesNotMatch(sql, /CREATE POLICY|DISABLE ROW LEVEL SECURITY|DROP INDEX IF EXISTS marketing_private\.marketing_topics_platform_item_owner_uidx/);
+  assert.equal(/GRANT\s+(?:SELECT|INSERT|UPDATE|DELETE|ALL)[^;]*ON\s+(?:TABLE\s+)?marketing_private/i.test(sql), false);
+  // M9：无归属旧行使用受控兜底 owner，保持私有且仅管理员可见
+  assert.match(sql, /NULLIF\(btrim\(captured_by\), ''\), 'legacy_unassigned'\)/);
+  // M13：原子分享 RPC 存在、SECURITY DEFINER + 固定 search_path
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.marketing_topic_share\(p_topic_id text, p_topic_patch jsonb, p_template_patch jsonb\)/);
   assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
 
-  // 增量回滚：恢复旧函数与旧索引并删除新列，幂等
+  // 增量回滚：恢复旧函数与旧索引并删除新列，幂等；M9 冲突重复收藏隔离备份 + 引用归并
+  assert.match(rollback, /DROP FUNCTION IF EXISTS public\.marketing_topic_share\(text, jsonb, jsonb\);/);
+  assert.match(rollback, /CREATE TABLE IF NOT EXISTS marketing_private\.marketing_topics_privacy_rollback_backup/);
+  assert.match(rollback, /kept_topic_id/);
+  assert.match(rollback, /REVOKE ALL ON TABLE marketing_private\.marketing_topics_privacy_rollback_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/);
+  assert.match(rollback, /SET source_asset = 'topic:' \|\| v_dup\.kept_id/);
   assert.match(rollback, /CREATE UNIQUE INDEX IF NOT EXISTS marketing_topics_platform_item_uidx/);
   assert.match(rollback, /DROP INDEX IF EXISTS marketing_private\.marketing_topics_platform_item_owner_uidx/);
   assert.match(rollback, /DROP COLUMN IF EXISTS visibility/);

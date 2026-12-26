@@ -15,13 +15,17 @@ type ToastFn = ReturnType<typeof useToast>;
 type TabKey = 'today' | 'pool' | 'mine';
 
 type SheetState =
-  | { type: 'dialer'; phone: string; name: string; stage: 'calling' | 'talking' }
+  | { type: 'dialer'; phone: string; name: string; stage: 'calling' | 'talking'; hint: string }
   | { type: 'return'; leadId: string; reason: string }
   | { type: 'stop'; leadId: string; reason: string }
   | { type: 'convert'; leadId: string; note: string }
   | { type: 'bulk-return'; ownerId: string; ownerName: string }
   | { type: 'bulk-transfer'; ownerId: string; ownerName: string; targetId: string }
   | null;
+
+const CRM_SOURCE_FILTERS = ['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他'];
+const POOL_PAGE_SIZE = 30;
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function pad(n: number) { return String(n).padStart(2, '0'); }
 function toLocalInput(iso?: string | null): string {
@@ -59,15 +63,46 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'info' | 'neutra
   return 'warn';
 }
 
-/** 固定在视口底部的 Sheet：长列表滚动后仍完整停在视口内（安全区适配） */
-function BottomSheet({ type, title, subtitle, onClose, children }: { type: string; title: string; subtitle?: string; onClose: () => void; children: React.ReactNode }) {
+/** 固定在视口底部的 Sheet：焦点陷阱 + 关闭后焦点归还 + 安全区适配 + 内联错误（不被遮罩覆盖） */
+function BottomSheet({ type, title, subtitle, error, onClose, children }: {
+  type: string; title: string; subtitle?: string; error?: string; onClose: () => void; children: React.ReactNode;
+}) {
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const node = sheetRef.current;
+    const getFocusable = () => node
+      ? Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => !el.hasAttribute('disabled') && (el.offsetParent !== null || el === document.activeElement))
+      : [];
+    const initial = getFocusable()[0];
+    (initial || node)?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCloseRef.current(); return; }
+      if (event.key !== 'Tab') return;
+      const items = getFocusable();
+      if (!items.length) { event.preventDefault(); node?.focus({ preventScroll: true }); return; }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === node)) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (previous && document.contains(previous)) previous.focus({ preventScroll: true });
+    };
+  }, [type]);
   return (
     <div className="crm-sheet-overlay" data-testid="crm-sheet-overlay" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="crm-sheet" role="dialog" aria-modal="true" aria-label={title} data-testid={`crm-sheet-${type}`}>
+      <div className="crm-sheet" ref={sheetRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} data-testid={`crm-sheet-${type}`}>
         <div className="crm-sheet-head">
           <div><h3>{title}</h3>{subtitle ? <p>{subtitle}</p> : null}</div>
           <button type="button" className="crm-sheet-x" aria-label="关闭弹层" onClick={onClose}>×</button>
         </div>
+        {error ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-sheet-error"><AlertTriangle size={15} /><span>{error}</span></div> : null}
         {children}
       </div>
     </div>
@@ -172,13 +207,18 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
                 <strong className="crm-phone-full" data-testid="crm-lead-phone">{owned.phone}</strong>
               </div>
               <button type="button" className="btn btn-primary crm-btn crm-dial-btn" data-testid="crm-dial-btn" disabled={owned.pool_status !== 'claimed'} onClick={() => {
-                // 真机（非自动化）移动端使用 tel: 一键拨号；桌面与 E2E 测试模式使用模拟拨号弹层
-                const realDeviceMobile = navigator.webdriver !== true && /iPhone|Android|Mobile/i.test(navigator.userAgent);
-                if (realDeviceMobile) {
+                // B4：由服务端明确的 dialPolicy + 单条 is_synthetic 决定外呼策略；合成客户/试点模式在任何终端一律仅走模拟拨号弹层
+                const dialPolicy = detail.dialPolicy || data.dialPolicy;
+                const synthetic = owned.is_synthetic !== false;
+                const realDialAllowed = dialPolicy.mode === 'tel' && !synthetic;
+                if (realDialAllowed) {
                   window.location.href = `tel:${owned.phone}`;
                   return;
                 }
-                setSheet({ type: 'dialer', phone: owned.phone, name: owned.name, stage: 'calling' });
+                const hint = synthetic
+                  ? '当前为合成数据试点，仅界面模拟拨号，不发起真实外呼、不产生话费。'
+                  : '当前为模拟拨号模式，仅界面模拟，不发起真实外呼、不产生话费。';
+                setSheet({ type: 'dialer', phone: owned.phone, name: owned.name, stage: 'calling', hint });
                 window.setTimeout(() => {
                   setSheet((current) => (current && current.type === 'dialer' ? { ...current, stage: 'talking' } : current));
                 }, 700);
@@ -212,10 +252,16 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
         </div>
         {pool ? (
           <div className="crm-detail-claim">
-            <p className="crm-muted">公海客户领取前仅显示脱敏信息；全库同一客户仅可被一人领取（并发唯一）。{pool.original_claimer_blocked ? '你作为原领取人 7 天内不可重领该客户。' : ''}</p>
-            <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-claim-btn" disabled={busy || Boolean(pool.cooldown_active) || Boolean(pool.original_claimer_blocked)} onClick={() => void claimFromDetail()}>
-              {busy ? '领取中…' : pool.cooldown_active ? '冷却中，暂不可领取' : pool.original_claimer_blocked ? '原领取人 7 天内不可领' : '领取该客户'}
+            <p className="crm-muted">领取后可查看完整手机号并支持一键拨号；每位客户仅可由一位同事领取跟进。{pool.original_claimer_blocked ? '你作为原领取人 7 天内不可重领该客户。' : ''}</p>
+            <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-claim-btn" disabled={busy || !pool.claimable} onClick={() => void claimFromDetail()}>
+              {busy ? '领取中…' : !pool.claimable
+                ? pool.claim_block_reason === 'OVERDUE_CLAIM_BLOCKED' ? '名下有超期客户，暂不可领取'
+                  : pool.claim_block_reason === 'CAPACITY_LIMIT_REACHED' ? '在库已满，暂不可领取'
+                    : pool.claim_block_reason === 'COOLDOWN_ACTIVE' ? (pool.original_claimer_blocked ? '原领取人 7 天内不可领' : '冷却中，暂不可领取')
+                      : '暂不可领取'
+                : '领取该客户'}
             </button>
+            {!pool.claimable && pool.claim_block_message ? <p className="crm-muted" data-testid="crm-claim-block-reason">{pool.claim_block_message}</p> : null}
           </div>
         ) : null}
       </section>
@@ -325,6 +371,42 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sheet, setSheet] = useState<SheetState>(null);
+  const [sheetError, setSheetError] = useState('');
+  const [poolItems, setPoolItems] = useState<CrmPoolLeadPoolItem[]>(data.pool);
+  const [poolPaging, setPoolPaging] = useState(data.poolPaging);
+  const [poolFilters, setPoolFilters] = useState({ source: data.poolPaging.source || '', search: data.poolPaging.search || '' });
+  const [searchInput, setSearchInput] = useState(data.poolPaging.search || '');
+  const [sourceInput, setSourceInput] = useState(data.poolPaging.source || '');
+  const [poolLoading, setPoolLoading] = useState(false);
+  const [poolError, setPoolError] = useState('');
+  const scrollPosRef = useRef(0);
+  const restoreScrollRef = useRef<number | null>(null);
+
+  useEffect(() => { setSheetError(''); }, [sheet?.type]);
+
+  const loadPool = useCallback(async (options: {
+    page?: number; source?: string; search?: string; silent?: boolean; restoreY?: number | null;
+  } = {}) => {
+    const page = Math.max(1, options.page ?? 1);
+    const source = options.source ?? '';
+    const search = options.search ?? '';
+    if (!options.silent) setPoolLoading(true);
+    setPoolError('');
+    try {
+      const res = await crmPoolApi.pool({ page, pageSize: POOL_PAGE_SIZE, source, search, status: 'pool' });
+      const nextItems = (res.items as CrmPoolLeadPoolItem[]).filter((item) => item.pool_status === 'pool');
+      setPoolItems(nextItems);
+      setPoolPaging({ page: res.page, pageSize: res.pageSize, total: res.total, hasMore: res.hasMore, source, search });
+      if (options.restoreY != null) {
+        const y = options.restoreY;
+        requestAnimationFrame(() => { requestAnimationFrame(() => window.scrollTo(0, y)); });
+      }
+    } catch (error) {
+      if (!options.silent) setPoolError(errorText(error, '公海列表加载失败，请稍后重试'));
+    } finally {
+      if (!options.silent) setPoolLoading(false);
+    }
+  }, []);
 
   const activeLeads = useMemo(() => data.myLeads.filter((lead) => lead.pool_status === 'claimed'), [data.myLeads]);
   const todayIds = useMemo(() => new Set([...data.todayFollowupIds, ...data.todayAppointmentIds]), [data.todayFollowupIds, data.todayAppointmentIds]);
@@ -343,16 +425,45 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   }, [toast]);
 
   function openDetail(id: string) {
+    scrollPosRef.current = window.scrollY;
     setDetailId(id);
     void loadDetail(id);
+    requestAnimationFrame(() => window.scrollTo(0, 0));
   }
   function backToList() {
+    const restoreY = scrollPosRef.current;
+    restoreScrollRef.current = restoreY;
     setDetailId(null); setDetail(null);
     void onRefresh();
+    void loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true, restoreY });
   }
+  useEffect(() => {
+    if (detailId !== null || restoreScrollRef.current === null) return;
+    const y = restoreScrollRef.current;
+    restoreScrollRef.current = null;
+    requestAnimationFrame(() => { requestAnimationFrame(() => window.scrollTo(0, y)); });
+  }, [detailId]);
   async function reloadAll() {
     await onRefresh();
     if (detailId) await loadDetail(detailId, { silent: true });
+  }
+
+  function applyFilters() {
+    const next = { source: sourceInput, search: searchInput.trim() };
+    setPoolFilters(next);
+    void loadPool({ page: 1, ...next });
+  }
+  function resetFilters() {
+    setSourceInput('');
+    setSearchInput('');
+    setPoolFilters({ source: '', search: '' });
+    void loadPool({ page: 1, source: '', search: '' });
+  }
+  function openTab(key: TabKey) {
+    setTab(key);
+    if (key === 'pool') {
+      void loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true });
+    }
   }
 
   async function claim(id: string) {
@@ -362,10 +473,12 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
       await crmPoolApi.claim(id);
       toast('领取成功：已解锁完整手机号，24 小时内请完成首次跟进', 'success');
       await onRefresh();
+      await loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true });
       openDetail(id);
     } catch (error) {
       toast(errorText(error, '领取失败，请稍后重试'), 'error');
       await onRefresh();
+      await loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true });
     } finally { setBusy(false); }
   }
 
@@ -379,41 +492,51 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   }
 
   async function confirmReturn(sheetState: Extract<SheetState, { type: 'return' }>) {
-    if (!sheetState.reason) { toast('请选择退回原因', 'error'); return; }
+    if (!sheetState.reason) { setSheetError('请先选择退回原因'); return; }
+    if (busy) return;
     setBusy(true);
+    setSheetError('');
     try {
       await crmPoolApi.returnLead(sheetState.leadId, sheetState.reason);
       setSheet(null);
+      setSheetError('');
       toast(`已退回公海（${sheetState.reason}）：全局冷却 3 天，你 7 天内不可再领`, 'success');
       setDetailId(null); setDetail(null);
       setTab('mine');
       await onRefresh();
-    } catch (error) { toast(errorText(error, '退回失败，请稍后重试'), 'error'); }
+    } catch (error) { setSheetError(errorText(error, '退回失败，请稍后重试')); }
     finally { setBusy(false); }
   }
   async function confirmStop(sheetState: Extract<SheetState, { type: 'stop' }>) {
-    if (!sheetState.reason) { toast('请选择停联原因', 'error'); return; }
+    if (!sheetState.reason) { setSheetError('请先选择停联原因'); return; }
+    if (busy) return;
     setBusy(true);
+    setSheetError('');
     try {
       await crmPoolApi.stopLead(sheetState.leadId, sheetState.reason);
       setSheet(null);
+      setSheetError('');
       toast(`已标记「${sheetState.reason}」：停止联系且不再分配公海`, 'success');
       await reloadAll();
-    } catch (error) { toast(errorText(error, '停联操作失败，请稍后重试'), 'error'); }
+    } catch (error) { setSheetError(errorText(error, '停联操作失败，请稍后重试')); }
     finally { setBusy(false); }
   }
   async function confirmConvert(sheetState: Extract<SheetState, { type: 'convert' }>) {
+    if (busy) return;
     setBusy(true);
+    setSheetError('');
     try {
       await crmPoolApi.convertLead(sheetState.leadId, sheetState.note);
       setSheet(null);
+      setSheetError('');
       toast('已标记成交：释放在库名额，不再自动回收', 'success');
       await reloadAll();
-    } catch (error) { toast(errorText(error, '标记成交失败，请稍后重试'), 'error'); }
+    } catch (error) { setSheetError(errorText(error, '标记成交失败，请稍后重试')); }
     finally { setBusy(false); }
   }
 
   const poolFull = data.capacity.held >= data.capacity.limit;
+  const totalPages = Math.max(1, Math.ceil(poolPaging.total / Math.max(1, poolPaging.pageSize)));
 
   return (
     <div className="crm-employee" data-testid="crm-employee">
@@ -435,7 +558,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
         <div className="crm-tabs" role="tablist" aria-label="客户公海分区">
           {([['today', '今日跟进'], ['pool', '公海'], ['mine', '我的客户']] as [TabKey, string][]).map(([key, label]) => (
             <button key={key} type="button" role="tab" aria-selected={tab === key} data-testid={`crm-tab-${key}`}
-              className={tab === key ? 'is-active' : ''} onClick={() => setTab(key)}>{label}</button>
+              className={tab === key ? 'is-active' : ''} onClick={() => openTab(key)}>{label}</button>
           ))}
         </div>
       ) : null}
@@ -476,34 +599,79 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
               {data.overdue.blocked ? ' 名下有超期客户，暂不可领取。' : ''}
             </span>
           </div>
-          <div className="crm-section-title"><h3>可领取公海客户（{data.pool.length}）</h3><span>来源：抖音单次票按手机号合并订单</span></div>
-          {data.pool.length === 0 ? <div className="card crm-empty">公海暂无客户。{data.actor.canImport ? '可在「管理看板 → 模拟批次导入」导入合成数据。' : ''}</div> : (
+          <div className="card crm-pool-filters" data-testid="crm-pool-filters">
+            <div className="crm-field crm-pool-search-field">
+              <label htmlFor="crm-pool-search">搜索客户</label>
+              <input id="crm-pool-search" className="input" data-testid="crm-pool-search" value={searchInput} maxLength={50}
+                placeholder="脱敏姓名 / 手机号后四位 / 来源" onChange={(event) => setSearchInput(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); applyFilters(); } }} />
+            </div>
+            <div className="crm-field crm-pool-source-field">
+              <label htmlFor="crm-pool-source">来源渠道</label>
+              <select id="crm-pool-source" className="input" data-testid="crm-pool-source" value={sourceInput} onChange={(event) => {
+                const value = event.target.value;
+                setSourceInput(value);
+                const next = { source: value, search: searchInput.trim() };
+                setPoolFilters(next);
+                void loadPool({ page: 1, ...next });
+              }}>
+                <option value="">全部来源</option>
+                {CRM_SOURCE_FILTERS.map((source) => <option key={source} value={source}>{source}</option>)}
+              </select>
+            </div>
+            <div className="crm-btn-row crm-pool-filter-actions">
+              <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-pool-search-btn" disabled={poolLoading} onClick={applyFilters}>筛选</button>
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-reset-btn" disabled={poolLoading} onClick={resetFilters}>重置</button>
+            </div>
+          </div>
+          <div className="crm-section-title">
+            <h3>可领取公海客户（<span data-testid="crm-pool-total">{poolPaging.total}</span>）</h3>
+            <span>来源：抖音单次票按手机号合并订单 · 每页 {poolPaging.pageSize} 位</span>
+          </div>
+          {poolError ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-pool-error"><AlertTriangle size={15} /><span>{poolError}</span></div> : null}
+          {poolLoading ? <div className="card crm-empty">正在加载公海客户…</div> : poolItems.length === 0 ? <div className="card crm-empty">公海暂无符合条件的客户。{data.actor.canImport ? '可在「管理看板 → 模拟批次导入」导入合成数据。' : ''}</div> : (
             <div className="crm-list" data-testid="crm-pool-list">
-              {data.pool.map((item) => {
-                const cooling = item.cooldown_active;
-                const blockedByCooldown = cooling || item.original_claimer_blocked;
-                const disabled = busy || !item.claimable || Boolean(item.claim_block_reason);
+              {poolItems.map((item) => {
+                const blockReason = item.claim_block_reason || '';
+                const disabled = busy || !item.claimable;
+                const label = busy ? '处理中…'
+                  : blockReason === 'COOLDOWN_ACTIVE' ? '冷却中'
+                    : blockReason === 'CAPACITY_LIMIT_REACHED' ? '在库已满'
+                      : blockReason === 'OVERDUE_CLAIM_BLOCKED' ? '有超期客户'
+                        : '领取';
                 return (
                   <article key={item.id} className="card crm-lead-row crm-pool-item" data-testid="crm-pool-item" data-lead-id={item.id}>
                     <div className="crm-lead-main">
                       <strong>{item.name_masked}
                         <span className="crm-badge crm-badge-info">公海 · 脱敏</span>
-                        {cooling ? <span className="crm-badge crm-badge-warn">冷却至 {shortTime(item.cooldown_until)}</span> : null}
+                        {item.cooldown_active ? <span className="crm-badge crm-badge-warn">冷却至 {shortTime(item.cooldown_until)}</span> : null}
                         {item.original_claimer_blocked ? <span className="crm-badge crm-badge-warn">原领取人 7 天内不可领</span> : null}
                       </strong>
                       <span className="crm-phone-line">手机 <span className="crm-phone-masked" data-testid="crm-pool-phone">{item.phone_masked}</span> · {item.source_channel}</span>
-                      <span className="crm-lead-meta">合并 {item.order_count} 笔{ item.ticket_types.length ? `（${item.ticket_types.join(' / ')}）` : '' } · 最近到店 {formatDateTime(item.last_visit_at).slice(0, 10)}</span>
-                      {disabled && item.claim_block_message && !blockedByCooldown && item.claim_block_reason !== 'CAPACITY_LIMIT_REACHED' ? <span className="crm-lead-warn">{item.claim_block_message}</span> : null}
+                      <span className="crm-lead-meta">合并 {item.order_count} 笔{item.ticket_types.length ? `（${item.ticket_types.join(' / ')}）` : ''} · 最近到店 {formatDateTime(item.last_visit_at).slice(0, 10)}</span>
+                      {disabled && item.claim_block_message && blockReason !== 'COOLDOWN_ACTIVE' ? <span className="crm-lead-warn">{item.claim_block_message}</span> : null}
                     </div>
-                    <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-claim-btn" disabled={disabled}
-                      title={disabled ? (item.claim_block_message || '暂不可领取') : ''} onClick={() => void claim(item.id)}>
-                      {blockedByCooldown ? '冷却中' : busy ? '处理中…' : '领取'}
-                    </button>
+                    <div className="crm-pool-actions">
+                      <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-detail-btn" onClick={() => openDetail(item.id)}>详情</button>
+                      <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-claim-btn" disabled={disabled}
+                        title={disabled ? (item.claim_block_message || '暂不可领取') : ''} onClick={() => void claim(item.id)}>
+                        {label}
+                      </button>
+                    </div>
                   </article>
                 );
               })}
             </div>
           )}
+          <div className="crm-pager" data-testid="crm-pool-pager">
+            <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-prev"
+              disabled={poolLoading || poolPaging.page <= 1}
+              onClick={() => void loadPool({ page: poolPaging.page - 1, source: poolFilters.source, search: poolFilters.search })}>‹ 上一页</button>
+            <span className="crm-pager-info" data-testid="crm-pool-page-info">第 {poolPaging.page} / {totalPages} 页 · 共 {poolPaging.total} 位</span>
+            <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-next"
+              disabled={poolLoading || !poolPaging.hasMore}
+              onClick={() => void loadPool({ page: poolPaging.page + 1, source: poolFilters.source, search: poolFilters.search })}>下一页 ›</button>
+          </div>
         </div>
       ) : (
         <div data-testid="crm-mine-panel">
@@ -543,7 +711,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
 
       {sheet ? (
         sheet.type === 'dialer' ? (
-          <BottomSheet type="dialer" title="模拟拨号" subtitle="演示号段 1380000xxxx；桌面与测试模式仅界面模拟，不发起真实外呼、不产生话费。" onClose={() => setSheet(null)}>
+          <BottomSheet type="dialer" title="模拟拨号" subtitle={sheet.hint} onClose={() => setSheet(null)}>
             <div className={`crm-dialer${sheet.stage === 'talking' ? ' is-talking' : ''}`} data-testid="crm-dialer">
               <div className="crm-dialer-avatar">{sheet.name.slice(0, 1)}</div>
               <div className="crm-dialer-number" data-testid="crm-dialer-number">{sheet.phone}</div>
@@ -552,10 +720,10 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
             <button type="button" className="btn btn-danger-ghost crm-btn crm-btn-block" data-testid="crm-dial-end" onClick={endDial}>{sheet.stage === 'talking' ? '挂断并返回记录' : '取消拨号'}</button>
           </BottomSheet>
         ) : sheet.type === 'return' ? (
-          <BottomSheet type="return" title="退回公海" subtitle="请选择退回原因（必填）。退回后全局冷却 3 天，原领取人 7 天内不可再领；历史跟进保留。" onClose={() => setSheet(null)}>
+          <BottomSheet type="return" title="退回公海" subtitle="请选择退回原因（必填）。退回后全局冷却 3 天，原领取人 7 天内不可再领；历史跟进保留。" error={sheetError} onClose={() => setSheet(null)}>
             <div className="crm-radio-list">
               {data.dictionaries.returnReasons.map((reason) => (
-                <button key={reason} type="button" className={`crm-radio${sheet.reason === reason ? ' is-selected' : ''}`} data-reason={reason} onClick={() => setSheet({ ...sheet, reason })}>{reason}</button>
+                <button key={reason} type="button" className={`crm-radio${sheet.reason === reason ? ' is-selected' : ''}`} data-reason={reason} onClick={() => { setSheetError(''); setSheet({ ...sheet, reason }); }}>{reason}</button>
               ))}
             </div>
             <div className="crm-sheet-actions">
@@ -564,10 +732,10 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
             </div>
           </BottomSheet>
         ) : sheet.type === 'stop' ? (
-          <BottomSheet type="stop" title="标记空号 / 拒联停联" subtitle="标记后客户停止联系且不再退回公海或重新分配，并释放 1 个在库名额。" onClose={() => setSheet(null)}>
+          <BottomSheet type="stop" title="标记空号 / 拒联停联" subtitle="标记后客户停止联系且不再退回公海或重新分配，并释放 1 个在库名额。" error={sheetError} onClose={() => setSheet(null)}>
             <div className="crm-radio-list">
               {data.dictionaries.stopReasons.map((reason) => (
-                <button key={reason} type="button" className={`crm-radio is-danger${sheet.reason === reason ? ' is-selected' : ''}`} data-reason={reason} onClick={() => setSheet({ ...sheet, reason })}>{reason}</button>
+                <button key={reason} type="button" className={`crm-radio is-danger${sheet.reason === reason ? ' is-selected' : ''}`} data-reason={reason} onClick={() => { setSheetError(''); setSheet({ ...sheet, reason }); }}>{reason}</button>
               ))}
             </div>
             <div className="crm-sheet-actions">
@@ -576,7 +744,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
             </div>
           </BottomSheet>
         ) : sheet.type === 'convert' ? (
-          <BottomSheet type="convert" title="标记已成交" subtitle="成交后释放 1 个在库名额、不再参与自动回收，历史跟进保留。" onClose={() => setSheet(null)}>
+          <BottomSheet type="convert" title="标记已成交" subtitle="成交后释放 1 个在库名额、不再参与自动回收，历史跟进保留。" error={sheetError} onClose={() => setSheet(null)}>
             <div className="crm-field"><label htmlFor="crm-convert-note">成交备注（可选）</label><input id="crm-convert-note" className="input" data-testid="crm-convert-note" maxLength={500} value={sheet.note} onChange={(event) => setSheet({ ...sheet, note: event.target.value })} placeholder="例如：亲子年卡 / 到店成交" /></div>
             <div className="crm-sheet-actions">
               <button type="button" className="btn btn-secondary crm-btn crm-btn-block" onClick={() => setSheet(null)}>取消</button>
@@ -597,6 +765,7 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [sheet, setSheet] = useState<SheetState>(null);
+  const [sheetError, setSheetError] = useState('');
   const [report, setReport] = useState<CrmPoolImportReport | null>(null);
   const [commitResult, setCommitResult] = useState<CrmPoolImportCommitResult | null>(null);
   const [rollbackResult, setRollbackResult] = useState<CrmPoolImportRollbackResult | null>(null);
@@ -614,6 +783,7 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { void loadOverview(); }, [loadOverview]);
+  useEffect(() => { setSheetError(''); }, [sheet?.type]);
 
   async function refreshAll() {
     await loadOverview(true);
@@ -637,7 +807,7 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
     setImportError('');
     try {
       const fixture = await crmPoolApi.syntheticFixture();
-      const payload = { batchId: fixture.batchId, sourceName: fixture.sourceName, rows: fixture.rows };
+      const payload = { fixtureId: fixture.batchId, batchId: fixture.batchId, sourceName: fixture.sourceName, rows: fixture.rows };
       if (kind === 'precheck') {
         const next = await crmPoolApi.importPrecheck(payload);
         setReport(next);
@@ -676,20 +846,22 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
 
   async function bulkAction(kind: 'bulk-return' | 'bulk-transfer') {
     if (!sheet || (sheet.type !== 'bulk-return' && sheet.type !== 'bulk-transfer') || busy) return;
+    if (sheet.type === 'bulk-transfer' && !sheet.targetId) { setSheetError('请选择接收人'); return; }
     setBusy(kind);
+    setSheetError('');
     try {
       if (sheet.type === 'bulk-return') {
         const result = await crmPoolApi.ownerReturnAll(sheet.ownerId, '主管一键回池');
         toast(`已将 ${sheet.ownerName} 名下 ${result.affected} 个在库客户一键回池`, 'success');
       } else {
-        if (!sheet.targetId) { toast('请选择接收人', 'error'); setBusy(''); return; }
         const target = overview?.staff.find((item) => item.id === sheet.targetId);
         const result = await crmPoolApi.ownerTransferAll(sheet.ownerId, { toOwnerId: sheet.targetId, toOwnerName: target?.name || sheet.targetId, note: '主管批量转交' });
         toast(`已将 ${sheet.ownerName} 名下 ${result.affected} 个在库客户转交给 ${target?.name || sheet.targetId}，旧归属人权限已撤销`, 'success');
       }
       setSheet(null);
+      setSheetError('');
       await refreshAll();
-    } catch (requestError) { toast(errorText(requestError, '批量操作失败'), 'error'); }
+    } catch (requestError) { setSheetError(errorText(requestError, '批量操作失败，请稍后重试')); }
     finally { setBusy(''); }
   }
 
@@ -697,7 +869,16 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
   if (!overview) return <div className="card crm-empty"><AlertTriangle size={15} /> {error || '管理看板暂不可用'} <button type="button" className="crm-link-btn" onClick={() => void loadOverview()}>重试</button></div>;
 
   const t = overview.totals;
+  const funnel = overview.funnel || {
+    current_cycle: { held: t.held, first_followup_24h: t.first_followup_24h, intent: t.intent, appointment: t.appointment, converted: t.converted, overdue: t.overdue },
+    cumulative: {
+      claimed_total: t.claimed_total, returned_total: t.returned_total,
+      recycled_total: t.recycled_total || 0, admin_returned_total: t.admin_returned_total || 0,
+      transferred_total: t.transferred_total || 0, converted_events: t.converted_events || 0, followups_total: t.followups_total
+    }
+  };
   const transferTargets = (ownerId: string) => overview.staff.filter((item) => item.id !== ownerId);
+  const activeTotal = overview.activeTotal ?? overview.activeLeads.length;
 
   return (
     <div className="crm-admin" data-testid="crm-admin-panel">
@@ -726,24 +907,40 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
             <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-admin-recycle" disabled={busy === 'recycle'} onClick={() => void runRecycle()}><RotateCcw size={14} />{busy === 'recycle' ? '执行中…' : '执行自动回收'}</button>
           </div>
         </div>
-        <div className="crm-funnel" aria-label="公海转化漏斗">
-          <div><span>累计领取</span><strong>{t.claimed_total}</strong></div>
+        <div className="crm-section-title"><h3>当前周期转化（当前在库 / 当前归属主档）</h3><span>24h 首跟达标按严格 &lt; 24h 统计；恰好 24h 视为逾期可回收</span></div>
+        <div className="crm-funnel" aria-label="当前周期转化漏斗" data-testid="crm-funnel-current">
+          <div><span>当前在库</span><strong>{funnel.current_cycle.held}</strong></div>
           <i>›</i>
-          <div><span>24h 首跟达标</span><strong>{t.first_followup_24h}</strong></div>
+          <div><span>24h 内首跟达标</span><strong>{funnel.current_cycle.first_followup_24h}</strong></div>
           <i>›</i>
-          <div><span>有效意向</span><strong>{t.intent}</strong></div>
+          <div><span>有效意向（在库+成交）</span><strong>{funnel.current_cycle.intent}</strong></div>
           <i>›</i>
-          <div><span>预约到店</span><strong>{t.appointment}</strong></div>
+          <div><span>预约到店（在库+成交）</span><strong>{funnel.current_cycle.appointment}</strong></div>
           <i>›</i>
-          <div><span>成交</span><strong>{t.converted}</strong></div>
+          <div><span>已成交（当前）</span><strong>{funnel.current_cycle.converted}</strong></div>
           <i>·</i>
-          <div><span>退回/回收</span><strong>{t.returned_total}</strong></div>
-          <i>·</i>
-          <div><span>超期未跟</span><strong>{t.overdue}</strong></div>
+          <div><span>超期未跟（当前在库）</span><strong>{funnel.current_cycle.overdue}</strong></div>
         </div>
-        <p className="crm-muted">自动回收幂等：领取 24 小时未首次跟进或连续 7 天无新跟进自动回池并写入 system_* 审计日志、保留历史、触发 3 天全局冷却与原领取人 7 天限制。当前门店时间 {overview.today} · 生成于 {formatDateTime(overview.generated_at)}。</p>
+        <div className="crm-section-title"><h3>累计流转（历史日志与跟进记录）</h3><span>与当前周期指标分开统计，不混用分母</span></div>
+        <div className="crm-funnel crm-funnel-cumulative" aria-label="累计流转指标" data-testid="crm-funnel-cumulative">
+          <div><span>累计领取</span><strong>{funnel.cumulative.claimed_total}</strong></div>
+          <i>·</i>
+          <div><span>累计退回（含回收/回池）</span><strong>{funnel.cumulative.returned_total}</strong></div>
+          <i>·</i>
+          <div><span>自动回收</span><strong>{funnel.cumulative.recycled_total}</strong></div>
+          <i>·</i>
+          <div><span>主管回池</span><strong>{funnel.cumulative.admin_returned_total}</strong></div>
+          <i>·</i>
+          <div><span>主管转交</span><strong>{funnel.cumulative.transferred_total}</strong></div>
+          <i>·</i>
+          <div><span>成交事件</span><strong>{funnel.cumulative.converted_events}</strong></div>
+          <i>·</i>
+          <div><span>跟进记录</span><strong>{funnel.cumulative.followups_total}</strong></div>
+        </div>
+        <p className="crm-muted">自动回收幂等：领取 24 小时未首次跟进或连续 7 天无新跟进自动回池，记录回收日志、保留历史、触发 3 天全局冷却与原领取人 7 天限制。当前门店时间 {overview.today} · 生成于 {formatDateTime(overview.generated_at)}。</p>
       </section>
 
+      {overview.actor.canImport ? (
       <section className="card crm-admin-section" data-testid="crm-import-panel">
         <div className="crm-card-head">
           <h2>模拟批次导入（100% 合成夹具，不读取真实 Excel）</h2>
@@ -789,13 +986,14 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
           </div>
         ) : null}
       </section>
+      ) : null}
 
       <section className="card crm-admin-section" data-testid="crm-admin-owners">
         <div className="crm-card-head"><h2>每人领取 / 跟进 / 转化明细</h2><span className="crm-muted">一键转交或离职回池：同步转移权限并撤销旧归属人访问，留审计日志</span></div>
         {overview.owners.length === 0 ? <div className="crm-empty">暂无人员数据；请先导入合成批次并领取客户。</div> : (
           <div className="crm-table-wrap">
             <table className="crm-table crm-owners-table">
-              <thead><tr><th>员工</th><th className="num">在库</th><th className="num">领取</th><th className="num">24h首跟</th><th className="num">意向</th><th className="num">预约</th><th className="num">成交</th><th className="num">退回</th><th className="num">逾期</th><th>主管操作</th></tr></thead>
+              <thead><tr><th>员工</th><th className="num">在库(当前)</th><th className="num">领取(累计)</th><th className="num">24h首跟(当前)</th><th className="num">意向(当前)</th><th className="num">预约(当前)</th><th className="num">成交(当前)</th><th className="num">退回(累计)</th><th className="num">逾期(当前)</th><th>主管操作</th></tr></thead>
               <tbody>
                 {overview.owners.map((row) => {
                   const targets = transferTargets(row.owner_id);
@@ -809,12 +1007,12 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
                         <div className="crm-owner-actions">
                           <select className="input crm-mini-select" aria-label={`转交接收人 ${row.owner_name}`} data-testid={`crm-transfer-target-${row.owner_id}`} defaultValue="" onChange={(event) => {
                             const targetId = event.target.value;
-                            if (targetId) { setSheet({ type: 'bulk-transfer', ownerId: row.owner_id, ownerName: row.owner_name, targetId }); event.target.value = ''; }
+                            if (targetId) { setSheetError(''); setSheet({ type: 'bulk-transfer', ownerId: row.owner_id, ownerName: row.owner_name, targetId }); event.target.value = ''; }
                           }}>
                             <option value="">转交给…</option>
                             {targets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                           </select>
-                          <button type="button" className="btn btn-danger-ghost crm-btn crm-btn-xs" data-testid={`crm-owner-return-${row.owner_id}`} disabled={row.holding === 0} onClick={() => setSheet({ type: 'bulk-return', ownerId: row.owner_id, ownerName: row.owner_name })}>一键回池</button>
+                          <button type="button" className="btn btn-danger-ghost crm-btn crm-btn-xs" data-testid={`crm-owner-return-${row.owner_id}`} disabled={row.holding === 0} onClick={() => { setSheetError(''); setSheet({ type: 'bulk-return', ownerId: row.owner_id, ownerName: row.owner_name }); }}>一键回池</button>
                         </div>
                       </td>
                     </tr>
@@ -827,13 +1025,13 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
       </section>
 
       <section className="card crm-admin-section">
-        <div className="crm-card-head"><h2>在库与已流转客户（{overview.activeLeads.length}）</h2><span className="crm-muted">管理看板仅展示脱敏手机号；解锁明文需进入客户详情（服务端按主管权限放行并留痕）</span></div>
+        <div className="crm-card-head"><h2>在库与已流转客户（{activeTotal}）</h2><span className="crm-muted">管理看板仅展示脱敏手机号；解锁明文需进入客户详情（服务端按主管权限放行并留痕）</span></div>
         {overview.activeLeads.length === 0 ? <div className="crm-empty">暂无在库或已流转客户。</div> : (
           <div className="crm-table-wrap">
             <table className="crm-table">
               <thead><tr><th>客户</th><th>手机号</th><th>状态</th><th>归属人</th><th>下次跟进</th><th>预约到店</th><th>订单</th></tr></thead>
               <tbody>
-                {overview.activeLeads.slice(0, 60).map((lead: CrmPoolActiveLead) => (
+                {overview.activeLeads.map((lead: CrmPoolActiveLead) => (
                   <tr key={lead.id}>
                     <td><strong>{lead.name}</strong>{lead.overdue ? <span className="crm-badge crm-badge-danger">超期</span> : null}</td>
                     <td className="crm-mono">{lead.phone_masked}</td>
@@ -846,13 +1044,14 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
                 ))}
               </tbody>
             </table>
-            {overview.activeLeads.length > 60 ? <div className="crm-muted" style={{ marginTop: 8 }}>仅展示前 60 条，共 {overview.activeLeads.length} 条。</div> : null}
+            {activeTotal > overview.activeLeads.length ? <div className="crm-muted" style={{ marginTop: 8 }} data-testid="crm-active-leads-more">当前展示最近 {overview.activeLeads.length} 条，共 {activeTotal} 条。</div> : null}
           </div>
         )}
       </section>
 
-      <section className="card crm-admin-section">
-        <div className="crm-card-head"><h2>批次审计记录（{overview.batches.length}）</h2><span className="crm-muted">导入 / 回滚均写入流转审计日志</span></div>
+      {overview.actor.canImport ? (
+      <section className="card crm-admin-section" data-testid="crm-import-audit">
+        <div className="crm-card-head"><h2>批次审计记录（{overview.batches.length}）</h2><span className="crm-muted">导入 / 回滚均写入流转审计日志（仅总监可查看批次管理明细）</span></div>
         {overview.batches.length === 0 ? <div className="crm-empty">暂无批次导入记录。</div> : (
           <div className="crm-list">
             {overview.batches.map((batch, index) => (
@@ -865,12 +1064,14 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
           </div>
         )}
       </section>
+      ) : null}
 
       {sheet && (sheet.type === 'bulk-return' || sheet.type === 'bulk-transfer') ? (
         <BottomSheet
           type={sheet.type}
           title={sheet.type === 'bulk-return' ? `一键回池：${sheet.ownerName}` : `批量转交给 ${overview.staff.find((item) => item.id === sheet.targetId)?.name || sheet.targetId}`}
           subtitle={sheet.type === 'bulk-return' ? '该员工名下全部在库客户将立即回到公海（主管回池不设冷却），释放其全部库容并保留历史与审计日志。' : '该员工名下全部在库客户将转交接收人：接收人立即获得完整权限，旧归属人立即失去访问，领取计时重新开始。'}
+          error={sheetError}
           onClose={() => setSheet(null)}
         >
           <div className="crm-sheet-actions">
@@ -934,7 +1135,7 @@ export default function CrmPoolPage() {
     <div className="crm-pool-page" data-testid="crm-pool-page">
       <PageHeader
         title="客户公海"
-        subtitle={<span>员工手机端跟进 + 管理层看板 · 服务端硬脱敏与并发唯一领取 · <span className="crm-muted">仅合成数据试点</span></span>}
+        subtitle={<span>领取后查看联系方式，24 小时内完成首次跟进 · 员工工作台 + 管理看板 · <span className="crm-muted">仅合成数据试点</span></span>}
         actions={canManage ? (
           <div className="crm-scope-switch" role="tablist" aria-label="视图切换">
             <button type="button" role="tab" aria-selected={!adminMode} data-testid="crm-switch-employee" className={!adminMode ? 'is-active' : ''} onClick={() => setAdminMode(false)}><Users size={14} />员工工作台</button>
