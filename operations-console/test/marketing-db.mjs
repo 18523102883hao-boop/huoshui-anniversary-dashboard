@@ -24,6 +24,7 @@ const { PGlite } = await import(pathToFileURL(process.env.PGLITE_MODULE).href);
 
 const { createMarketingPostgrestStore } = await import('../src/marketing-postgrest-store.mjs');
 const { createHandler } = await import('../src/http-app.mjs');
+const { normalizeReferenceTitle, stripTemplateReferenceAnnotation } = await import('../src/marketing-core.mjs');
 const { hashPassword } = await import('../src/auth-core.mjs');
 const { createMemoryStore } = await import('./support/memory-store.mjs');
 const { demoSeed, DEMO_ACCOUNTS } = await import('./support/demo-seed.mjs');
@@ -266,7 +267,9 @@ try {
   }
   for (const helper of [
     'marketing_private.iso_ts(timestamptz)', 'marketing_private.resource_table(text)', 'marketing_private.resource_pk(text)',
-    'marketing_private.resource_columns(text)', 'marketing_private.resource_defaults(text)'
+    'marketing_private.resource_columns(text)', 'marketing_private.resource_defaults(text)',
+    'marketing_private.strip_reference_annotation(text, text)',
+    'marketing_private.strip_reference_annotation_names(text, text[])'
   ]) {
     for (const role of ['anon', 'authenticated', 'service_role', 'marketing_bff']) {
       const row = await one(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS allowed`, [role, helper]);
@@ -2040,6 +2043,320 @@ try {
       '前文\n> 参考模板：R7 单行回归标题\n\n## 正文\n段落', 'R7 单行回归标题'
     ]);
     check('r7_01_pglite_single_line_regression', r7Single?.r === '前文\n\n## 正文\n段落', JSON.stringify({ r: r7Single?.r }));
+  }
+
+  /* ============================== R8-01 / R8-02 PGlite SQL 与真实 BFF 回归 ============================== */
+  {
+    const r8StripSql = async (body, name) => (await one(`SELECT marketing_private.strip_reference_annotation($1, $2) AS r`, [body, name]))?.r;
+    const r8StripNamesSql = async (body, names) => (await one(`SELECT marketing_private.strip_reference_annotation_names($1, $2::text[]) AS r`, [body, names]))?.r;
+    // R8-01：CRLF/LF 空行边界与 JS/SQL 完全一致
+    for (const nl of ['\n', '\r\n']) {
+      const fallbackBody = ['前文', '> 参考模板：R8 历史旧标题', '历史旧标题续行', '', 'R8 普通正文段落', '', '## R8 后续分节', 'R8 后续正文'].join(nl);
+      const fallbackExpected = ['前文', '', 'R8 普通正文段落', '', '## R8 后续分节', 'R8 后续正文'].join(nl);
+      const knownName = ['R8 已知标题', 'R8 已知续行'].join(nl);
+      const knownBody = ['前文', `> 参考模板：${knownName}`, '', 'R8 普通正文段落', '## R8 后续分节', 'R8 后续正文'].join(nl);
+      const knownExpected = ['前文', '', 'R8 普通正文段落', '## R8 后续分节', 'R8 后续正文'].join(nl);
+      const boundaryBody = ['> 参考模板：R8 未知标题', '续行', '## 标题', '正文'].join(nl);
+      const boundaryExpected = ['## 标题', '正文'].join(nl);
+      const jsFallback = stripTemplateReferenceAnnotation(fallbackBody, '');
+      const sqlFallback = await r8StripSql(fallbackBody, '');
+      const jsKnown = stripTemplateReferenceAnnotation(knownBody, knownName);
+      const sqlKnown = await r8StripSql(knownBody, knownName);
+      const sqlBoundary = await r8StripSql(boundaryBody, '');
+      check(`r8_01_pglite_sql_${nl === '\n' ? 'lf' : 'crlf'}_blank_boundary_preserves_body`,
+        jsFallback === fallbackExpected && sqlFallback === fallbackExpected
+        && jsKnown === knownExpected && sqlKnown === knownExpected
+        && sqlBoundary === boundaryExpected,
+        JSON.stringify({ jsFallback, sqlFallback, jsKnown, sqlKnown, sqlBoundary }));
+    }
+    // R8-02：归一化单行标题（单行多空格/多行标题折叠）与原始多行标题精确匹配，紧邻正文保留；JS/SQL 一致
+    const r8SingleTitle = 'R8 单行  连续空格   参考标题';
+    const r8SingleNorm = normalizeReferenceTitle(r8SingleTitle);
+    const r8MultiTitle = 'R8 多行参考标题\r\nR8 第二行  多空格\nR8 第三行';
+    const r8MultiNorm = normalizeReferenceTitle(r8MultiTitle);
+    {
+      const adjacent = '紧跟正文段落\n第二行\n## R8 后续分节\n分节正文';
+      const singleBody = `> 参考模板：${r8SingleNorm}\n${adjacent}`;
+      const multiLf = `> 参考模板：${r8MultiNorm}\n${adjacent}`;
+      const multiCrlf = `> 参考模板：${r8MultiNorm}\r\n${adjacent.replace(/\n/g, '\r\n')}`;
+      const multiOriginal = `> 参考模板：${r8MultiTitle}\n${adjacent}`;
+      const sqlSingle = await r8StripSql(singleBody, r8SingleTitle);
+      const sqlMultiLf = await r8StripSql(multiLf, r8MultiTitle);
+      const sqlMultiCrlf = await r8StripSql(multiCrlf, r8MultiTitle);
+      const sqlMultiOriginal = await r8StripSql(multiOriginal, r8MultiTitle);
+      const jsSingle = stripTemplateReferenceAnnotation(singleBody, r8SingleTitle);
+      const jsMultiLf = stripTemplateReferenceAnnotation(multiLf, r8MultiTitle);
+      const jsMultiCrlf = stripTemplateReferenceAnnotation(multiCrlf, r8MultiTitle);
+      const jsMultiOriginal = stripTemplateReferenceAnnotation(multiOriginal, r8MultiTitle);
+      check('r8_02_pglite_sql_normalized_and_original_titles_preserve_adjacent_prose',
+        r8SingleNorm === 'R8 单行 连续空格 参考标题'
+        && r8MultiNorm === 'R8 多行参考标题 R8 第二行 多空格 R8 第三行'
+        && sqlSingle === adjacent && jsSingle === adjacent
+        && sqlMultiLf === adjacent && jsMultiLf === adjacent
+        && sqlMultiCrlf === adjacent.replace(/\n/g, '\r\n') && jsMultiCrlf === adjacent.replace(/\n/g, '\r\n')
+        && sqlMultiOriginal === adjacent && jsMultiOriginal === adjacent,
+        JSON.stringify({ r8SingleNorm, r8MultiNorm, sqlSingle, sqlMultiLf, sqlMultiCrlf, sqlMultiOriginal }));
+      // 候选数组：meta 标题与参考模板当前数据库标题不同 / 缺失
+      const dbName = 'R8 数据库  当前标题\r\nR8 数据库续行';
+      const dbNorm = normalizeReferenceTitle(dbName);
+      const dbBody = `> 参考模板：${dbNorm}\n${adjacent}`;
+      const sqlNames = await r8StripNamesSql(dbBody, ['R8 旧 meta 标题\n旧续行', dbName]);
+      const sqlNamesMissing = await r8StripNamesSql(dbBody, ['', dbName]);
+      const jsNames = stripTemplateReferenceAnnotation(dbBody, ['R8 旧 meta 标题\n旧续行', dbName]);
+      check('r8_02_pglite_sql_candidate_names_include_db_current_title',
+        sqlNames === adjacent && sqlNamesMissing === adjacent && jsNames === adjacent,
+        JSON.stringify({ sqlNames, sqlNamesMissing, jsNames }));
+    }
+
+    const r8Server = await startServer();
+    try {
+      const owner = await loginClient(r8Server.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r8Server.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      const admin = await loginClient(r8Server.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+      const r8Stamp = '2026-12-26T00:00:00.000Z';
+      const r8RefMultiId = 'ml_r8_pglite_ref_multi';
+      const r8RefMultiTitle = 'R8 PGlite 多行  参考标题\r\nR8 PGlite 第二行';
+      const r8RefMultiNorm = normalizeReferenceTitle(r8RefMultiTitle);
+      const r8RefMultiBody = 'R8_PGLITE_REF_BODY_MULTI';
+      const r8RefSingleId = 'ml_r8_pglite_ref_single';
+      const r8RefSingleTitle = 'R8 PGlite 单行  连续空格   参考标题';
+      const r8RefSingleNorm = normalizeReferenceTitle(r8RefSingleTitle);
+      const r8RefSingleBody = 'R8_PGLITE_REF_BODY_SINGLE';
+      await sql(`INSERT INTO marketing_private.marketing_templates
+        (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by, created_at, updated_at)
+        VALUES
+          ($1, $2, 'douyin', '分镜', 'general', 'active', '{}'::jsonb, $5, '', 'private', 'demo_marketing', '市场部示例', $7, $7),
+          ($3, $4, 'douyin', '分镜', 'general', 'active', '{}'::jsonb, $6, '', 'private', 'demo_marketing', '市场部示例', $7, $7)`,
+      [r8RefMultiId, r8RefMultiTitle, r8RefSingleId, r8RefSingleTitle, r8RefMultiBody, r8RefSingleBody, r8Stamp]);
+      const r8Markers = (refId, refTitle, refBody, norm) => [refId, refBody, ...String(refTitle).split(/\r\n|\r|\n/), norm];
+      const r8CleanText = (text, markers, label) => {
+        for (const marker of markers) if (marker) assert.equal(String(text).includes(marker), false, `${label} 不得出现 ${marker}`);
+      };
+      const r8AssertView = (item, markers, expectedBody, label) => {
+        assert.ok(item, `${label} 模板应存在`);
+        assert.equal(item.body_md, expectedBody, `${label} 正文逐字保留`);
+        const meta = item.structure?.meta || {};
+        assert.equal('referenceTemplateId' in meta, false, `${label} 不含 referenceTemplateId`);
+        assert.equal('referenceTemplateName' in meta, false, `${label} 不含 referenceTemplateName`);
+        r8CleanText(JSON.stringify(item), [...markers, '参考模板：'], label);
+      };
+
+      const r8Cases = [
+        { key: 'multi-normalized', refId: r8RefMultiId, refTitle: r8RefMultiTitle, refBody: r8RefMultiBody, norm: r8RefMultiNorm, metaName: r8RefMultiTitle, annotation: r8RefMultiNorm },
+        { key: 'single-spaced-normalized', refId: r8RefSingleId, refTitle: r8RefSingleTitle, refBody: r8RefSingleBody, norm: r8RefSingleNorm, metaName: r8RefSingleTitle, annotation: r8RefSingleNorm },
+        { key: 'meta-differs-db', refId: r8RefMultiId, refTitle: r8RefMultiTitle, refBody: r8RefMultiBody, norm: r8RefMultiNorm, metaName: 'R8 PGlite 旧 meta 参考标题\n旧续行', annotation: r8RefMultiNorm },
+        { key: 'meta-missing-db', refId: r8RefMultiId, refTitle: r8RefMultiTitle, refBody: r8RefMultiBody, norm: r8RefMultiNorm, metaName: null, annotation: r8RefMultiNorm }
+      ];
+      for (const r8Case of r8Cases) {
+        const adjacentStack = ['紧跟正文段落', '第二行', '## R8 PGlite 后续分节', 'R8_PGLITE_SECTION_BODY'].join('\n');
+        const prefix = `# AI 拆解 · R8 PGlite ${r8Case.key}\n\n> 生成方式：旧版\n`;
+        const rawBody = `${prefix}> 参考模板：${r8Case.annotation}\n${adjacentStack}`;
+        const expectedBody = `${prefix}${adjacentStack}`;
+        const markers = r8Markers(r8Case.refId, r8Case.refTitle, r8Case.refBody, r8Case.norm);
+        if (r8Case.metaName) markers.push(...r8Case.metaName.split(/\r\n|\r|\n/));
+        const targetTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+          title: `R8 PGlite 目标 ${r8Case.key}`, source_type: 'manual', platform: 'douyin', business_line: 'general'
+        } });
+        assert.equal(targetTopicRes.status, 200, targetTopicRes.text.slice(0, 200));
+        const targetTopicId = targetTopicRes.body.data.topic.id;
+        const tplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+          name: `AI拆解·R8 PGlite ${r8Case.key}`, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+          source_asset: `topic:${targetTopicId}`,
+          structure: { breakdown: { hook3s: ['R8 PGlite 钩子'] }, meta: { topicId: targetTopicId, referenceTemplateId: r8Case.refId, ...(r8Case.metaName === null ? {} : { referenceTemplateName: r8Case.metaName }) } },
+          body_md: rawBody
+        } });
+        assert.equal(tplRes.status, 200, tplRes.text.slice(0, 240));
+        const tpl = tplRes.body.data.template;
+        assert.equal(tpl.body_md, rawBody, '归属人写入原正文应原样落库');
+        const dbRow = () => one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [tpl.id]);
+        assert.equal((await dbRow()).body_md, rawBody);
+        // 读取出口：列表 / bootstrap / 导出 / 复用
+        const peerList = await peer.request('/api/marketing/templates');
+        const peerBoot = await peer.request('/api/marketing/bootstrap');
+        const peerExportJson = await peer.request('/api/marketing/export?resource=templates&format=json');
+        const peerExportCsv = await peer.request('/api/marketing/export?resource=templates&format=csv');
+        for (const [label, res] of [['列表', peerList], ['bootstrap', peerBoot], ['JSON 导出', peerExportJson], ['CSV 导出', peerExportCsv]]) {
+          assert.equal(res.status, 200, `${r8Case.key} 同事${label} ${res.text.slice(0, 160)}`);
+          r8CleanText(res.text, markers, `${r8Case.key} 同事${label}`);
+        }
+        r8AssertView((peerList.body.data.items || []).find((item) => item.id === tpl.id), markers, expectedBody, `${r8Case.key} 同事列表`);
+        r8AssertView((peerBoot.body.data.templates || []).find((item) => item.id === tpl.id), markers, expectedBody, `${r8Case.key} 同事 bootstrap`);
+        r8AssertView((peerExportJson.body.items || []).find((item) => item.id === tpl.id), markers, expectedBody, `${r8Case.key} 同事 JSON 导出`);
+        const peerReuse = await peer.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+        assert.equal(peerReuse.status, 200, `${r8Case.key} 同事复用 ${peerReuse.text.slice(0, 160)}`);
+        r8CleanText(peerReuse.text, [...markers, '参考模板：'], `${r8Case.key} 同事复用`);
+        r8AssertView(peerReuse.body.data.template, markers, expectedBody, `${r8Case.key} 同事复用`);
+        // 归属人/管理员保留原正文与元数据
+        for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+          const listRes = await client.request('/api/marketing/templates');
+          const view = (listRes.body.data.items || []).find((item) => item.id === tpl.id);
+          assert.equal(view?.body_md, rawBody, `${r8Case.key} ${who} 保留原正文`);
+          assert.equal(view?.structure?.meta?.referenceTemplateId, r8Case.refId);
+          if (r8Case.metaName !== null) assert.equal(view?.structure?.meta?.referenceTemplateName, r8Case.metaName);
+        }
+        // PATCH：仅 {name} / 完整脱敏表单 / 实质改写正文
+        const rename = await peer.request(`/api/marketing/templates/${encodeURIComponent(tpl.id)}`, { method: 'PATCH', body: { name: `${tpl.name} 改名` } });
+        assert.equal(rename.status, 200, `${r8Case.key} PATCH {name} ${rename.text.slice(0, 200)}`);
+        r8CleanText(rename.text, [...markers, '参考模板：'], `${r8Case.key} PATCH {name} 响应`);
+        r8AssertView(rename.body.data.template, markers, expectedBody, `${r8Case.key} PATCH {name} 响应`);
+        assert.equal((await dbRow()).body_md, rawBody, 'PATCH {name} 后库中原正文逐字保留');
+        const peerForm = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((item) => item.id === tpl.id);
+        assert.equal(peerForm.body_md, expectedBody);
+        const formPatch = await peer.request(`/api/marketing/templates/${encodeURIComponent(tpl.id)}`, { method: 'PATCH', body: {
+          name: `${tpl.name} 表单`, platform: peerForm.platform, format: peerForm.format, business_line: peerForm.business_line,
+          body_md: peerForm.body_md, source_asset: peerForm.source_asset, structure: peerForm.structure, status: peerForm.status
+        } });
+        assert.equal(formPatch.status, 200, `${r8Case.key} PATCH 完整脱敏表单 ${formPatch.text.slice(0, 200)}`);
+        r8CleanText(formPatch.text, [...markers, '参考模板：'], `${r8Case.key} PATCH 完整脱敏表单响应`);
+        r8AssertView(formPatch.body.data.template, markers, expectedBody, `${r8Case.key} PATCH 完整脱敏表单响应`);
+        assert.equal((await dbRow()).body_md, rawBody, 'PATCH 完整脱敏表单后库中原正文逐字保留');
+        const peerForm2 = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((item) => item.id === tpl.id);
+        const editedBody = `${expectedBody}\n\n## R8 PGlite 同事实质改写\nR8_PGLITE_EDIT_KEPT`;
+        const bodyEdit = await peer.request(`/api/marketing/templates/${encodeURIComponent(tpl.id)}`, { method: 'PATCH', body: {
+          name: peerForm2.name, platform: peerForm2.platform, format: peerForm2.format, business_line: peerForm2.business_line,
+          body_md: editedBody, source_asset: peerForm2.source_asset, structure: peerForm2.structure, status: peerForm2.status
+        } });
+        assert.equal(bodyEdit.status, 200, `${r8Case.key} PATCH 实质改写 ${bodyEdit.text.slice(0, 200)}`);
+        r8CleanText(bodyEdit.text, [...markers, '参考模板：'], `${r8Case.key} PATCH 实质改写响应`);
+        assert.equal(bodyEdit.body.data.template.body_md, editedBody);
+        const dbAfterEdit = await dbRow();
+        assert.equal(dbAfterEdit.body_md, editedBody);
+        assert.equal(dbAfterEdit.structure.meta.referenceTemplateId, r8Case.refId, '实质改写保留隐藏参考 ID');
+        // POST：同事响应脱敏，归属人/管理员原样
+        const postPayload = {
+          name: `R8 PGlite ${r8Case.key} POST`, platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+          structure: { hook: 'R8 PGlite POST 结构', meta: { topicId: `mt_r8_pglite_post_${r8Case.key}`, referenceTemplateId: r8Case.refId, ...(r8Case.metaName === null ? {} : { referenceTemplateName: r8Case.metaName }) } },
+          body_md: rawBody
+        };
+        const peerPost = await peer.request('/api/marketing/templates', { method: 'POST', body: postPayload });
+        assert.equal(peerPost.status, 200, `${r8Case.key} 同事 POST ${peerPost.text.slice(0, 200)}`);
+        r8CleanText(peerPost.text, [...markers, '参考模板：'], `${r8Case.key} 同事 POST 响应`);
+        r8AssertView(peerPost.body.data.template, markers, expectedBody, `${r8Case.key} 同事 POST 响应`);
+        assert.equal((await one(`SELECT body_md FROM marketing_private.marketing_templates WHERE id = $1`, [peerPost.body.data.template.id]))?.body_md, rawBody);
+        for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+          const posted = await client.request('/api/marketing/templates', { method: 'POST', body: postPayload });
+          assert.equal(posted.status, 200, `${r8Case.key} ${who} POST ${posted.text.slice(0, 200)}`);
+          assert.equal(posted.body.data.template.body_md, rawBody);
+          assert.equal(posted.body.data.template.structure.meta.referenceTemplateId, r8Case.refId);
+          if (r8Case.metaName !== null) assert.equal(posted.body.data.template.structure.meta.referenceTemplateName, r8Case.metaName);
+        }
+        check(`r8_02_pglite_http_${r8Case.key}_all_surfaces_preserve_adjacent_prose`, true, JSON.stringify({ tplId: tpl.id }));
+      }
+
+      // 私有拆解主动分享：R8-01 CRLF 空行兜底 + R8-02 归一化标题紧邻正文（真实 SQL marketing_topic_share）
+      const r8ShareCases = [
+        {
+          key: 'crlf-fallback-missing-name',
+          meta: (topicId) => ({ topicId, referenceTemplateId: r8RefMultiId }),
+          nl: '\r\n',
+          annotation: 'R8 PGlite 历史旧标题\r\n历史续行',
+          kept: 'R8 PGlite 普通正文第一段\r\n第二行\r\n\r\n## R8 PGlite 后续分节\r\nR8_PGLITE_SHARE_KEPT',
+          adjacent: false,
+          markers: [r8RefMultiId, r8RefMultiBody, 'R8 PGlite 历史旧标题', '历史续行']
+        },
+        {
+          key: 'normalized-adjacent-multiline',
+          meta: (topicId) => ({ topicId, referenceTemplateId: r8RefMultiId, referenceTemplateName: r8RefMultiTitle }),
+          nl: '\n',
+          annotation: r8RefMultiNorm,
+          kept: '紧跟正文段落\n## R8 PGlite 后续分节\nR8_PGLITE_SHARE_KEPT_2',
+          adjacent: true,
+          markers: [r8RefMultiId, r8RefMultiBody, ...r8RefMultiTitle.split(/\r\n|\r|\n/), r8RefMultiNorm]
+        },
+        {
+          key: 'normalized-adjacent-meta-missing',
+          meta: (topicId) => ({ topicId, referenceTemplateId: r8RefSingleId }),
+          nl: '\n',
+          annotation: r8RefSingleNorm,
+          kept: '紧跟正文段落\n## R8 PGlite 后续分节\nR8_PGLITE_SHARE_KEPT_3',
+          adjacent: true,
+          markers: [r8RefSingleId, r8RefSingleBody, r8RefSingleTitle, r8RefSingleNorm]
+        }
+      ];
+      for (const r8ShareCase of r8ShareCases) {
+        const nl = r8ShareCase.nl;
+        const prefix = `# AI 拆解 · R8 PGlite 私有分享 ${r8ShareCase.key}${nl}${nl}> 生成方式：旧版${nl}`;
+        const rawBody = r8ShareCase.adjacent
+          ? `${prefix}> 参考模板：${r8ShareCase.annotation}${nl}${r8ShareCase.kept}`
+          : `${prefix}> 参考模板：${r8ShareCase.annotation}${nl}${nl}${r8ShareCase.kept}`;
+        const expectedBody = r8ShareCase.adjacent ? `${prefix}${r8ShareCase.kept}` : `${prefix}${nl}${r8ShareCase.kept}`;
+        const topicId = `mt_r8_pglite_share_${r8ShareCase.key}`;
+        const tplId = `ml_r8_pglite_share_${r8ShareCase.key}`;
+        await sql(`INSERT INTO marketing_private.marketing_topics
+          (id, title, source_type, platform, platform_item_id, source_url, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, shared_by, shared_at, business_line, status)
+          VALUES ($1, $2, 'collection', 'douyin', $3, $4, 'demo_marketing', 'private', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', '', NULL, 'general', 'idea')`,
+        [topicId, `R8 PGlite 私有分享选题 ${r8ShareCase.key}`, `r8-pglite-share-${r8ShareCase.key}`, `https://example.com/r8/pglite/share/${r8ShareCase.key}`]);
+        await sql(`INSERT INTO marketing_private.marketing_templates
+          (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by)
+          VALUES ($1, $2, 'douyin', '分镜', 'general', 'active', $3::jsonb, $4, $5, 'private', 'demo_marketing', '市场部示例')`,
+        [tplId, `AI拆解·R8 PGlite 私有分享 ${r8ShareCase.key}`, JSON.stringify({ breakdown: { hook3s: ['R8 PGlite 私有钩子'] }, meta: r8ShareCase.meta(topicId) }), rawBody, `topic:${topicId}`]);
+        const sharedRes = await owner.request(`/api/marketing/topics/${topicId}/share`, { method: 'POST', body: { shared: true } });
+        assert.equal(sharedRes.status, 200, `${r8ShareCase.key} 分享 ${sharedRes.text.slice(0, 200)}`);
+        assert.equal(sharedRes.body.data.topic.visibility, 'team');
+        const persisted = await one(`SELECT visibility, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [tplId]);
+        assert.equal(persisted?.visibility, 'team');
+        assert.equal(persisted?.body_md, expectedBody, `${r8ShareCase.key} 分享落库完整正文逐字保留`);
+        assert.equal('referenceTemplateId' in (persisted?.structure?.meta || {}), false);
+        assert.equal('referenceTemplateName' in (persisted?.structure?.meta || {}), false);
+        r8CleanText(persisted?.body_md, [...r8ShareCase.markers, '参考模板：'], `${r8ShareCase.key} 分享落库正文`);
+        for (const [label, res] of [
+          ['同事列表', await peer.request('/api/marketing/templates')],
+          ['同事 bootstrap', await peer.request('/api/marketing/bootstrap')],
+          ['同事导出', await peer.request('/api/marketing/export?resource=templates&format=json')],
+          ['同事复用', await peer.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} })]
+        ]) {
+          assert.equal(res.status, 200, `${r8ShareCase.key} 分享后${label} ${res.text.slice(0, 160)}`);
+          r8CleanText(res.text, r8ShareCase.markers, `${r8ShareCase.key} 分享后${label}`);
+        }
+        const sharedPeerView = (await peer.request('/api/marketing/templates')).body.data.items.find((item) => item.id === tplId);
+        r8AssertView(sharedPeerView, r8ShareCase.markers, expectedBody, `${r8ShareCase.key} 分享后同事列表`);
+        check(`r8_pglite_share_${r8ShareCase.key}_byte_preserved`, true, JSON.stringify({ tplId }));
+      }
+
+      // marketing_save_breakdown 写入边界：归一化标题紧邻正文 / 历史 CRLF 兜底 / meta 与数据库标题不同 / meta 缺失
+      const r8SqlActor = JSON.stringify({ id: 'demo_marketing', role: 'marketing' });
+      const r8SqlCases = [
+        { key: 'normalized-title', meta: { referenceTemplateId: r8RefMultiId, referenceTemplateName: r8RefMultiTitle }, annotation: r8RefMultiNorm, nl: '\n', adjacent: true,
+          kept: '紧跟正文段落\n## R8 PGlite SQL 分节\nR8_PGLITE_SQL_KEPT', markers: [r8RefMultiId, r8RefMultiBody, ...r8RefMultiTitle.split(/\r\n|\r|\n/), r8RefMultiNorm] },
+        { key: 'db-title-meta-differs', meta: { referenceTemplateId: r8RefMultiId, referenceTemplateName: 'R8 PGlite SQL 旧 meta 标题\n旧续行' }, annotation: r8RefMultiNorm, nl: '\n', adjacent: true,
+          kept: '紧跟正文段落\n## R8 PGlite SQL 分节\nR8_PGLITE_SQL_KEPT', markers: [r8RefMultiId, r8RefMultiBody, 'R8 PGlite SQL 旧 meta 标题', '旧续行', r8RefMultiNorm] },
+        { key: 'db-title-missing-meta', meta: { referenceTemplateId: r8RefSingleId }, annotation: r8RefSingleNorm, nl: '\n', adjacent: true,
+          kept: '紧跟正文段落\n## R8 PGlite SQL 分节\nR8_PGLITE_SQL_KEPT', markers: [r8RefSingleId, r8RefSingleBody, r8RefSingleTitle, r8RefSingleNorm] },
+        { key: 'crlf-fallback', meta: { referenceTemplateId: r8RefMultiId }, annotation: 'R8 PGlite SQL 历史旧标题\r\n历史续行', nl: '\r\n', adjacent: false,
+          kept: 'R8_PGLITE_CRLF 正文第一段\r\n第二行\r\n\r\n## R8 PGlite SQL 分节\r\nR8_PGLITE_SQL_KEPT', markers: [r8RefMultiId, r8RefMultiBody, 'R8 PGlite SQL 历史旧标题', '历史续行'] }
+      ];
+      for (const r8SqlCase of r8SqlCases) {
+        const r8SqlTargetId = `mt_r8_pglite_sql_target_${r8SqlCase.key}`;
+        await sql(`INSERT INTO marketing_private.marketing_topics
+          (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, business_line, status)
+          VALUES ($1, $2, 'manual', 'douyin', '', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea')`, [r8SqlTargetId, `R8 PGlite SQL 目标 ${r8SqlCase.key}`]);
+        const nl = r8SqlCase.nl;
+        const prefix = `# AI 拆解 · R8 PGlite SQL ${r8SqlCase.key}${nl}${nl}> 生成方式：旧版${nl}`;
+        const rawBody = r8SqlCase.adjacent
+          ? `${prefix}> 参考模板：${r8SqlCase.annotation}${nl}${r8SqlCase.kept}`
+          : `${prefix}> 参考模板：${r8SqlCase.annotation}${nl}${nl}${r8SqlCase.kept}`;
+        const expectedBody = r8SqlCase.adjacent ? `${prefix}${r8SqlCase.kept}` : `${prefix}${nl}${r8SqlCase.kept}`;
+        const tplId = `ml_ai_r8_pglite_sql_${r8SqlCase.key}`;
+        const doc = {
+          name: `AI拆解·R8 PGlite SQL ${r8SqlCase.key}`, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+          structure: { breakdown: { hook3s: ['R8 PGlite SQL 钩子'] }, meta: { topicId: r8SqlTargetId, ...r8SqlCase.meta } },
+          body_md: rawBody, source_asset: `topic:${r8SqlTargetId}`, updated_by: 'demo_marketing', updated_at: new Date(NOW_MS).toISOString()
+        };
+        const stripped = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+          r8SqlTargetId, tplId, JSON.stringify(doc), r8SqlActor
+        ]));
+        const stored = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [tplId]);
+        assert.equal(stripped?.r?.template?.body_md, expectedBody, `${r8SqlCase.key} save RPC 返回正文逐字保留`);
+        assert.equal('referenceTemplateId' in (stripped?.r?.template?.structure?.meta || {}), false);
+        assert.equal('referenceTemplateName' in (stripped?.r?.template?.structure?.meta || {}), false);
+        assert.equal(stored?.body_md, expectedBody, `${r8SqlCase.key} save RPC 落库正文逐字保留`);
+        assert.equal('referenceTemplateId' in (stored?.structure?.meta || {}), false);
+        r8CleanText(stored?.body_md, r8SqlCase.markers, `${r8SqlCase.key} save RPC 落库正文`);
+        check(`r8_02_pglite_save_breakdown_${r8SqlCase.key}_byte_preserved`, true, JSON.stringify({ tplId }));
+      }
+    } finally {
+      await r8Server.close();
+    }
   }
 
   await db.exec(rollbackSql);

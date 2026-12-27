@@ -100,7 +100,7 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
           updated_at: nowIso
         };
         if (nextVisibility === 'team' && !isTemplateReferenceTeamValid(nextTemplate, { templates: effectiveTemplates, topics: db.topics })) {
-          nextTemplate = stripTemplateReference(nextTemplate);
+          nextTemplate = stripTemplateReference(nextTemplate, { templates: effectiveTemplates, topics: db.topics });
         }
         db.templates[idx] = nextTemplate;
         effectiveTemplates[idx] = nextTemplate;
@@ -142,7 +142,7 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
       let templateDoc = template && typeof template === 'object' ? clone(template) : {};
       // R5-03：团队可见写入边界复核参考模板及关联选题是否仍为 team；已撤回私有则彻底剥离参考元数据与正文标题标注
       if (visibility === 'team' && !isTemplateReferenceTeamValid(templateDoc, { templates: db.templates, topics: db.topics })) {
-        templateDoc = stripTemplateReference(templateDoc);
+        templateDoc = stripTemplateReference(templateDoc, { templates: db.templates, topics: db.topics });
       }
       const doc = {
         ...templateDoc,

@@ -1,5 +1,5 @@
 import { StoreError } from './store-utils.mjs';
-import { BUSINESS_LINE_LABELS, PLATFORM_LABELS } from './marketing-core.mjs';
+import { BUSINESS_LINE_LABELS, PLATFORM_LABELS, normalizeReferenceTitle } from './marketing-core.mjs';
 
 /**
  * 新媒体营销中心 · AI 拆解与脚本生成（纯逻辑 + 本机 AI 桥客户端）。
@@ -499,8 +499,8 @@ export function buildBreakdownBodyMd({ topic = {}, result = {}, meta = {}, maxCh
   const lines = [`# AI 拆解 · ${clipText(String(topic.title || '未命名选题'), 120)}`, ''];
   lines.push(`> 生成方式：${modeText(meta)} ｜ 生成人：${meta.generatedByName || meta.generatedBy || '—'} ｜ 时间：${meta.generatedAt || '—'}`);
   if (meta.referenceTemplateName) {
-    // R7-01：生成侧写入标注行时归一化标题换行为单行，避免落库多行标注；历史多行标注仍由读取/写入脱敏完整移除
-    const referenceName = String(meta.referenceTemplateName).replace(/\s+/g, ' ').trim();
+    // R7-01 / R8-02：生成侧写入标注行时按共享规则归一化标题为单行；读取/写入脱敏同时精确匹配原始与归一化标题
+    const referenceName = normalizeReferenceTitle(meta.referenceTemplateName);
     if (referenceName) lines.push(`> 参考模板：${referenceName}`);
   }
   if (result.sourceMaterial) {

@@ -300,8 +300,10 @@ REVOKE ALL ON FUNCTION
   marketing_private.resource_defaults(text)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
--- 6.0.5 R7-01：参考模板标题标注完整剥离（精确匹配已知多行标题 + 历史未知标题兜底），仅内部调用
-CREATE OR REPLACE FUNCTION marketing_private.strip_reference_annotation(p_body text, p_name text)
+-- 6.0.5 R7-01 / R8-01 / R8-02：参考模板标题标注完整剥离（精确匹配候选标题 + 历史未知标题兜底），仅内部调用
+-- R8-02：候选标题同时覆盖 meta 记录标题与参考模板当前数据库标题，各自尝试原始形式（多行/LF/CRLF）与
+--        生成侧归一化单行形式（同一 ASCII 空白符集折叠为单空格并 trim），去重后按从长到短匹配；命中即仅删除标注行。
+CREATE OR REPLACE FUNCTION marketing_private.strip_reference_annotation_names(p_body text, p_names text[])
 RETURNS text
 LANGUAGE plpgsql
 IMMUTABLE
@@ -309,7 +311,9 @@ SET search_path = pg_catalog
 AS $fn$
 DECLARE
   v_body text := coalesce(p_body, '');
-  v_name text := btrim(coalesce(p_name, ''));
+  v_raw text;
+  v_candidate text;
+  v_candidates text[] := ARRAY[]::text[];
   v_name_regex text;
   v_pattern text;
   v_lines text[];
@@ -323,22 +327,38 @@ BEGIN
   IF p_body IS NULL OR p_body = '' THEN
     RETURN p_body;
   END IF;
-  IF v_name <> '' THEN
+  IF p_names IS NOT NULL THEN
+    FOREACH v_raw IN ARRAY p_names LOOP
+      v_candidate := btrim(coalesce(v_raw, ''), E' \t\r\n\f\v');
+      IF v_candidate <> '' THEN
+        v_candidates := array_append(v_candidates, v_candidate);
+      END IF;
+      v_candidate := btrim(regexp_replace(coalesce(v_raw, ''), E'[ \t\r\n\f\v]+', ' ', 'g'), E' \t\r\n\f\v');
+      IF v_candidate <> '' THEN
+        v_candidates := array_append(v_candidates, v_candidate);
+      END IF;
+    END LOOP;
+  END IF;
+  SELECT coalesce(array_agg(c ORDER BY length(c) DESC, c), ARRAY[]::text[])
+    INTO v_candidates
+    FROM (SELECT DISTINCT u AS c FROM unnest(v_candidates) AS u) AS d;
+  FOREACH v_candidate IN ARRAY v_candidates LOOP
     SELECT array_to_string(ARRAY(
       SELECT regexp_replace(part, '([][(){}.^$*+?|\\])', '\\\1', 'g')
-        FROM unnest(regexp_split_to_array(v_name, E'\r\n|\r|\n')) WITH ORDINALITY AS t(part, ord)
+        FROM unnest(regexp_split_to_array(v_candidate, E'\r\n|\r|\n')) WITH ORDINALITY AS t(part, ord)
        ORDER BY ord
     ), E'(\\r\\n|\\r|\\n)') INTO v_name_regex;
     v_pattern := '(?n)^(?:[ \t]*>[ \t]*)*(?:[-*+][ \t]+)?参考模板[：:][ \t]*'
       || v_name_regex
       || '(?=[ \t]*(?:$|\r|\n|[｜|·•—–,，;；:：/（(【\[!！?？。.\-]))[^\r\n]*(\r\n|\r|\n|$)';
     v_body := regexp_replace(v_body, v_pattern, '', 'g');
-  END IF;
+  END LOOP;
   v_lines := string_to_array(v_body, E'\n');
   v_count := coalesce(array_length(v_lines, 1), 0);
   FOR v_index IN 1 .. v_count LOOP
     v_line := v_lines[v_index];
-    v_trimmed := btrim(coalesce(v_line, ''));
+    -- R8-01：CRLF 行先剥离行尾 \r 再判空行/边界，确保 \r\n\r\n 空行与 \n\n 行为一致并立即终止跳过状态
+    v_trimmed := btrim(coalesce(rtrim(v_line, E'\r'), ''), E' \t\f\v');
     IF v_skipping THEN
       IF v_trimmed <> ''
          AND v_trimmed !~ '^#{1,6}([[:space:]]|$)'
@@ -361,6 +381,18 @@ BEGIN
   END LOOP;
   RETURN array_to_string(v_kept, E'\n');
 END
+$fn$;
+
+REVOKE ALL ON FUNCTION marketing_private.strip_reference_annotation_names(text, text[])
+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+
+CREATE OR REPLACE FUNCTION marketing_private.strip_reference_annotation(p_body text, p_name text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog
+AS $fn$
+  SELECT marketing_private.strip_reference_annotation_names(p_body, ARRAY[p_name]);
 $fn$;
 
 REVOKE ALL ON FUNCTION marketing_private.strip_reference_annotation(text, text)
@@ -388,6 +420,7 @@ DECLARE
   v_body_md text;
   v_ref_id text;
   v_ref_name text;
+  v_ref_db_name text := '';
   v_ref_valid boolean;
 BEGIN
   IF v_topic_id = '' THEN
@@ -415,7 +448,7 @@ BEGIN
       IF v_next_visibility = 'team' THEN
         v_meta := CASE WHEN jsonb_typeof(v_structure) = 'object' AND jsonb_typeof(v_structure->'meta') = 'object' THEN v_structure->'meta' ELSE '{}'::jsonb END;
         v_ref_id := btrim(coalesce(v_meta->>'referenceTemplateId', ''));
-        v_ref_name := btrim(coalesce(v_meta->>'referenceTemplateName', ''));
+        v_ref_name := btrim(coalesce(v_meta->>'referenceTemplateName', ''), E' \t\r\n\f\v');
         IF v_ref_id <> '' OR v_ref_name <> '' THEN
           v_ref_valid := false;
           IF v_ref_id <> '' THEN
@@ -438,8 +471,16 @@ BEGIN
             IF jsonb_typeof(v_structure) <> 'object' THEN
               v_structure := '{}'::jsonb;
             END IF;
+            IF v_ref_id <> '' THEN
+              SELECT r.name INTO v_ref_db_name
+                FROM marketing_private.marketing_templates r
+               WHERE r.id = v_ref_id;
+            END IF;
             v_structure := jsonb_set(v_structure, '{meta}', v_meta - 'referenceTemplateId' - 'referenceTemplateName');
-            v_body_md := marketing_private.strip_reference_annotation(COALESCE(v_body_md, ''), v_ref_name);
+            v_body_md := marketing_private.strip_reference_annotation_names(
+              COALESCE(v_body_md, ''),
+              ARRAY[v_ref_name, COALESCE(v_ref_db_name, '')]
+            );
           END IF;
         END IF;
       END IF;
@@ -497,6 +538,7 @@ DECLARE
   v_meta jsonb;
   v_ref_id text;
   v_ref_name text;
+  v_ref_db_name text := '';
   v_ref_asset text;
   v_ref_visibility text;
   v_ref_topic_visibility text;
@@ -561,12 +603,12 @@ BEGIN
   IF v_final_visibility = 'team' THEN
     v_meta := CASE WHEN jsonb_typeof(v_structure->'meta') = 'object' THEN v_structure->'meta' ELSE '{}'::jsonb END;
     v_ref_id := btrim(coalesce(v_meta->>'referenceTemplateId', ''));
-    v_ref_name := btrim(coalesce(v_meta->>'referenceTemplateName', ''));
+    v_ref_name := btrim(coalesce(v_meta->>'referenceTemplateName', ''), E' \t\r\n\f\v');
     IF v_ref_id <> '' OR v_ref_name <> '' THEN
       v_ref_ok := false;
       IF v_ref_id <> '' THEN
         -- 与分享/收回事务保持一致的加锁顺序：先关联选题（FOR SHARE），再参考模板行（FOR SHARE），避免与撤回事务交叉死锁
-        SELECT r.source_asset INTO v_ref_asset FROM marketing_private.marketing_templates r WHERE r.id = v_ref_id;
+        SELECT r.source_asset, r.name INTO v_ref_asset, v_ref_db_name FROM marketing_private.marketing_templates r WHERE r.id = v_ref_id;
         IF FOUND THEN
           IF left(coalesce(v_ref_asset, ''), 6) = 'topic:' THEN
             SELECT lt.visibility INTO v_ref_topic_visibility
@@ -596,7 +638,10 @@ BEGIN
       END IF;
       IF NOT v_ref_ok THEN
         v_structure := jsonb_set(v_structure, '{meta}', v_meta - 'referenceTemplateId' - 'referenceTemplateName');
-        v_body_md := marketing_private.strip_reference_annotation(v_body_md, v_ref_name);
+        v_body_md := marketing_private.strip_reference_annotation_names(
+          v_body_md,
+          ARRAY[v_ref_name, COALESCE(v_ref_db_name, '')]
+        );
       END IF;
     END IF;
   END IF;
@@ -679,7 +724,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'marketing_private'
-      AND p.proname IN ('resource_columns', 'resource_defaults', 'strip_reference_annotation')
+      AND p.proname IN ('resource_columns', 'resource_defaults', 'strip_reference_annotation', 'strip_reference_annotation_names')
       AND (has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
         OR has_function_privilege('service_role', p.oid, 'EXECUTE') OR has_function_privilege('marketing_bff', p.oid, 'EXECUTE'))
   ) THEN

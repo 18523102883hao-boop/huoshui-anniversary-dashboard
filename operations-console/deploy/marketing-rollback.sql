@@ -25,6 +25,7 @@ DROP FUNCTION IF EXISTS marketing_private.resource_pk(text);
 DROP FUNCTION IF EXISTS marketing_private.resource_columns(text);
 DROP FUNCTION IF EXISTS marketing_private.resource_defaults(text);
 DROP FUNCTION IF EXISTS marketing_private.strip_reference_annotation(text, text);
+DROP FUNCTION IF EXISTS marketing_private.strip_reference_annotation_names(text, text[]);
 
 DROP TABLE IF EXISTS marketing_private.marketing_topics_privacy_rollback_backup;
 DROP TABLE IF EXISTS marketing_private.marketing_topics_privacy_backup;

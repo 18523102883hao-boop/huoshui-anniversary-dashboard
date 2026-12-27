@@ -529,6 +529,22 @@ function marketingCollectionGet(collection, id) {
   return null;
 }
 
+/* ------------------------------ 参考标题归一化（R8-02，JS 与 SQL 同口径） ------------------------------ */
+/* 与 SQL marketing_private.strip_reference_annotation_names 使用同一 ASCII 空白符集：
+ * 空格、制表、换行、回车、换页、垂直制表。连续空白折叠为单空格并 trim 首尾。 */
+const REFERENCE_TITLE_WHITESPACE_RUN = /[ \t\r\n\f\v]+/g;
+
+function trimReferenceTitle(value) {
+  return String(value ?? '')
+    .replace(/^[ \t\r\n\f\v]+/, '')
+    .replace(/[ \t\r\n\f\v]+$/, '');
+}
+
+/** 生成侧与脱敏匹配共用的参考标题归一化：同一空白符集折叠为单空格并 trim */
+export function normalizeReferenceTitle(value) {
+  return trimReferenceTitle(String(value ?? '').replace(REFERENCE_TITLE_WHITESPACE_RUN, ' '));
+}
+
 /** 读取拆解模板 structure.meta 中记录的参考模板元数据（兼容旧版记录） */
 export function templateReferenceMeta(template) {
   const structure = template?.structure;
@@ -536,7 +552,7 @@ export function templateReferenceMeta(template) {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { id: '', name: '' };
   return {
     id: String(meta.referenceTemplateId ?? '').trim(),
-    name: String(meta.referenceTemplateName ?? '').trim()
+    name: trimReferenceTitle(meta.referenceTemplateName ?? '')
   };
 }
 
@@ -552,29 +568,38 @@ function referenceAnnotationNamePattern(name) {
   return String(name).split(/\r\n|\r|\n/).map(escapeRegExpLiteral).join('(?:\\r\\n|\\r|\\n)');
 }
 
-/** R7-01：按已知参考标题精确移除整段标注（支持多行、\r\n、正则元字符与尾部标注后缀） */
-function stripKnownReferenceAnnotation(bodyMd, name) {
-  if (typeof bodyMd !== 'string' || !bodyMd || !name) return bodyMd;
-  const pattern = new RegExp(
-    `^${REFERENCE_ANNOTATION_PREFIX}${referenceAnnotationNamePattern(name)}`
-      + `(?=[ \\t]*(?:$|\\r|\\n|${REFERENCE_ANNOTATION_SUFFIX}))[^\\r\\n]*(?:\\r\\n|\\r|\\n|$)`,
-    'gm'
-  );
-  let output = '';
-  let cursor = 0;
-  let match;
-  while ((match = pattern.exec(bodyMd)) !== null) {
-    let start = match.index;
-    const end = pattern.lastIndex;
-    if (end === bodyMd.length && start > cursor && bodyMd[start - 1] === '\n') {
-      start -= 1;
-      if (start > cursor && bodyMd[start - 1] === '\r') start -= 1;
-    }
-    output += bodyMd.slice(cursor, start);
-    cursor = Math.max(cursor, end);
-    pattern.lastIndex = cursor;
+/** R8-02：原始标题（兼容正文 LF/CRLF 换行）与生成侧归一化单行标题候选，去重后按从长到短匹配 */
+function referenceAnnotationTitleCandidates(referenceNames) {
+  const inputs = (Array.isArray(referenceNames) ? referenceNames : [referenceNames])
+    .map(trimReferenceTitle)
+    .filter(Boolean);
+  const candidates = [];
+  const seen = new Set();
+  const add = (title) => {
+    if (!title || seen.has(title)) return;
+    seen.add(title);
+    candidates.push(title);
+  };
+  for (const name of inputs) {
+    add(name);
+    add(normalizeReferenceTitle(name));
   }
-  return output + bodyMd.slice(cursor);
+  return candidates.sort((a, b) => b.length - a.length);
+}
+
+/** R7-01 / R8-02：按候选参考标题精确移除整条标注（支持多行、LF/CRLF、正则元字符与尾部标注后缀） */
+function stripKnownReferenceAnnotation(bodyMd, names) {
+  if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
+  let result = bodyMd;
+  for (const name of names) {
+    const pattern = new RegExp(
+      `^${REFERENCE_ANNOTATION_PREFIX}${referenceAnnotationNamePattern(name)}`
+        + `(?=[ \\t]*(?:$|\\r|\\n|${REFERENCE_ANNOTATION_SUFFIX}))[^\\r\\n]*(?:\\r\\n|\\r|\\n|$)`,
+      'gm'
+    );
+    result = result.replace(pattern, '');
+  }
+  return result;
 }
 
 function isReferenceAnnotationBoundary(trimmedLine) {
@@ -593,8 +618,8 @@ function stripFallbackReferenceAnnotation(bodyMd) {
   const kept = [];
   let skipping = false;
   for (const rawLine of bodyMd.split('\n')) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    const trimmed = line.trim();
+    // R8-01：判断空行/边界前先剥离行尾 \r，确保 CRLF 空行与 LF 空行行为一致
+    const trimmed = trimReferenceTitle(rawLine);
     if (skipping) {
       if (!isReferenceAnnotationBoundary(trimmed)) continue;
       skipping = false;
@@ -608,17 +633,39 @@ function stripFallbackReferenceAnnotation(bodyMd) {
   return kept.join('\n');
 }
 
-/** 清洗 body_md 中的参考模板标题标注行（`> 参考模板：…`，完整移除多行标题与续行） */
-export function stripTemplateReferenceAnnotation(bodyMd, referenceName = '') {
+/**
+ * R7-01 / R8-02：清洗 body_md 中的参考模板标题标注行（`> 参考模板：…`）。
+ * referenceNames 可为单个标题或候选标题数组；每个标题同时尝试原始形式与归一化单行形式。
+ * 精确命中时仅删除该标注行及其换行符，不进入未知标题多行跳过逻辑，完整保留紧邻正文。
+ */
+export function stripTemplateReferenceAnnotation(bodyMd, referenceNames = '') {
   if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
-  const name = String(referenceName ?? '').trim();
-  return stripFallbackReferenceAnnotation(name ? stripKnownReferenceAnnotation(bodyMd, name) : bodyMd);
+  const candidates = referenceAnnotationTitleCandidates(referenceNames);
+  return stripFallbackReferenceAnnotation(candidates.length ? stripKnownReferenceAnnotation(bodyMd, candidates) : bodyMd);
+}
+
+/** 从参考上下文（{ referenceTemplate, referenceTopic } 或 { templates, topics }）解析参考模板当前标题 */
+function referenceTemplateTitleFromContext(template, referenceContext) {
+  const meta = templateReferenceMeta(template);
+  if (!meta.id || !referenceContext || typeof referenceContext !== 'object') return '';
+  if (Object.prototype.hasOwnProperty.call(referenceContext, 'referenceTemplate')) {
+    return trimReferenceTitle(referenceContext.referenceTemplate?.name ?? '');
+  }
+  if (referenceContext.templates) {
+    return trimReferenceTitle(marketingCollectionGet(referenceContext.templates, meta.id)?.name ?? '');
+  }
+  return '';
+}
+
+/** R8-02：模板精确匹配候选 = meta 记录标题 + 参考模板当前数据库标题（均可解析为原始与归一化单行形式） */
+function templateReferenceTitleCandidates(template, referenceContext = null) {
+  const meta = templateReferenceMeta(template);
+  return [meta.name, referenceTemplateTitleFromContext(template, referenceContext)];
 }
 
 /** 返回剥离 structure.meta.referenceTemplateId/referenceTemplateName 与正文参考标注的模板副本（不修改入参） */
-export function stripTemplateReference(template) {
+export function stripTemplateReference(template, referenceContext = null) {
   if (!template || typeof template !== 'object') return template;
-  const meta = templateReferenceMeta(template);
   const next = { ...template };
   if (template.structure && typeof template.structure === 'object' && !Array.isArray(template.structure)) {
     const cloned = JSON.parse(JSON.stringify(template.structure));
@@ -628,7 +675,9 @@ export function stripTemplateReference(template) {
     }
     next.structure = cloned;
   }
-  if (typeof template.body_md === 'string') next.body_md = stripTemplateReferenceAnnotation(template.body_md, meta.name);
+  if (typeof template.body_md === 'string') {
+    next.body_md = stripTemplateReferenceAnnotation(template.body_md, templateReferenceTitleCandidates(template, referenceContext));
+  }
   return next;
 }
 
@@ -702,7 +751,9 @@ export function preserveHiddenTemplateReference(validated, existing, actor, refe
     const normalizeBody = (text) => String(text ?? '').replace(/\r\n?/g, '\n').trim();
     const submittedBody = normalizeBody(validated.body_md);
     const existingBody = normalizeBody(existing.body_md);
-    const sanitizedExistingBody = normalizeBody(stripTemplateReferenceAnnotation(existing.body_md, meta.name));
+    const sanitizedExistingBody = normalizeBody(stripTemplateReferenceAnnotation(
+      existing.body_md, templateReferenceTitleCandidates(existing, referenceContext)
+    ));
     if (submittedBody === existingBody || submittedBody === sanitizedExistingBody) {
       next.body_md = existing.body_md;
     }
@@ -718,7 +769,7 @@ export function decorateTemplateForActor(actor, template, linkedTopic = null, re
   const needsStrip = referenceContext
     ? hasReference && !isTemplateReferenceVisibleToActor(actor, template, referenceContext)
     : (!meta.id && Boolean(meta.name));
-  const view = needsStrip ? stripTemplateReference(template) : template;
+  const view = needsStrip ? stripTemplateReference(template, referenceContext) : template;
   return {
     ...view,
     visibility: privateView ? 'private' : 'team',
