@@ -21,3 +21,4 @@
 - 经营中枢一级菜单统一「客户 CRM 系统」，企业微信内展示标题「28度客户CRM」（`/crm-pool` 路由文档标题，含登录页与旧深链）；页面路由保持 `/assessment/crm-pool/`，未登录直接打开先显示登录页、登录后停在统一工作台默认「今日待跟进」；旧链接（物理路径 / 尾斜杠 / Hash 深链 / `?crmTab=today|pool|mine`）继续兼容。
 - 统一工作台默认「今日待跟进」，主分区为「今日待跟进 / 逾期 / 我的客户」；「客户公海」收为工作台内部入口（不占一级菜单与主分区）。管理看板、领取归属、跟进、退回、角色权限与现有数据均不变（未改 SQL、CRM API、权限口径或数据模型；服务端仅新增 `/crm-pool` 未登录 HTML 导航返回登录壳）。
 - 交付说明、截图与验证记录、企微旧试点切换主页/改名与回退步骤见 `docs/CRM-P0-DELIVERY.md`；只读合成预览可用 `node scripts/s4-preview-host.mjs <端口>`（内存 store + mock-server，不连接线上），合成账号见 `scripts/mock-server.mjs`。
+- 自动化回归双模式（合成数据）：模拟模式 `mock-server.mjs --allow-reset` 与拆分模式 `split-local.mjs "$LOCAL_COACHMATE_CONSOLE" <端口> --allow-reset`（Playwright webServer 仅在 E2E 显式传参）均支持 `e2e/crm-p0.spec.ts` / `e2e/crm-pool.spec.ts` 每例重置与任意顺序执行；普通启动、`test:split` 与正式 `server.mjs` 不开放重置端点（404）。

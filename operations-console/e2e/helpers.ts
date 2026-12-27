@@ -88,8 +88,8 @@ export async function shot(page: Page, name: string) {
 }
 
 /**
- * E2E 专用：重置本地 mock-server 的内存合成夹具（仅 Playwright webServer 以 --allow-reset 启动时可用）。
- * 让每个用例从同一合成种子开始，消除共享夹具导致的用例/文件顺序依赖；不触达生产、真实数据或外呼。
+ * E2E 专用：重置本地合成夹具（mock 模式由 mock-server、拆分模式由 split-local 承载，二者仅在 Playwright webServer 显式 --allow-reset 时开启）。
+ * 让每个用例从同一合成种子开始，消除共享夹具导致的用例/文件顺序依赖；正式 server.mjs/生产不提供该端点（404），不触达真实数据或外呼。
  */
 export async function resetSyntheticState(request: APIRequestContext) {
   const response = await request.post('/assessment/api/__e2e/reset');

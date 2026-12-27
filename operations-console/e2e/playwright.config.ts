@@ -44,7 +44,7 @@ export default defineConfig({
   webServer: {
     command: useMockServer && !process.env.LOCAL_COACHMATE_CONSOLE
       ? `node scripts/mock-server.mjs ${PORT} --allow-reset`
-      : `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT}`,
+      : `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT} --allow-reset`,
     cwd: new URL('..', import.meta.url).pathname,
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,

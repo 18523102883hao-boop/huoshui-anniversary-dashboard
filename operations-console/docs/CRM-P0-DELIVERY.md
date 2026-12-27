@@ -1,6 +1,6 @@
 # 客户 CRM 系统 · P0 交付说明
 
-> 日期：2026-12-27｜工作区：`<本地工作区>`｜分支：`18523102883hao-boop/lingcod`（本地提交：首轮 P0 `9128117` + 本轮复核整改最新本地提交；均未 push、未开 PR）｜基线：`6a514289b9f2a1722349b4ac5a0d3caa660cac0f`（`origin/main` 已合入 PR #9，含 CRM 客户公海全部 R1–R10 整改）。
+> 日期：2026-12-27｜工作区：`<本地工作区>`｜分支：`18523102883hao-boop/lingcod`（本地提交：首轮 P0 `9128117` + 复核整改 `d8edbc3` + 第二轮独立复核修复最新本地提交；均未 push、未开 PR）｜基线：`6a514289b9f2a1722349b4ac5a0d3caa660cac0f`（`origin/main` 已合入 PR #9，含 CRM 客户公海全部 R1–R10 整改）。
 > 红线遵守：**仅 P0；未改生产配置/部署/生产库、未改企微后台、未接触真实客户数据或真实外呼/外发**；全部验证使用 mock-server 合成夹具与合成账号；未改任何 SQL 迁移、数据模型或角色权限口径。
 
 ---
@@ -9,7 +9,8 @@
 
 1. 已执行 `git fetch origin main`：`FETCH_HEAD` / `origin/main` 为 `6a514289b9f2a1722349b4ac5a0d3caa660cac0f`（Merge pull request #9），`git merge-base --is-ancestor 6a51428 FETCH_HEAD` 成功，确认远端 main 已包含 PR #9；起点工作树干净，未覆盖任何已有改动。
 2. 首轮本地提交 `9128117`：统一命名 / 统一工作台默认今日待跟进 / 逾期 / 客户公海内部入口 / 旧链接兼容 / 单测与双端回归 / 交付文档。
-3. 本轮复核整改本地提交（本分支最新提交）：企微入口未登录默认页服务端壳修复、共享合成夹具顺序依赖消除与 P0 用例独立成文件、双端复跑、截图与结果交付汇总（详见 §4–§6）。
+3. 复核整改本地提交 `d8edbc3`：企微入口未登录默认页服务端壳修复、共享合成夹具顺序依赖消除与 P0 用例独立成文件、双端复跑、截图与结果交付汇总。
+4. 第二轮独立复核修复本地提交（本分支最新提交）：按 `<外置盘证据目录>/crm-blind-47e3185/review.md` 先复现再修复拆分模式两套 CRM 用例无条件重置 404；模拟/拆分两套本地合成夹具按环境隔离、各自仅显式 `--allow-reset` 开启重置，拆分联调补全同源合成 CRM 人员夹具；正式服务本地复核匿名 HTML 200 / API 401 / 重置 404（详见 §4.1、§4.4）。
 
 ---
 
@@ -26,6 +27,7 @@
 | 客户公海收为内部入口 | 客户公海不再占用一级菜单与工作台主分区；在统一工作台内以二级入口卡片「客户公海 · 内部入口」呈现（显示在库 `X/20` 与脱敏提示），点击进入既有公海脱敏列表/筛选/分页/领取/详情，提供「‹ 返回统一工作台」回到进入前分区（默认今日待跟进）；`?crmTab=pool` 仍直接进入公海内部视图 | `web/src/pages/CrmPoolPage.tsx`、`web/src/styles/crm-pool.css` |
 | 兼容旧链接 | 路由保持 `/crm-pool`（`/assessment/crm-pool`、`/assessment/crm-pool/`、`/assessment/#/crm-pool`、`/console/crm-pool` 不变）；`?crmTab=today|pool|mine` 兼容物理路径查询串与 Hash 深链查询串 `#/crm-pool?crmTab=pool`；未知值回落「今日待跟进」；新增 `?crmTab=overdue`；未登录深链 `/assessment/crm-pool/?crmTab=pool` 与 `/assessment/#/crm-pool?crmTab=mine` 登录后保留分区；`/assessment/crm-pilot/` 仍不归本仓库 `route-owner` 接管，旧四人试点与回退路径零改动 | `web/src/lib/crm-workbench.ts`、`web/src/pages/CrmPoolPage.tsx`、`src/http-app.mjs`、`test/s4-routing.test.mjs` |
 | 兼容领取归属、跟进、退回、角色权限与现有数据 | BFF `/api/crm-pool/*`、12 个最小权限 RPC、4 张表、RLS、原子领取/库容 20/冷却/回收/主管回池与转交、admin/manager/coach 权限与 marketing 403、部门隔离与失败关闭全部沿用；前端保留原 `data-testid` 与交互（领取、模拟拨号、跟进、预约、成交、退回、停联、时间线、管理看板、模拟导入）。服务端仅新增 `/crm-pool` 未登录 HTML 导航返回登录壳（见上），不改变任何数据/权限规则 | 未改 `sql/`、`deploy/`、`src/crm-pool-*`、`src/rbac-core.mjs`；`e2e/crm-pool.spec.ts` 与 `npm test` 回归通过 |
+| 正式服务与合成夹具分环境隔离 | 正式 `server.mjs`/`src/http-app.mjs` 不提供任何合成夹具重置端点（本地实跑重置 404）；`mock-server.mjs`（模拟模式）与 `split-local.mjs`（拆分模式）仅在 E2E 显式 `--allow-reset`（或 `E2E_ALLOW_RESET=1`）时开放本地测试重置，常规预览/`test:split` 默认关闭且仅绑定 `127.0.0.1`；拆分联调补全与 mock 同源的合成 CRM 部门映射/在职目录/合成拨号策略，支持拆分模式完整运行 CRM 用例 | `scripts/mock-server.mjs`、`scripts/split-local.mjs`、`e2e/playwright.config.ts`、`e2e/helpers.ts`、`test/crm-pool.test.mjs` |
 
 说明：
 - 「逾期」视图完全使用服务端 `bootstrap` 已下发的 `myLeads[].overdue / overdue_kind` 与 `overdue / overdueLeadIds`，不新增接口、不新增字段、不改存储。
@@ -44,14 +46,15 @@
 | `operations-console/web/src/pages/CrmPoolPage.tsx` | 统一工作台三主分区（今日待跟进/逾期/我的客户）+ 公海内部入口与返回 + 逾期视图 + 页面标题/副标题/「统一工作台」按钮 + 逾期文案统一 + 退回后返回分区记录 |
 | `operations-console/web/src/styles/crm-pool.css` | Tab 计数徽标与公海内部入口卡片样式（双端响应式） |
 | `operations-console/src/http-app.mjs` | `/crm-pool` 未登录 HTML 导航返回 SPA 登录壳（仅 `AUTH_REQUIRED` 401 + HTML 导航/`Sec-Fetch-Mode: navigate`）；已登录角色、非 HTML 请求与全部 API 不变 |
-| `operations-console/scripts/mock-server.mjs` | 新增仅 E2E `--allow-reset` 开启的本地合成夹具重置端点（重建内存 store/handler），隔离预览与常规演示不开启 |
+| `operations-console/scripts/mock-server.mjs` | 模拟模式本地合成夹具：仅 E2E `--allow-reset` 开启重置端点（重建内存 store/handler），隔离预览/常规演示不开启，只绑定回环 |
+| `operations-console/scripts/split-local.mjs` | 拆分模式本地合成夹具：仅 E2E `--allow-reset`（或 `E2E_ALLOW_RESET=1`）在回环边缘重建 CoachMate+经营端内存后端（新共享 store 与 mock 上游）；补全同源合成 CRM 部门映射/在职目录/合成拨号策略，使拆分模式双端 CRM 全流程可跑 |
 | `operations-console/test/crm-workbench.test.mjs`（新增） | P0 命名、默认分区、逾期原因、旧链接解析、文档标题与页面源码契约单测 |
 | `operations-console/test/s4-routing.test.mjs` | 断言 CRM 旧链接仍归经营端、`/assessment/crm-pilot/` 不被本仓库接管 |
-| `operations-console/test/crm-pool.test.mjs` | 新增「P0 企微入口与壳保护」单测：未登录 HTML 导航 200 壳（不含客户数据）/ 非 HTML 与 API 401 / 市场部壳与 API 403 / 已登录教练与总监 200 |
-| `operations-console/e2e/crm-p0.spec.ts`（新增，独立 P0 套件） | P0 双端回归：菜单/企微标题/统一工作台默认今日待跟进/逾期/内部入口/旧链接/权限/领取归属-跟进-退回/手机端/企微入口默认页/旧深链未登录；每用例前重置合成夹具，顺序无关 |
+| `operations-console/test/crm-pool.test.mjs` | 新增「P0 企微入口与壳保护」单测：未登录 HTML 导航 200 壳（不含客户数据）/ 非 HTML 与 API 401 / 市场部壳与 API 403 / 已登录教练与总监 200 / 正式 BFF 重置端点 404 |
+| `operations-console/e2e/crm-p0.spec.ts`（新增，独立 P0 套件） | P0 双端回归：菜单/企微标题/统一工作台默认今日待跟进/逾期/内部入口/旧链接/权限/领取归属-跟进-退回/手机端/企微入口默认页/旧深链未登录；每用例前重置合成夹具，顺序无关；拆分布局下手机端先进入经营端 CRM 再断言 S4 底栏/抽屉 |
 | `operations-console/e2e/crm-pool.spec.ts` | 适配公海改为内部入口后的入口点击与三 Tab + 内部入口断言；新增每用例前合成夹具重置（不再包含 P0 用例） |
-| `operations-console/e2e/helpers.ts` | 新增 `resetSyntheticState`（调用仅测试开启的本地重置端点） |
-| `operations-console/e2e/playwright.config.ts` | mock-server 启动参数追加 `--allow-reset`；桌面/手机 testMatch 纳入 `crm-p0.spec.ts` |
+| `operations-console/e2e/helpers.ts` | 新增 `resetSyntheticState`（调用 mock-server / split-local 仅在 `--allow-reset` 下开放的本地重置端点，404 即失败不吞错） |
+| `operations-console/e2e/playwright.config.ts` | mock-server 与 split-local 的 E2E webServer 启动均显式追加 `--allow-reset`；桌面/手机 testMatch 纳入 `crm-p0.spec.ts` |
 | `operations-console/e2e/admin.spec.ts`、`e2e/mobile.spec.ts` | 一级菜单/抽屉菜单顺序断言同步「客户 CRM 系统」 |
 | `operations-console/README.md` | 新增「客户 CRM 系统（P0）」说明与本文档链接 |
 
@@ -61,19 +64,24 @@
 
 | 验证 | 命令 | 结果 |
 |---|---|---|
-| 类型检查 | `npm run typecheck` | 退出 0，0 error；日志 `<外置盘证据目录>/crm-p0-delivery-20261227/results/typecheck.log` |
-| 全量单测 + 接口测试（含 build:web） | `npm test` | **265 / 265 通过**（0 失败 0 跳过；含新增 `crm-workbench.test.mjs` 5 项与 `crm-pool.test.mjs` 企微入口壳保护 1 项，既有 CRM/营销/路由/权限测试全部通过）；日志 `results/unit.log` |
-| P0 套件独立运行（桌面 + 手机） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<空闲端口> LOCAL_CHROME="<本机 Chrome>" ASSESSMENT_SCREENSHOT_DIR="<外置盘证据目录>/crm-p0-e2e-shots-20261227" npx playwright test --config e2e/playwright.config.ts e2e/crm-p0.spec.ts` | **10 passed / 2 skipped / 0 failed（12 tests，46.6s）**；日志 `results/playwright-p0-standalone.log` |
-| 既有 CRM 公海套件独立运行 | 同上，`e2e/crm-pool.spec.ts` | **8 passed / 6 skipped / 0 failed（14 tests，39.7s）**；日志 `results/playwright-crm-pool-standalone.log` |
-| 单测隔离验证（不依赖前序用例） | 同上，`e2e/crm-pool.spec.ts -g "员工全闭环\|列表返回恢复\|R4-02"` | **3 passed / 3 skipped / 0 failed（6 tests，16.0s）**；日志 `results/playwright-order-isolation.log` |
-| 合并全量回归（P0 文件先于 crm-pool 执行） | 同上，`e2e/admin.spec.ts e2e/crm-p0.spec.ts e2e/crm-pool.spec.ts e2e/mobile.spec.ts e2e/s4-home.spec.ts` | **25 passed / 19 skipped / 0 failed（44 tests，1.8m）**；日志 `results/playwright-merged.log` |
+| 类型检查 | `npm run typecheck` | 退出 0，0 error；日志 `<外置盘证据目录>/crm-p0-fix-20261227/typecheck.log` |
+| 全量单测 + 接口测试（含 build:web） | `npm test` | **265 / 265 通过**（0 失败 0 跳过；含 `crm-workbench.test.mjs` 5 项、`crm-pool.test.mjs` 企微入口壳保护与正式重置 404 等；既有 CRM/营销/路由/权限测试全部通过）；日志 `crm-p0-fix-20261227/unit.log` |
+| 模拟模式合并全量（admin + crm-p0 + crm-pool + mobile + s4-home） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<空闲端口> LOCAL_CHROME="<本机 Chrome>" ASSESSMENT_SCREENSHOT_DIR="<外置盘证据目录>/crm-p0-e2e-shots-20261227" npx playwright test --config e2e/playwright.config.ts e2e/admin.spec.ts e2e/crm-p0.spec.ts e2e/crm-pool.spec.ts e2e/mobile.spec.ts e2e/s4-home.spec.ts` | **25 passed / 19 skipped / 0 failed（44 tests，1.8m）**；日志 `crm-p0-fix-20261227/playwright-mock-merged.log` |
+| 拆分模式合并全量（同上，`LOCAL_COACHMATE_CONSOLE=<CoachMate 隔离夹具>`） | 同上命令改为设置 `LOCAL_COACHMATE_CONSOLE`（不设 `E2E_USE_MOCK_SERVER`），由 `split-local.mjs --allow-reset` 承载模拟混合后端 | **32 passed / 12 skipped / 0 failed（44 tests，2.1m）**；日志 `crm-p0-fix-20261227/playwright-split-merged.log` |
+| 拆分模式修复前复现（d8edbc3） | 拆分模式单跑 `e2e/crm-p0.spec.ts -g "企微入口默认页"` 与 `e2e/crm-pool.spec.ts -g "路由一致"` | 分别 **2 failed（desktop+mobile）**，均为 `合成夹具重置失败 HTTP 404`；日志 `crm-p0-fix-20261227/split-repro-before.log`、`split-repro-before-crmpool.log`（修复前复现）→ 修复后对应入口/深链用例拆分双端 4 passed（`split-after-smoke.log`） |
+| 正式服务与普通本地夹具端点核对 | 本地清空环境启动正式 `server.mjs`（仅端口+本地会话密钥）；普通 `mock-server.mjs` / `split-local.mjs` 不带 `--allow-reset` | 正式服务：匿名 HTML `/assessment/crm-pool/` **200 text/html**、匿名 API `/assessment/api/crm-pool/bootstrap` **401**、重置 `POST /assessment/api/__e2e/reset` / `POST /api/__e2e/reset` / `GET` 均 **404**；普通 mock 与普通 split-local 重置均 **404**；日志 `crm-p0-fix-20261227/public-endpoints-check.log` |
 
-### 4.1 共享夹具顺序依赖的解决与复跑
+### 4.1 分环境合成夹具隔离与顺序独立（第二轮独立复核修复）
 
-- 根因：mock-server 为单一进程内内存 store，跨文件、跨项目共享同一份合成夹具；此前 P0 用例若排在既有 `crm-pool.spec.ts` 首次导入/全闭环用例之前，会提前导入 325 条夹具或领取客户，导致既有「首次导入对账」「员工全闭环 325」计数断言按共享状态失配。
-- 解决：`scripts/mock-server.mjs` 增加仅在 E2E 显式 `--allow-reset`（或 `E2E_ALLOW_RESET=1`）时暴露的本地测试端点 `POST /assessment/api/__e2e/reset`，重建全新内存 store/handler（合成种子 `demoSeed()`）；`e2e/helpers.ts` 的 `resetSyntheticState` 由 `crm-p0.spec.ts` 与 `crm-pool.spec.ts` 的 `test.beforeEach` 在每个用例前调用。需要夹具的用例各自调用既有 `ensureBatchImported`（幂等），因此任何用例都可单独运行，也可与任意文件以任意顺序合并运行。
-- 隔离预览/常规 mock-server 不传 `--allow-reset`，重置端点不生效；生产 `server.mjs` 完全未改。
-- 实测：P0 套件独立 10/2/0；既有 CRM 套件独立 8/6/0；单独挑选用例 3/3/0；合并全量（文件按字母序 `crm-p0` 先于 `crm-pool`）25/19/0。三种运行方式全部 0 失败。
+- **复核问题先复现（d8edbc3）**：拆分模式（`LOCAL_COACHMATE_CONSOLE` 启动 `split-local.mjs`）下，`crm-p0.spec.ts` 与 `crm-pool.spec.ts` 的 `test.beforeEach` 无条件调用 `resetSyntheticState` 请求 `POST /assessment/api/__e2e/reset`，而拆分边缘无此路由 → 双端 404、测试正文未执行（`split-repro-before.log` 2 failed、`split-repro-before-crmpool.log` 2 failed）。
+- **修复方式（不跳过用例、不吞错、不给正式服务开放重置）**：
+  - 正式服务 `server.mjs` / `src/http-app.mjs` 不新增任何重置路由；本地实跑正式服务重置 404（§4 表）。
+  - 模拟模式 `scripts/mock-server.mjs` 与拆分模式 `scripts/split-local.mjs` 各自独立承载本地合成夹具，仅在显式 `--allow-reset`（或 `E2E_ALLOW_RESET=1`）时开放测试专用 `POST /assessment/api/__e2e/reset`（及 `/api/__e2e/reset`）；普通启动、隔离预览、`test:split` 均不开启（实测 404）；两者均只绑定 `127.0.0.1`。
+  - 拆分模式重置时重建 CoachMate 与经营端两个内存后端（新的共享 `demoSeed` store 与 mock 上游，等价每例全新内存后端）；`split-local.mjs` 补齐与 mock-server 同源的合成 CRM 部门映射、在职员工目录与合成拨号策略（仅本地合成演示数据，真实人员配置仍只走生产 root-only env），使拆分模式能够完整运行 CRM 领取/跟进/退回/看板用例。
+  - Playwright webServer 仅在 E2E 启动时向 mock-server 或 split-local 显式传 `--allow-reset`；`resetSyntheticState` 对 404/非预期响应直接失败，无吞错、无跳过。
+  - 正式 BFF 重置 404 断言已加入 `test/crm-pool.test.mjs` 单测。
+  - 测试适配：拆分模式下教练从 `/assessment/` 登录默认落地真实 CoachMate `/overview`（mock 模式为经营端降级壳），`crm-p0.spec.ts` 手机端用例先进入经营端 CRM 页面再断言 S4 手机底栏/抽屉（未跳过任何用例，两种模式均通过）。
+- **最终复跑（同一本地提交）**：模拟模式合并全量 **25 passed / 19 skipped / 0 failed（44 tests，1.8m）**；拆分模式合并全量 **32 passed / 12 skipped / 0 failed（44 tests，2.1m）**；两模式均保持每用例 `beforeEach` 重置与幂等导入，`crm-p0` 文件先于 `crm-pool` 执行仍全过，顺序独立。
 
 ### 4.2 19 项 skipped 核实与双端覆盖
 
@@ -81,6 +89,7 @@
   - **跨视口显式专项 11 项**：`crm-pool.spec.ts` 6 项（desktop 跳过 3 项手机端专项；mobile 跳过 3 项桌面专项）、`crm-p0.spec.ts` 2 项（desktop 跳过手机端专项 1 项；mobile 跳过桌面专项 1 项）、`s4-home.spec.ts` 3 项（mobile 跳过 3 项桌面专项）。均通过 `test.skip(isMobile)` / `test.skip(!isMobile)` 显式声明，对端项目均有等价覆盖并通过。
   - **mock 模式 CoachMate 拆分夹具边界 8 项**：`admin.spec.ts` 6 项 + `mobile.spec.ts` 2 项，均通过 `test.skip(MOCK_MODE, COACHMATE_FIXTURE_NOTE)` 显式声明；这些用例验证 CoachMate 体测端（4178）页面/抽屉，本地 mock-server 未挂载 CoachMate 拆分夹具，属既有 mock 边界，非 CRM P0 功能；拆分模式需 `LOCAL_COACHMATE_CONSOLE` 夹具，本轮未跑。
   - 无任何因选择器失配、超时、环境缺失或未加 `test.skip` 的隐式跳过；无任何 CRM P0 用例被跳过（桌面/手机各 1 个专项在另一视口跳过，且对应视口有对应用例）。
+- 拆分模式合并运行 44 tests：**32 passed / 12 skipped / 0 failed**。12 项跳过均为显式条件跳过：`crm-p0.spec.ts` 跨视口 2 项、`crm-pool.spec.ts` 跨视口 6 项、`s4-home.spec.ts` 4 项（手机 3 项桌面专项 + 桌面 1 项 `test.skip(Boolean(process.env.LOCAL_COACHMATE_CONSOLE))` 的 mock-only 降级页用例）；mock 模式曾跳过的 8 项 CoachMate 边界用例（admin 6 + mobile 2）在拆分模式全部通过。
 
 双端覆盖矩阵（均已实跑通过）：
 
@@ -104,6 +113,12 @@
 - 旧深链未登录：`/assessment/crm-pool/?crmTab=pool` → 登录后直达公海内部入口（325 条合成公海、`aria-current=page`），点「返回统一工作台」默认回今日待跟进；退出后 `/assessment/#/crm-pool?crmTab=mine` → 登录后保留「我的客户」分区。
 - 权限：已登录市场部（合成 `13800000006`）访问 CRM 壳与全部 CRM API 均 403；未登录访问 `/api/crm-pool/bootstrap` 与非 HTML 壳请求 401；一线教练无「管理看板」切换且 `/api/crm-pool/admin/overview` 403；已登录教练/总监获取壳 200；原 12 个最小权限 RPC / 4 张表 / RLS / 部门隔离 / 导入仅总监等既有单元与接口测试全部通过。
 
+### 4.4 正式服务与夹具重置端点核对（本地实跑）
+
+- 本地清空环境仅配置 `PORT` 与本地会话密钥启动正式 `server.mjs`（无生产配置/无真实数据）：`GET /assessment/crm-pool/`（`Accept: text/html`）返回 **200 `text/html`**（含 `<base href="/assessment/">` 的登录壳）；`GET /assessment/api/crm-pool/bootstrap` 匿名 **401**；`POST /assessment/api/__e2e/reset`、`POST /api/__e2e/reset`、`GET /assessment/api/__e2e/reset` 均 **404**（`public-endpoints-check.log`）。说明：正式入口未配置会话/网关/CRM 持久化/人员配置时仅证明匿名壳与权限边界，不能由 200 推断登录可用。
+- 普通 `mock-server.mjs`（不带 `--allow-reset`）与普通 `split-local.mjs`（不带 `--allow-reset`）重置均 **404**，仅回环监听；仅 Playwright E2E 启动命令显式传 `--allow-reset`。
+- 说明：本轮未执行任何生产、推送、PR、外发或真实数据操作；全部为本地合成数据。
+
 ---
 
 ## 5. 截图、结果与只读预览
@@ -113,7 +128,7 @@
 - 交付目录：`<外置盘证据目录>/crm-p0-delivery-20261227/`
   - `screenshots/desktop/`（17 张，1440×900）：`crm-p0-desktop-today.png`（默认今日待跟进 + 侧栏「客户 CRM 系统」+ 公海内部入口）、`crm-p0-desktop-overdue-tab-empty.png`、`crm-p0-desktop-overdue.png`（合成逾期客户与原因）、`crm-p0-desktop-pool-entry.png`、`crm-p0-desktop-after-return.png`、`crm-p0-desktop-wecom-entry-login.png`（未登录企微入口登录页）、`crm-p0-desktop-wecom-entry-today.png`（登录后默认今日待跟进）、`crm-p0-desktop-wecom-deeplink-pool.png`、`crm-p0-desktop-wecom-deeplink-mine.png`，以及既有管理看板/导入对账/概览/动作/脱敏公海/拨号/退回弹层/冷却等 8 张回归截图。
   - `screenshots/mobile/`（19 张，390×844）：`crm-p0-mobile-today.png`、`crm-p0-mobile-overdue-empty.png`、`crm-p0-mobile-overdue.png`、`crm-p0-mobile-pool-entry.png`、`crm-p0-mobile-after-return.png`、`crm-p0-mobile-wecom-entry-login.png`、`crm-p0-mobile-wecom-entry-today.png`、`crm-p0-mobile-wecom-deeplink-pool.png`、`crm-p0-mobile-wecom-deeplink-mine.png`、`18-mobile-nav.png`（抽屉「客户 CRM 系统」），以及既有手机端全流程/脱敏/详情/拨号/退回弹层/历史加载/并发分页 9 张回归截图。
-  - `results/`：`playwright-p0-standalone.log`、`playwright-crm-pool-standalone.log`、`playwright-order-isolation.log`、`playwright-merged.log`、`typecheck.log`、`unit.log`、`skip-audit.md`（19 项逐条）、`verification-summary.json`、`preview-check.log`；`README.md` 为交付索引。
+  - `results/`：`playwright-mock-merged.log`（25/19/0）、`playwright-split-merged.log`（32/12/0）、`split-repro-before.log`、`split-repro-before-crmpool.log`、`split-after-smoke.log`、`public-endpoints-check.log`、`typecheck.log`、`unit.log`、`skip-audit.md`（mock 19 项逐条）、`skip-audit-split.md`（split 12 项逐条）、`verification-summary.json`、`preview-check.log`，以及前轮 `playwright-p0-standalone.log`/`playwright-crm-pool-standalone.log`/`playwright-order-isolation.log`/`playwright-merged.log`；`README.md` 为交付索引。第二轮原始日志位于 `<外置盘证据目录>/crm-p0-fix-20261227/`。
 - 原始未筛选截图池：`<外置盘证据目录>/crm-p0-e2e-shots-20261227/`（44 张，含 admin/mobile/S4 首页回归截图）。
 
 ### 5.2 只读隔离预览（合成数据，内存 store，不连接线上/生产）
@@ -177,7 +192,7 @@
 - **真实外呼 `tel:`**：合成试点下永不触发 `tel:`（仅模拟拨号弹层），真实拨号策略未开启、未在真机测试。
 - **真实客户数据 / 真实导入 / 生产数据库**：未接触；生产切换前须另行审批并按新增数据规则执行，不得用本轮合成验证替代真实数据核对。
 - **现有生产角色与账号矩阵**：真实在职账号的经理部门映射、员工目录、市场部名单未读取，仍待授权后脱敏核对。
-- **CoachMate 拆分模式 8 项跳过用例**：需独立 CoachMate 拆分夹具（`LOCAL_COACHMATE_CONSOLE`），本轮仅在 mock 模式验证经营中枢壳与既有边界，未跑拆分模式。
+- **CoachMate 拆分模式**：已用本地隔离 CoachMate 夹具运行合并全量（**32 passed / 12 skipped / 0 failed**），原 mock 边界 8 项（admin 6 + mobile 2）在拆分模式全部通过；剩余 12 项跳过为跨视口专项与 S4 mock-only 降级页；真实企微/真机仍未验。
 
 ---
 

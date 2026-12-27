@@ -294,6 +294,9 @@ test('CRM P0·手机端：底部导航与抽屉统一「客户 CRM 系统」、�
   test.skip(!isMobile, '手机端专项在 mobile 项目执行');
   await ensureBatchImported(baseURL || '');
   await loginCrmP0Ui(page, '13800000001', '000001');
+  // 拆分模式下教练登录后默认落地 CoachMate 体测端（真实 /overview），先进入经营端 CRM 页面再验证 S4 手机导航壳
+  await page.goto('/assessment/crm-pool');
+  await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
 
   // 教练底部导航：客户（不出现旧「公海」）
   const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });

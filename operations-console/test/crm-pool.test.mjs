@@ -656,6 +656,11 @@ test('P0 企微入口与壳保护：未登录 HTML 导航返回 SPA 登录壳（
       assert.equal(res.status, 401, `非 HTML/API 未登录必须 401: ${path}`);
       assert.equal((res.headers.get('content-type') || '').includes('text/html'), false);
     }
+    // 正式 BFF（createHandler，server.mjs 同源）不得开放合成夹具重置端点：仅本地 mock-server / split-local 显式 --allow-reset 才提供
+    for (const resetPath of ['/api/__e2e/reset', '/assessment/api/__e2e/reset']) {
+      const reset = await fetch(`${srv.base}${resetPath}`, { method: 'POST', headers: { accept: 'text/html' } });
+      assert.equal(reset.status, 404, `正式服务重置端点必须 404: ${resetPath}`);
+    }
     // 已登录营销角色（无 CRM 权限）：页面壳与 API 均保持 403
     const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone);
     const marketingShell = await fetch(`${srv.base}/crm-pool/`, { headers: { cookie: marketing.cookie, accept: 'text/html' } });
