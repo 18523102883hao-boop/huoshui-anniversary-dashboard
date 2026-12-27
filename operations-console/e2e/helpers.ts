@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 
 export const ACCOUNTS = {
   admin: { phone: '13800000000', password: '000000' },
@@ -85,4 +85,15 @@ export async function shot(page: Page, name: string) {
   if (!process.env.ASSESSMENT_SCREENSHOT_DIR) return;
   await page.waitForTimeout(320); // 等待过渡动效结束，截图才是最终视觉状态
   await page.screenshot({ path: `${process.env.ASSESSMENT_SCREENSHOT_DIR}/${name}.png`, fullPage: true });
+}
+
+/**
+ * E2E 专用：重置本地 mock-server 的内存合成夹具（仅 Playwright webServer 以 --allow-reset 启动时可用）。
+ * 让每个用例从同一合成种子开始，消除共享夹具导致的用例/文件顺序依赖；不触达生产、真实数据或外呼。
+ */
+export async function resetSyntheticState(request: APIRequestContext) {
+  const response = await request.post('/assessment/api/__e2e/reset');
+  expect(response.ok(), `合成夹具重置失败 HTTP ${response.status()}`).toBe(true);
+  const payload = await response.json();
+  expect(payload?.data?.reset).toBe(true);
 }
