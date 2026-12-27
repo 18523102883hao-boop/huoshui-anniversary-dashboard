@@ -602,6 +602,46 @@ export function isTemplateReferenceVisibleToActor(actor, template, context = {})
   return canActorViewTemplate(actor, reference, linkedTopic);
 }
 
+/**
+ * R6-02：模板更新合并阶段保护隐藏参考信息（编辑者对既有参考模板无查看权限时）。
+ * - 既有 structure.meta 中隐藏的 referenceTemplateId / referenceTemplateName 原样保留，不被脱敏表单提交值抹掉；
+ * - 提交正文与既有正文（或既有正文脱敏视图）归一化后一致时，视为仅改名/改标签等无关编辑，写回保留既有原始 body_md（含参考标注行）；
+ * - 正文被实质修改时保留新正文，仅保留隐藏参考元数据。
+ * 返回合并后的新载荷，不修改入参；编辑者响应仍由 decorateTemplateForActor 按读者权限清洗。
+ */
+export function preserveHiddenTemplateReference(validated, existing, actor, referenceContext = null) {
+  if (!validated || !existing) return validated;
+  const meta = templateReferenceMeta(existing);
+  if (!meta.id && !meta.name) return validated;
+  if (isTemplateReferenceVisibleToActor(actor, existing, referenceContext || {})) return validated;
+  const existingStructure = existing.structure && typeof existing.structure === 'object' && !Array.isArray(existing.structure)
+    ? existing.structure : null;
+  const existingMeta = existingStructure?.meta && typeof existingStructure.meta === 'object' && !Array.isArray(existingStructure.meta)
+    ? existingStructure.meta : null;
+  const hiddenKeys = ['referenceTemplateId', 'referenceTemplateName']
+    .filter((key) => existingMeta && Object.prototype.hasOwnProperty.call(existingMeta, key));
+  const next = { ...validated };
+  if (hiddenKeys.length) {
+    const nextStructure = validated.structure && typeof validated.structure === 'object' && !Array.isArray(validated.structure)
+      ? JSON.parse(JSON.stringify(validated.structure)) : {};
+    const nextMeta = nextStructure.meta && typeof nextStructure.meta === 'object' && !Array.isArray(nextStructure.meta)
+      ? nextStructure.meta : {};
+    for (const key of hiddenKeys) nextMeta[key] = existingMeta[key];
+    nextStructure.meta = nextMeta;
+    next.structure = nextStructure;
+  }
+  if (typeof existing.body_md === 'string') {
+    const normalizeBody = (text) => String(text ?? '').replace(/\r\n/g, '\n').trim();
+    const submittedBody = normalizeBody(validated.body_md);
+    const existingBody = normalizeBody(existing.body_md);
+    const sanitizedExistingBody = normalizeBody(stripTemplateReferenceAnnotation(existing.body_md));
+    if (submittedBody === existingBody || submittedBody === sanitizedExistingBody) {
+      next.body_md = existing.body_md;
+    }
+  }
+  return next;
+}
+
 export function decorateTemplateForActor(actor, template, linkedTopic = null, referenceContext = null) {
   if (!template) return template;
   const privateView = isPrivateMarketingItem(template) || Boolean(linkedTopic && isPrivateMarketingItem(linkedTopic));

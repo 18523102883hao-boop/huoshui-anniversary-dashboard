@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import {
   parseFansCount, parseLikesCount, evaluateLowFan, screenSamples, computeScoreBreakdown,
   validateScoringConfig, validateTopicPayload, defaultScoringConfig, canActorViewMarketingItem,
-  sliceMarketingItems, toCsv, WEIGHT_LABEL, LOW_FAN_LABELS
+  sliceMarketingItems, toCsv, WEIGHT_LABEL, LOW_FAN_LABELS,
+  preserveHiddenTemplateReference, stripTemplateReferenceAnnotation
 } from '../src/marketing-core.mjs';
 import { TASK_SOURCE_TYPES } from '../src/tasks-core.mjs';
 import {
@@ -777,4 +778,64 @@ test('存量跨部门任务的关联和派生标题在经理所有读取入口�
   } finally {
     await srv.close();
   }
+});
+
+test('R6-02 preserveHiddenTemplateReference：隐藏参考元数据与未修改正文保留、实质改正文保存新正文、有查看权不干预', () => {
+  const owner = { id: 'demo_marketing', role: 'marketing' };
+  const peer = { id: 'demo_marketing_b', role: 'marketing' };
+  const admin = { id: 'demo_admin', role: 'admin', isAdmin: true };
+  const refId = 'ml_r6_unit_ref';
+  const refTitle = 'R6 单元私有参考标题';
+  const refTemplate = {
+    id: refId, name: refTitle, visibility: 'private', owner_id: 'demo_marketing',
+    structure: { hook: 'ref' }, body_md: 'R6 单元私有参考正文', source_asset: ''
+  };
+  const existing = {
+    id: 'ml_r6_unit_target', name: 'AI拆解·原标题', visibility: 'team', owner_id: 'demo_marketing',
+    structure: { hook3s: ['原钩子'], meta: { topicId: 'mt_r6_unit', referenceTemplateId: refId, referenceTemplateName: refTitle } },
+    body_md: `# AI 拆解 · 原标题\n\n> 生成方式：AI 生成（old）\n> 参考模板：${refTitle}\n\n## 正文\n`
+  };
+  const context = { referenceTemplate: refTemplate, referenceTopic: null };
+  const sanitizedStructure = { hook3s: ['原钩子'], meta: { topicId: 'mt_r6_unit' } };
+  const sanitizedBody = stripTemplateReferenceAnnotation(existing.body_md).trim();
+  const validatedRenameForm = {
+    name: 'AI拆解·新标题', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: sanitizedStructure, body_md: sanitizedBody, source_asset: '', visibility: 'team', owner_id: 'demo_marketing',
+    updated_by: '市场部同事B', updated_at: '2026-12-27T00:00:00.000Z'
+  };
+  // 无参考查看权的同事提交完整脱敏表单：恢复隐藏参考元数据并保留既有原始正文（含标注行）
+  const mergedRename = preserveHiddenTemplateReference(validatedRenameForm, existing, peer, context);
+  assert.notEqual(mergedRename, validatedRenameForm, '返回新合并载荷');
+  assert.equal(validatedRenameForm.structure.meta.referenceTemplateId, undefined, '不修改入参 structure');
+  assert.equal(mergedRename.structure.meta.referenceTemplateId, refId);
+  assert.equal(mergedRename.structure.meta.referenceTemplateName, refTitle);
+  assert.equal(mergedRename.structure.meta.topicId, 'mt_r6_unit');
+  assert.equal(mergedRename.structure.hook3s[0], '原钩子');
+  assert.equal(mergedRename.body_md, existing.body_md, '正文未实质修改时保留既有原始正文');
+  assert.equal(mergedRename.name, 'AI拆解·新标题');
+
+  // 仅传 {name}（body_md/structure 由校验器从既有行补齐）：同样保留既有原始正文
+  const mergedNameOnly = preserveHiddenTemplateReference({
+    ...validatedRenameForm, name: 'AI拆解·仅更名', structure: existing.structure, body_md: existing.body_md.trim()
+  }, existing, peer, context);
+  assert.equal(mergedNameOnly.body_md, existing.body_md);
+  assert.equal(mergedNameOnly.structure.meta.referenceTemplateId, refId);
+
+  // 实质修改正文：保存新正文，仍保留隐藏参考元数据
+  const mergedBodyEdit = preserveHiddenTemplateReference({
+    ...validatedRenameForm, body_md: `${sanitizedBody}\n\n## 同事改写正文`
+  }, existing, peer, context);
+  assert.equal(mergedBodyEdit.body_md.includes('## 同事改写正文'), true);
+  assert.equal(mergedBodyEdit.body_md.includes('参考模板：'), false);
+  assert.equal(mergedBodyEdit.structure.meta.referenceTemplateId, refId);
+  assert.equal(mergedBodyEdit.structure.meta.referenceTemplateName, refTitle);
+  assert.equal(mergedBodyEdit.structure.meta.topicId, 'mt_r6_unit');
+
+  // 归属人/管理员有参考查看权，按提交值原样合并（允许编辑参考信息）
+  const editable = { ...validatedRenameForm, structure: { ...sanitizedStructure, meta: { topicId: 'mt_r6_unit', referenceTemplateId: 'ml_new_ref' } } };
+  assert.equal(preserveHiddenTemplateReference(editable, existing, owner, context), editable, '归属人不触发隐藏参考保护');
+  assert.equal(preserveHiddenTemplateReference(editable, existing, admin, context), editable, '管理员不触发隐藏参考保护');
+  // 无参考元数据的模板不受影响
+  const plain = { ...existing, structure: { hook: 'plain' }, body_md: '普通正文' };
+  assert.equal(preserveHiddenTemplateReference(editable, plain, peer, null), editable);
 });

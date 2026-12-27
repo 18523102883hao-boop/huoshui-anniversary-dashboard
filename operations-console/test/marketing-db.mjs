@@ -1459,6 +1459,197 @@ try {
       JSON.stringify({ r502Cycle3Error: r502Cycle3Error?.message, r502C3Active, r502C3TopicOld, r502C3Tpl: r502C3Tpl && { ...r502C3Tpl, body_md: undefined }, r502C3State, r502C3BackupSecurity, r502C3Grants, r401Same: r401AfterR502 === r401BeforeR502, r401ActiveCountR502 }));
   }
 
+  /* ============================== R6-01 / R6-02 PGlite 模板写接口响应清洗 + 非归属编辑保留隐藏参考 ============================== */
+  {
+    const r6Server = await startServer();
+    try {
+      const owner = await loginClient(r6Server.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r6Server.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      const admin = await loginClient(r6Server.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+      const r6RefTitle = 'R6-01 PGlite 私有参考标题哨兵';
+      const r6RefBody = 'R6-01 PGlite 私有参考正文哨兵';
+      const refTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R6-01 PGlite 参考选题', source_type: 'collection', platform: 'douyin',
+        platform_item_id: 'r6-01-pglite-ref', source_url: 'https://example.com/r6/01/pglite/ref', business_line: 'huiji'
+      } });
+      assert.equal(refTopicRes.status, 200, refTopicRes.text.slice(0, 200));
+      const refTopicId = refTopicRes.body.data.topic.id;
+      const refShare = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: true } });
+      assert.equal(refShare.status, 200, refShare.text.slice(0, 200));
+      const refTplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+        name: r6RefTitle, platform: 'douyin', format: '分镜', business_line: 'huiji', status: 'active',
+        source_asset: `topic:${refTopicId}`, body_md: r6RefBody, structure: { hook: 'R6-01 PGlite 私有参考结构哨兵' }
+      } });
+      assert.equal(refTplRes.status, 200, refTplRes.text.slice(0, 200));
+      const refTpl = refTplRes.body.data.template;
+      const targetTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R6-01 PGlite 团队目标选题', source_type: 'manual', platform: 'douyin', business_line: 'huiji'
+      } });
+      assert.equal(targetTopicRes.status, 200, targetTopicRes.text.slice(0, 200));
+      const targetTopicId = targetTopicRes.body.data.topic.id;
+      const breakdown = await owner.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+      assert.equal(breakdown.status, 200, breakdown.text.slice(0, 240));
+      const generated = breakdown.body.data.template;
+      assert.equal(generated.visibility, 'team');
+      assert.equal(generated.structure.meta.referenceTemplateId, refTpl.id, 'PGlite 团队拆解应引用当时团队可见的参考模板');
+      assert.equal(generated.structure.meta.referenceTemplateName, r6RefTitle);
+      assert.equal(String(generated.body_md).includes(`> 参考模板：${r6RefTitle}`), true);
+      assert.equal(String(generated.body_md).includes(r6RefBody), false);
+      const retract = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: false } });
+      assert.equal(retract.status, 200, retract.text.slice(0, 200));
+      assert.equal(retract.body.data.topic.visibility, 'private');
+      const refRowAfterRetract = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id = $1`, [refTpl.id]);
+      assert.equal(refRowAfterRetract?.visibility, 'private');
+      const r6Markers = [refTpl.id, r6RefTitle, r6RefBody];
+      const noMarkers = (value, label) => {
+        const text = typeof value === 'string' ? value : JSON.stringify(value);
+        for (const marker of r6Markers) assert.equal(text.includes(marker), false, `${label} 不得出现 ${marker}`);
+      };
+      const clean = (template, label) => {
+        assert.ok(template, `${label} 模板应存在`);
+        const meta = template.structure?.meta || {};
+        assert.equal('referenceTemplateId' in meta, false, `${label} 不含 referenceTemplateId`);
+        assert.equal('referenceTemplateName' in meta, false, `${label} 不含 referenceTemplateName`);
+        assert.equal(String(template.body_md || '').includes('参考模板：'), false, `${label} 不含参考标注行`);
+        assert.equal(String(template.body_md || '').includes(r6RefTitle), false, `${label} 不含私有参考标题`);
+        noMarkers(template, label);
+      };
+      const dbRow = () => one(`SELECT name, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [generated.id]);
+      const peerView = async () => {
+        const res = await peer.request('/api/marketing/templates');
+        assert.equal(res.status, 200, res.text.slice(0, 160));
+        noMarkers(res.text, '同事列表');
+        return (res.body.data.items || []).find((item) => item.id === generated.id);
+      };
+      const authorizedView = async (client) => {
+        const res = await client.request('/api/marketing/templates');
+        assert.equal(res.status, 200, res.text.slice(0, 160));
+        return (res.body.data.items || []).find((item) => item.id === generated.id);
+      };
+
+      // 撤回无关参考选题后、编辑前基线：落库与归属人/管理员完整保留，同事脱敏
+      clean(await peerView(), '编辑前同事视图');
+      const ownerBefore = await authorizedView(owner);
+      const adminBefore = await authorizedView(admin);
+      const dbBefore = await dbRow();
+      check('r6_01_pglite_generated_team_breakdown_reference_retained_at_rest_after_retract',
+        ownerBefore?.structure?.meta?.referenceTemplateId === refTpl.id
+        && adminBefore?.structure?.meta?.referenceTemplateId === refTpl.id
+        && String(ownerBefore?.body_md || '').includes(`> 参考模板：${r6RefTitle}`)
+        && String(adminBefore?.body_md || '').includes(`> 参考模板：${r6RefTitle}`)
+        && dbBefore?.structure?.meta?.referenceTemplateId === refTpl.id
+        && String(dbBefore?.body_md || '').includes(`> 参考模板：${r6RefTitle}`),
+        JSON.stringify({ ownerRef: ownerBefore?.structure?.meta?.referenceTemplateId, adminRef: adminBefore?.structure?.meta?.referenceTemplateId, dbRef: dbBefore?.structure?.meta?.referenceTemplateId }));
+
+      // 场景 1：非归属同事只传 {name}
+      const renameOnly = await peer.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, {
+        method: 'PATCH', body: { name: 'AI拆解·R6 PGlite 仅更名' }
+      });
+      assert.equal(renameOnly.status, 200, renameOnly.text.slice(0, 240));
+      clean(renameOnly.body.data.template, 'PATCH {name} 响应');
+      noMarkers(renameOnly.text, 'PATCH {name} 响应');
+      const ownerAfterRenameOnly = await authorizedView(owner);
+      const adminAfterRenameOnly = await authorizedView(admin);
+      const dbAfterRenameOnly = await dbRow();
+      const peerAfterRenameOnly = await peerView();
+      check('r6_01_pglite_patch_name_only_sanitized_response_and_owner_admin_retained',
+        renameOnly.body.data.template.name === 'AI拆解·R6 PGlite 仅更名'
+        && ownerAfterRenameOnly?.name === 'AI拆解·R6 PGlite 仅更名'
+        && adminAfterRenameOnly?.name === 'AI拆解·R6 PGlite 仅更名'
+        && peerAfterRenameOnly?.name === 'AI拆解·R6 PGlite 仅更名'
+        && ownerAfterRenameOnly?.structure?.meta?.referenceTemplateId === refTpl.id
+        && adminAfterRenameOnly?.structure?.meta?.referenceTemplateId === refTpl.id
+        && String(ownerAfterRenameOnly?.body_md || '').includes(`> 参考模板：${r6RefTitle}`)
+        && String(adminAfterRenameOnly?.body_md || '').includes(`> 参考模板：${r6RefTitle}`)
+        && dbAfterRenameOnly?.structure?.meta?.referenceTemplateId === refTpl.id
+        && dbAfterRenameOnly?.structure?.meta?.referenceTemplateName === r6RefTitle
+        && String(dbAfterRenameOnly?.body_md || '').includes(`> 参考模板：${r6RefTitle}`),
+        JSON.stringify({ responseName: renameOnly.body.data.template.name, dbRef: dbAfterRenameOnly?.structure?.meta?.referenceTemplateId, dbHasAnnotation: String(dbAfterRenameOnly?.body_md || '').includes(`> 参考模板：${r6RefTitle}`) }));
+
+      // 场景 2：非归属同事提交完整脱敏表单（与 TemplateFormModal 一致）
+      const peerForm = await peerView();
+      assert.ok(peerForm);
+      const formPatch = await peer.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, { method: 'PATCH', body: {
+        name: 'AI拆解·R6 PGlite 表单更名', platform: peerForm.platform, format: peerForm.format, business_line: peerForm.business_line,
+        body_md: peerForm.body_md, source_asset: peerForm.source_asset, structure: peerForm.structure, status: peerForm.status
+      } });
+      assert.equal(formPatch.status, 200, formPatch.text.slice(0, 240));
+      clean(formPatch.body.data.template, 'PATCH 完整脱敏表单响应');
+      noMarkers(formPatch.text, 'PATCH 完整脱敏表单响应');
+      const ownerAfterForm = await authorizedView(owner);
+      const adminAfterForm = await authorizedView(admin);
+      const dbAfterForm = await dbRow();
+      const peerAfterForm = await peerView();
+      check('r6_02_pglite_patch_full_sanitized_form_preserves_hidden_reference_for_owner_admin',
+        formPatch.body.data.template.name === 'AI拆解·R6 PGlite 表单更名'
+        && peerAfterForm?.name === 'AI拆解·R6 PGlite 表单更名'
+        && ownerAfterForm?.structure?.meta?.referenceTemplateId === refTpl.id
+        && adminAfterForm?.structure?.meta?.referenceTemplateId === refTpl.id
+        && ownerAfterForm?.structure?.meta?.referenceTemplateName === r6RefTitle
+        && adminAfterForm?.structure?.meta?.referenceTemplateName === r6RefTitle
+        && String(ownerAfterForm?.body_md || '').includes(`> 参考模板：${r6RefTitle}`)
+        && String(adminAfterForm?.body_md || '').includes(`> 参考模板：${r6RefTitle}`)
+        && dbAfterForm?.structure?.meta?.referenceTemplateId === refTpl.id
+        && dbAfterForm?.structure?.meta?.referenceTemplateName === r6RefTitle
+        && dbAfterForm?.structure?.meta?.topicId === targetTopicId
+        && String(dbAfterForm?.body_md || '').includes(`> 参考模板：${r6RefTitle}`),
+        JSON.stringify({ peerRef: peerAfterForm?.structure?.meta?.referenceTemplateId, ownerRef: ownerAfterForm?.structure?.meta?.referenceTemplateId, adminRef: adminAfterForm?.structure?.meta?.referenceTemplateId, dbRef: dbAfterForm?.structure?.meta?.referenceTemplateId }));
+
+      // 场景 3：非归属同事实质修改正文
+      const peerFormBody = await peerView();
+      const editedBody = `${peerFormBody.body_md}\n\n## R6-02 PGlite 同事实质改写正文`;
+      const bodyEdit = await peer.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, { method: 'PATCH', body: {
+        name: peerFormBody.name, platform: peerFormBody.platform, format: peerFormBody.format, business_line: peerFormBody.business_line,
+        body_md: editedBody, source_asset: peerFormBody.source_asset, structure: peerFormBody.structure, status: peerFormBody.status
+      } });
+      assert.equal(bodyEdit.status, 200, bodyEdit.text.slice(0, 240));
+      clean(bodyEdit.body.data.template, 'PATCH 实质改正文响应');
+      noMarkers(bodyEdit.text, 'PATCH 实质改正文响应');
+      const ownerAfterBody = await authorizedView(owner);
+      const adminAfterBody = await authorizedView(admin);
+      const dbAfterBody = await dbRow();
+      const peerAfterBody = await peerView();
+      check('r6_02_pglite_peer_body_edit_saves_new_body_keeps_hidden_meta_and_sanitized_view',
+        String(bodyEdit.body.data.template.body_md || '').includes('R6-02 PGlite 同事实质改写正文')
+        && String(dbAfterBody?.body_md || '').includes('R6-02 PGlite 同事实质改写正文')
+        && !String(dbAfterBody?.body_md || '').includes('参考模板：')
+        && dbAfterBody?.structure?.meta?.referenceTemplateId === refTpl.id
+        && dbAfterBody?.structure?.meta?.referenceTemplateName === r6RefTitle
+        && dbAfterBody?.structure?.meta?.topicId === targetTopicId
+        && ownerAfterBody?.structure?.meta?.referenceTemplateId === refTpl.id
+        && adminAfterBody?.structure?.meta?.referenceTemplateId === refTpl.id
+        && peerAfterBody
+        && String(peerAfterBody.body_md || '').includes('R6-02 PGlite 同事实质改写正文')
+        && !String(peerAfterBody.body_md || '').includes('参考模板：')
+        && !JSON.stringify(peerAfterBody).includes(refTpl.id)
+        && !JSON.stringify(peerAfterBody).includes(r6RefTitle)
+        && !JSON.stringify(peerAfterBody).includes(r6RefBody),
+        JSON.stringify({ responseHasNewBody: String(bodyEdit.body.data.template.body_md || '').includes('R6-02 PGlite 同事实质改写正文'), dbRef: dbAfterBody?.structure?.meta?.referenceTemplateId, dbTopic: dbAfterBody?.structure?.meta?.topicId }));
+
+      // 场景 4：POST /api/marketing/templates 关联私有参考回归
+      const createWithPrivateRef = await peer.request('/api/marketing/templates', { method: 'POST', body: {
+        name: 'R6 PGlite 同事新建模板引用私有参考', platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+        structure: { hook: 'R6 PGlite 新模板结构', meta: { topicId: 'mt_r6_pglite_created', referenceTemplateId: refTpl.id, referenceTemplateName: r6RefTitle } },
+        body_md: `# R6 PGlite 同事新建模板\n\n> 参考模板：${r6RefTitle}\n\n正文内容`
+      } });
+      assert.equal(createWithPrivateRef.status, 200, createWithPrivateRef.text.slice(0, 240));
+      clean(createWithPrivateRef.body.data.template, 'POST 关联私有参考响应');
+      noMarkers(createWithPrivateRef.text, 'POST 关联私有参考响应');
+      const createdList = await peer.request('/api/marketing/templates');
+      const createdRow = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [createWithPrivateRef.body.data.template.id]);
+      check('r6_01_pglite_post_template_private_reference_response_sanitized',
+        createWithPrivateRef.body.data.template.structure?.hook === 'R6 PGlite 新模板结构'
+        && createWithPrivateRef.body.data.template.structure?.meta?.topicId === 'mt_r6_pglite_created'
+        && !JSON.stringify(createWithPrivateRef.body.data.template).includes(refTpl.id)
+        && !createWithPrivateRef.text.includes(r6RefTitle)
+        && !createdList.text.includes(refTpl.id) && !createdList.text.includes(r6RefTitle) && !createdList.text.includes(r6RefBody)
+        && createdRow?.structure?.meta?.referenceTemplateId === refTpl.id,
+        JSON.stringify({ responseMeta: createWithPrivateRef.body.data.template.structure?.meta, responseName: createWithPrivateRef.body.data.template.name }));
+    } finally {
+      await r6Server.close();
+    }
+  }
+
   await db.exec(rollbackSql);
   await db.exec(rollbackSql);
   const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);

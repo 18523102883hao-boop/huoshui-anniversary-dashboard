@@ -24,6 +24,7 @@ import {
   parseMarketingAiPhones, canUseMarketingAiBreakdown, isMarketingAdmin, isMarketingItemOwner, marketingItemOwnerId,
   canActorViewTemplate, sliceMarketingTemplates, canActorManageTopicShare, topicIdFromTemplate, decorateTopicForActor,
   decorateTemplateForActor, isPrivateMarketingItem, templateReferenceMeta, isTemplateReferenceTeamValid,
+  preserveHiddenTemplateReference,
   TOPIC_VISIBILITIES, VISIBILITY_LABELS,
   exportRowsFor, toCsv, EXPORT_COLUMNS, BUSINESS_LINES, BUSINESS_LINE_LABELS, PLATFORMS, PLATFORM_LABELS,
   TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
@@ -1991,7 +1992,8 @@ export function createHandler({ store, initError = null, config = {} }) {
     requireMarketingEditor(actor);
     const nowIso = new Date(nowMs).toISOString();
     const validated = validateTemplatePayload(payload || {}, { actor, nowMs });
-    return { template: await marketingStore.createTemplate({ ...validated, created_at: nowIso }) };
+    const created = await marketingStore.createTemplate({ ...validated, created_at: nowIso });
+    return { template: await decorateTemplateWriteResult(actor, created) };
   }
   async function marketingTemplateUpdate(actor, id, payload, nowMs) {
     requireMarketingEditor(actor);
@@ -2001,8 +2003,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!canActorViewTemplate(actor, existing, linkedTopic)) {
       throw new StoreError('FORBIDDEN', '当前账号无权编辑该模板', 403);
     }
+    const existingReferenceContext = await loadTemplateReferenceContext(existing);
     const validated = validateTemplatePayload(payload || {}, { existing, actor, nowMs });
-    return { template: await marketingStore.updateTemplate(existing.id, validated) };
+    // R6-02：对无参考查看权的编辑者保留被隐藏的参考元数据；正文未实质修改时连同既有参考标注一并保留
+    const merged = preserveHiddenTemplateReference(validated, existing, actor, existingReferenceContext);
+    const saved = await marketingStore.updateTemplate(existing.id, merged);
+    // R6-01：写后返回 DTO 与列表/bootstrap/导出/复用使用同一按读者参考权限清洗规则
+    return { template: await decorateTemplateWriteResult(actor, saved) };
   }
   async function marketingKnowledgeCreate(actor, payload, nowMs) {
     requireMarketingEditor(actor);
@@ -2378,6 +2385,13 @@ export function createHandler({ store, initError = null, config = {} }) {
     const linkedId = referenceTemplate ? topicIdFromTemplate(referenceTemplate) : '';
     const referenceTopic = linkedId ? await marketingStore.getTopic(linkedId) : null;
     return { referenceTemplate, referenceTopic };
+  }
+  /** R6-01：模板写接口（POST/PATCH）返回 DTO 按当前读者参考权限清洗，与列表/bootstrap/导出/复用同一规则 */
+  async function decorateTemplateWriteResult(actor, template) {
+    const linkedId = topicIdFromTemplate(template);
+    const linkedTopic = linkedId ? await marketingStore.getTopic(linkedId) : null;
+    const referenceContext = await loadTemplateReferenceContext(template);
+    return decorateTemplateForActor(actor, template, linkedTopic, referenceContext);
   }
   /** R5-03：生成期间参考模板或其关联选题被撤回私有时，BFF 在构建结果前复核并按无参考交付（落库边界另有原子复验） */
   async function isReferenceTemplateStillTeamVisible(referenceTemplate) {

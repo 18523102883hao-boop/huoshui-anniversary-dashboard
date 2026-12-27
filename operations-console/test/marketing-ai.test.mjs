@@ -1415,3 +1415,178 @@ test('R5-01 旧版跨引用记录在列表、复用、主动分享出口按读�
     await srv.close();
   }
 });
+
+test('R6-01/R6-02 模板写接口响应按读者参考权限清洗，非归属同事更名/改正文保留隐藏参考信息', async () => {
+  let storeRef = null;
+  const srv = await startServer({ wrapMarketingStore: (base) => { storeRef = base; return base; } });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const refTitle = 'R6-01 私有参考标题哨兵';
+    const refBody = 'R6-01 私有参考正文哨兵';
+    // 归属人创建参考选题并分享为团队可见，再建立关联该选题的团队参考模板
+    const refTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R6-01 参考选题', source_type: 'collection', platform: 'douyin',
+      platform_item_id: 'r6-01-ref-item', source_url: 'https://example.com/r6/01/ref', business_line: 'huiji'
+    } });
+    assert.equal(refTopicRes.status, 200, JSON.stringify(refTopicRes.body).slice(0, 200));
+    const refTopicId = refTopicRes.body.data.topic.id;
+    const refShare = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(refShare.status, 200, JSON.stringify(refShare.body).slice(0, 200));
+    const refTplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+      name: refTitle, platform: 'douyin', format: '分镜', business_line: 'huiji', status: 'active',
+      source_asset: `topic:${refTopicId}`, body_md: refBody, structure: { hook: 'R6-01 私有参考结构哨兵' }
+    } });
+    assert.equal(refTplRes.status, 200, JSON.stringify(refTplRes.body).slice(0, 200));
+    const refTpl = refTplRes.body.data.template;
+    // 归属人为无关的目标团队选题生成拆解（最高分参考即上面创建的团队参考模板）
+    const targetTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+      title: 'R6-01 团队目标选题', source_type: 'manual', platform: 'douyin', business_line: 'huiji'
+    } });
+    assert.equal(targetTopicRes.status, 200, JSON.stringify(targetTopicRes.body).slice(0, 200));
+    const targetTopicId = targetTopicRes.body.data.topic.id;
+    const breakdown = await owner.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+    assert.equal(breakdown.status, 200, JSON.stringify(breakdown.body).slice(0, 240));
+    const generated = breakdown.body.data.template;
+    assert.equal(generated.visibility, 'team');
+    assert.equal(generated.structure.meta.referenceTemplateId, refTpl.id, '团队拆解应引用当时团队可见的参考模板');
+    assert.equal(generated.structure.meta.referenceTemplateName, refTitle);
+    assert.equal(String(generated.body_md).includes(`> 参考模板：${refTitle}`), true, '候选版正文应含参考模板标注行');
+    assert.equal(String(generated.body_md).includes(refBody), false);
+    // 撤回无关参考选题：参考模板随之私有，生成时已落库的团队拆解仍保留参考元数据与标注
+    const retract = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: false } });
+    assert.equal(retract.status, 200, JSON.stringify(retract.body).slice(0, 200));
+    assert.equal(retract.body.data.topic.visibility, 'private');
+    assert.equal(storeRef.getTemplate(refTpl.id).visibility, 'private');
+    const markers = [refTpl.id, refTitle, refBody];
+    const assertNoMarkers = (surfaces, label) => {
+      for (const surface of surfaces) {
+        for (const marker of markers) assert.equal(String(surface).includes(marker), false, `${label} 不得出现私有参考标记 ${marker}`);
+      }
+    };
+    const assertCleanView = (tpl, label) => {
+      assert.ok(tpl, `${label} 模板应存在`);
+      const structure = tpl.structure && typeof tpl.structure === 'object' ? tpl.structure : {};
+      const meta = structure.meta && typeof structure.meta === 'object' ? structure.meta : {};
+      assert.equal('referenceTemplateId' in meta, false, `${label} 应剥离 referenceTemplateId`);
+      assert.equal('referenceTemplateName' in meta, false, `${label} 应剥离 referenceTemplateName`);
+      assert.equal(String(tpl.body_md || '').includes('参考模板：'), false, `${label} 应清洗正文参考标注`);
+      assert.equal(String(tpl.body_md || '').includes(refTitle), false, `${label} 不得含私有参考标题`);
+      assertNoMarkers([JSON.stringify(tpl)], label);
+    };
+    const peerView = async (label) => {
+      const list = await peer.request('/api/marketing/templates');
+      assert.equal(list.status, 200, `${label} ${list.text.slice(0, 160)}`);
+      assertNoMarkers([list.text], `${label} 同事列表`);
+      return (list.body.data.items || []).find((item) => item.id === generated.id);
+    };
+    const assertPeerClean = async (label) => {
+      const list = await peer.request('/api/marketing/templates');
+      const boot = await peer.request('/api/marketing/bootstrap');
+      const exportJson = await peer.request('/api/marketing/export?resource=templates&format=json');
+      assert.equal(list.status, 200);
+      assert.equal(boot.status, 200);
+      assert.equal(exportJson.status, 200);
+      const tpl = (list.body.data.items || []).find((item) => item.id === generated.id);
+      assertCleanView(tpl, `${label} 同事列表`);
+      assertNoMarkers([list.text, boot.text, exportJson.text], `${label} 同事读取出口`);
+    };
+    const assertAuthorizedRetained = async (expectAnnotation, label) => {
+      for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+        const list = await client.request('/api/marketing/templates');
+        assert.equal(list.status, 200);
+        const tpl = (list.body.data.items || []).find((item) => item.id === generated.id);
+        assert.ok(tpl, `${label} ${who} 应能读取该团队拆解`);
+        assert.equal(tpl.structure.meta.referenceTemplateId, refTpl.id, `${label} ${who} 保留参考 ID`);
+        assert.equal(tpl.structure.meta.referenceTemplateName, refTitle, `${label} ${who} 保留参考标题`);
+        if (expectAnnotation) assert.equal(tpl.body_md.includes(`> 参考模板：${refTitle}`), true, `${label} ${who} 保留正文参考标注`);
+        const raw = storeRef.getTemplate(generated.id);
+        assert.equal(raw.structure.meta.referenceTemplateId, refTpl.id, `${label} 落库保留参考 ID`);
+        assert.equal(raw.structure.meta.referenceTemplateName, refTitle, `${label} 落库保留参考标题`);
+        if (expectAnnotation) assert.equal(String(raw.body_md).includes(`> 参考模板：${refTitle}`), true, `${label} 落库保留正文参考标注`);
+      }
+    };
+
+    // 编辑前基线：同事脱敏，归属人/管理员完整
+    assertCleanView(await peerView('编辑前'), '编辑前同事视图');
+    await assertPeerClean('编辑前');
+    await assertAuthorizedRetained(true, '编辑前');
+
+    // 场景 1：非归属同事只传 {name} 更名（R6-01 响应清洗 + R6-02 保留隐藏参考）
+    const renameOnly = await peer.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, {
+      method: 'PATCH', body: { name: 'AI拆解·R6 仅更名' }
+    });
+    assert.equal(renameOnly.status, 200, renameOnly.text.slice(0, 240));
+    assert.equal(renameOnly.body.data.template.name, 'AI拆解·R6 仅更名');
+    assertCleanView(renameOnly.body.data.template, 'PATCH {name} 响应');
+    assertNoMarkers([renameOnly.text], 'PATCH {name} 响应');
+    await assertAuthorizedRetained(true, 'PATCH {name} 后');
+    await assertPeerClean('PATCH {name} 后');
+
+    // 场景 2：非归属同事提交完整脱敏表单（与 TemplateFormModal 一致：改名 + body_md/structure 等全字段）
+    const peerForm = await peerView('完整表单读取');
+    assert.ok(peerForm);
+    const formPatch = await peer.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, { method: 'PATCH', body: {
+      name: 'AI拆解·R6 表单更名', platform: peerForm.platform, format: peerForm.format, business_line: peerForm.business_line,
+      body_md: peerForm.body_md, source_asset: peerForm.source_asset, structure: peerForm.structure, status: peerForm.status
+    } });
+    assert.equal(formPatch.status, 200, formPatch.text.slice(0, 240));
+    assert.equal(formPatch.body.data.template.name, 'AI拆解·R6 表单更名');
+    assertCleanView(formPatch.body.data.template, 'PATCH 完整脱敏表单响应');
+    assertNoMarkers([formPatch.text], 'PATCH 完整脱敏表单响应');
+    await assertAuthorizedRetained(true, 'PATCH 完整脱敏表单后');
+    await assertPeerClean('PATCH 完整脱敏表单后');
+
+    // 场景 3：非归属同事实质修改正文：新正文生效、响应零私有参考、隐藏元数据保留
+    const peerFormBody = await peerView('实质改正文读取');
+    const editedBody = `${peerFormBody.body_md}\n\n## R6-02 同事实质改写正文`;
+    const bodyEdit = await peer.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, { method: 'PATCH', body: {
+      name: peerFormBody.name, platform: peerFormBody.platform, format: peerFormBody.format, business_line: peerFormBody.business_line,
+      body_md: editedBody, source_asset: peerFormBody.source_asset, structure: peerFormBody.structure, status: peerFormBody.status
+    } });
+    assert.equal(bodyEdit.status, 200, bodyEdit.text.slice(0, 240));
+    assertCleanView(bodyEdit.body.data.template, 'PATCH 实质改正文响应');
+    assertNoMarkers([bodyEdit.text], 'PATCH 实质改正文响应');
+    assert.equal(bodyEdit.body.data.template.body_md.includes('R6-02 同事实质改写正文'), true, '响应应含新正文');
+    const rawAfterBodyEdit = storeRef.getTemplate(generated.id);
+    assert.equal(rawAfterBodyEdit.body_md.includes('R6-02 同事实质改写正文'), true, '新正文应生效落库');
+    assert.equal(String(rawAfterBodyEdit.body_md).includes('参考模板：'), false, '实质改写正文不携带参考标注');
+    assert.equal(rawAfterBodyEdit.structure.meta.referenceTemplateId, refTpl.id, '实质改正文后隐藏参考 ID 保留');
+    assert.equal(rawAfterBodyEdit.structure.meta.referenceTemplateName, refTitle, '实质改正文后隐藏参考标题保留');
+    assert.equal(rawAfterBodyEdit.structure.meta.topicId, targetTopicId, '其他元数据保持完整');
+    await assertAuthorizedRetained(false, 'PATCH 实质改正文后');
+    await assertPeerClean('PATCH 实质改正文后');
+
+    // 归属人与管理员编辑的写后响应仍保留其授权参考视图
+    const ownerEdit = await owner.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, {
+      method: 'PATCH', body: { name: 'AI拆解·R6 归属人更名' }
+    });
+    assert.equal(ownerEdit.status, 200, ownerEdit.text.slice(0, 240));
+    assert.equal(ownerEdit.body.data.template.structure.meta.referenceTemplateId, refTpl.id, '归属人编辑响应保留参考 ID');
+    assert.equal(ownerEdit.body.data.template.structure.meta.referenceTemplateName, refTitle, '归属人编辑响应保留参考标题');
+    const adminEdit = await admin.request(`/api/marketing/templates/${encodeURIComponent(generated.id)}`, {
+      method: 'PATCH', body: { name: 'AI拆解·R6 管理员更名' }
+    });
+    assert.equal(adminEdit.status, 200, adminEdit.text.slice(0, 240));
+    assert.equal(adminEdit.body.data.template.structure.meta.referenceTemplateId, refTpl.id, '管理员编辑响应保留参考 ID');
+
+    // 场景 4：POST /api/marketing/templates 关联私有参考回归：响应按读者参考权限清洗
+    const createWithPrivateRef = await peer.request('/api/marketing/templates', { method: 'POST', body: {
+      name: 'R6 同事新建模板引用私有参考', platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+      structure: { hook: 'R6 新模板结构', meta: { topicId: 'mt_r6_created', referenceTemplateId: refTpl.id, referenceTemplateName: refTitle } },
+      body_md: `# R6 同事新建模板\n\n> 参考模板：${refTitle}\n\n正文内容`
+    } });
+    assert.equal(createWithPrivateRef.status, 200, createWithPrivateRef.text.slice(0, 240));
+    assertCleanView(createWithPrivateRef.body.data.template, 'POST 关联私有参考响应');
+    assertNoMarkers([createWithPrivateRef.text], 'POST 关联私有参考响应');
+    assert.equal(createWithPrivateRef.body.data.template.structure.hook, 'R6 新模板结构');
+    assert.equal(createWithPrivateRef.body.data.template.structure.meta.topicId, 'mt_r6_created');
+    const peerAfterCreate = await peer.request('/api/marketing/templates');
+    const createdPeerView = (peerAfterCreate.body.data.items || []).find((item) => item.id === createWithPrivateRef.body.data.template.id);
+    assertCleanView(createdPeerView, 'POST 后同事列表读取新建模板');
+    assertNoMarkers([peerAfterCreate.text], 'POST 后同事列表');
+  } finally {
+    await srv.close();
+  }
+});
