@@ -839,3 +839,73 @@ test('R6-02 preserveHiddenTemplateReference：隐藏参考元数据与未修改�
   const plain = { ...existing, structure: { hook: 'plain' }, body_md: '普通正文' };
   assert.equal(preserveHiddenTemplateReference(editable, plain, peer, null), editable);
 });
+
+test('R7-01 stripTemplateReferenceAnnotation：多行/CRLF/正则元字符参考标题完整移除且保留边界之后正文', () => {
+  const boundaries = '\n\n## 正文段落\n正文第一行\n正文第二行';
+  const matrix = [
+    ['单行标题回归', '单行参考标题', '单行参考标题'],
+    ['2 行标题', '两行参考资料\n续行 TWO-B', '两行参考资料\n续行 TWO-B'],
+    ['3 行标题', '三行参考资料\n续行 THREE-B\n续行 THREE-C', '三行参考资料\n续行 THREE-B\n续行 THREE-C'],
+    ['CRLF 标题', 'CRLF 参考资料\r\n续行 CRLF-B', 'CRLF 参考资料\r\n续行 CRLF-B'],
+    ['仅 CR 标题', 'CR 参考资料\r续行 CR-B', 'CR 参考资料\r续行 CR-B'],
+    ['正则元字符标题', '元字符 .*+?()[]{}^$|\\B\n续行 REGEX-B', '元字符 .*+?()[]{}^$|\\B\n续行 REGEX-B']
+  ];
+  for (const [label, name, annotationTitle] of matrix) {
+    const body = `# AI 拆解 · 目标\n\n> 生成方式：AI 生成（old）\n> 参考模板：${annotationTitle}${boundaries}`;
+    const stripped = stripTemplateReferenceAnnotation(body, name);
+    assert.equal(stripped.includes('参考模板：'), false, `${label} 应移除参考标注前缀`);
+    assert.equal(stripped.includes(name.split(/\r\n|\r|\n/)[0]), false, `${label} 应移除参考标题首行`);
+    for (const line of name.split(/\r\n|\r|\n/).slice(1)) {
+      assert.equal(stripped.includes(line), false, `${label} 不应遗留续行 ${line}`);
+    }
+    assert.equal(stripped.includes(boundaries), true, `${label} 应完整保留标注后的空行、标题与正文`);
+    assert.equal(stripped.includes('> 生成方式：AI 生成（old）'), true, `${label} 应保留相邻元数据行`);
+    // 未知/已变更标题时兜底仍剥离首行与续行，且保留边界之后正文
+    const fallbackStripped = stripTemplateReferenceAnnotation(body);
+    assert.equal(fallbackStripped.includes('参考模板：'), false, `${label} 无标题兜底应移除标注`);
+    // 未知标题兜底按边界停止：普通续行均被剥离
+    assert.equal(fallbackStripped.includes(name.split(/\r\n|\r|\n/)[0]), false, `${label} 无标题兜底应移除首行`);
+    assert.equal(fallbackStripped.includes(boundaries), true, `${label} 无标题兜底应完整保留边界之后正文`);
+  }
+
+  // 已知标题含 Markdown 标题/列表样式续行时按已知标题精确移除，不误判为边界
+  const trickyName = ' tricky 标题\n# 续行看似标题\n- 续行看似列表';
+  const trickyBody = `前文\n> 参考模板：${trickyName}\n\n后续正文段落`;
+  assert.equal(stripTemplateReferenceAnnotation(trickyBody, trickyName), '前文\n\n后续正文段落');
+  // 尾部标注后缀/分隔符一并移除
+  const suffixBody = '前文\n> 参考模板：后缀标题 ｜ 来源：参考库\n\n后续正文段落';
+  assert.equal(stripTemplateReferenceAnnotation(suffixBody, '后缀标题'), '前文\n\n后续正文段落');
+  // 前缀形式（无引用符 / 列表项）兜底剥离，续行至空行为止
+  for (const prefix of ['参考模板：', '- 参考模板：', '> 参考模板：']) {
+    const body = `前文\n${prefix}未知标题\n续行 ONE\n续行 TWO\n\n## 后续标题\n后续正文`;
+    assert.equal(stripTemplateReferenceAnnotation(body), '前文\n\n## 后续标题\n后续正文', `${prefix} 前缀兜底`);
+  }
+  // 列表/分节边界：续行后紧跟列表、标题、分隔线或文末均停止，不删除边界本身
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行\n- 列表项\n正文'), '- 列表项\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行\n## 标题\n正文'), '## 标题\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行\n---\n正文'), '---\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行 ONE\n续行 TWO'), '');
+
+  // R7-01/R6-02：非归属同事提交已脱敏多行表单时，既有原多行标注正文与隐藏元数据逐字保留
+  const multiTitle = '多行参考标题\n续行敏感内容';
+  const multiBody = `# AI 拆解 · 多行目标\n\n> 参考模板：${multiTitle}\n\n## 正文段落\n正文内容`;
+  const existing = {
+    id: 'ml_r7_unit_target', name: 'AI拆解·多行目标', visibility: 'team', owner_id: 'demo_marketing',
+    structure: { meta: { topicId: 'mt_r7_unit', referenceTemplateId: 'ml_r7_unit_ref', referenceTemplateName: multiTitle } },
+    body_md: multiBody
+  };
+  const refTemplate = { id: 'ml_r7_unit_ref', name: multiTitle, visibility: 'private', owner_id: 'demo_marketing', structure: {}, body_md: '私有正文', source_asset: '' };
+  const context = { referenceTemplate: refTemplate, referenceTopic: null };
+  const sanitizedView = stripTemplateReferenceAnnotation(multiBody, multiTitle);
+  assert.equal(sanitizedView.includes('续行敏感内容'), false);
+  assert.equal(sanitizedView.includes('## 正文段落\n正文内容'), true);
+  const validatedForm = {
+    name: 'AI拆解·多行目标改名', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { meta: { topicId: 'mt_r7_unit' } }, body_md: sanitizedView, source_asset: '', visibility: 'team', owner_id: 'demo_marketing',
+    updated_by: '市场部同事B', updated_at: '2026-12-27T00:00:00.000Z'
+  };
+  const merged = preserveHiddenTemplateReference(validatedForm, existing, { id: 'demo_marketing_b', role: 'marketing' }, context);
+  assert.equal(merged.body_md, multiBody, '脱敏表单与既有脱敏视图一致时保留原多行标注正文');
+  assert.equal(merged.structure.meta.referenceTemplateName, multiTitle, '保留原多行参考标题元数据');
+  assert.equal(merged.structure.meta.referenceTemplateId, 'ml_r7_unit_ref');
+});

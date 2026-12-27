@@ -1650,6 +1650,398 @@ try {
     }
   }
 
+  /* ============================== R7-01 PGlite 多行参考标题全链路回归 ============================== */
+  {
+    // 清理此前场景遗留的活跃团队模板，确保场景 5 确定性选中本轮多行参考模板
+    await sql(`UPDATE marketing_private.marketing_templates SET status = 'archived' WHERE visibility = 'team' AND status = 'active'`);
+    const r7Server = await startServer();
+    try {
+      const owner = await loginClient(r7Server.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r7Server.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      const admin = await loginClient(r7Server.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+      const r7TitleLines = ['R7 PGlite 多行私有参考标题第一行', '第二行 .*+?()[] 续行', '第三行 CRLF 续行'];
+      const r7RefTitle = `${r7TitleLines[0]}\r\n${r7TitleLines[1]}\n${r7TitleLines[2]}`;
+      const r7RefBody = 'R7 PGlite 多行私有参考正文哨兵';
+      const r7KeptSection = '## PGlite 正文分段\nR7_PGLITE_BODY_KEPT\n第二段';
+      const r7RefTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R7 PGlite 多行参考关联选题', source_type: 'collection', platform: 'douyin',
+        platform_item_id: 'r7-pglite-ref-item', source_url: 'https://example.com/r7/pglite/ref', business_line: 'general'
+      } });
+      assert.equal(r7RefTopicRes.status, 200, r7RefTopicRes.text.slice(0, 200));
+      const r7RefTopicId = r7RefTopicRes.body.data.topic.id;
+      assert.equal((await owner.request(`/api/marketing/topics/${r7RefTopicId}/share`, { method: 'POST', body: { shared: true } })).status, 200);
+      const r7RefTplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+        name: r7RefTitle, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+        source_asset: `topic:${r7RefTopicId}`, body_md: r7RefBody, structure: { hook: 'R7 PGlite 参考结构哨兵' }
+      } });
+      assert.equal(r7RefTplRes.status, 200, r7RefTplRes.text.slice(0, 240));
+      const r7RefTpl = r7RefTplRes.body.data.template;
+      const r7TargetTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R7 PGlite 多行团队目标选题', source_type: 'manual', platform: 'douyin', business_line: 'general'
+      } });
+      assert.equal(r7TargetTopicRes.status, 200, r7TargetTopicRes.text.slice(0, 200));
+      const r7TargetTopicId = r7TargetTopicRes.body.data.topic.id;
+      const r7OriginalBody = `# AI 拆解 · R7 PGlite 多行团队目标\n\n> 生成方式：AI 生成（old） ｜ 生成人：市场部示例 ｜ 时间：t\n> 参考模板：${r7RefTitle}\n\n${r7KeptSection}`;
+      const r7TargetRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+        name: 'AI拆解·R7 PGlite 多行团队目标', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+        source_asset: `topic:${r7TargetTopicId}`,
+        structure: { hook: 'R7 PGlite 目标结构', meta: { topicId: r7TargetTopicId, referenceTemplateId: r7RefTpl.id, referenceTemplateName: r7RefTitle } },
+        body_md: r7OriginalBody
+      } });
+      assert.equal(r7TargetRes.status, 200, r7TargetRes.text.slice(0, 240));
+      const r7TargetTpl = r7TargetRes.body.data.template;
+      assert.equal(r7TargetTpl.body_md, r7OriginalBody);
+      // 生成侧归一化 + 撤回后读取：真实 BFF 拆解引用多行参考时标注归一化为单行，仍保留 meta 原多行标题
+      const r7GenTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R7 PGlite 生成路径目标选题', source_type: 'manual', platform: 'douyin', business_line: 'general'
+      } });
+      assert.equal(r7GenTopicRes.status, 200, r7GenTopicRes.text.slice(0, 200));
+      const r7GenTopicId = r7GenTopicRes.body.data.topic.id;
+      const r7GenRes = await owner.request(`/api/marketing/topics/${r7GenTopicId}/ai-breakdown`, { method: 'POST', body: { fallback: true } });
+      assert.equal(r7GenRes.status, 200, r7GenRes.text.slice(0, 240));
+      const r7GenTpl = r7GenRes.body.data.template;
+      assert.equal(r7GenTpl.structure.meta.referenceTemplateId, r7RefTpl.id, '生成拆解应引用本轮多行参考模板');
+      assert.equal(r7GenTpl.structure.meta.referenceTemplateName, r7RefTitle, '生成拆解 meta 保留原始多行参考标题');
+      assert.equal(String(r7GenTpl.body_md).includes(`> 参考模板：${r7TitleLines.join(' ')}`), true, '生成正文标注归一化为单行');
+      assert.equal(String(r7GenTpl.body_md).includes(`> 参考模板：${r7TitleLines[0]}\r\n`), false, '生成正文不得含多行标注');
+      const r7Retract = await owner.request(`/api/marketing/topics/${r7RefTopicId}/share`, { method: 'POST', body: { shared: false } });
+      assert.equal(r7Retract.status, 200, r7Retract.text.slice(0, 200));
+      const r7RefRowAfterRetract = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id = $1`, [r7RefTpl.id]);
+      assert.equal(r7RefRowAfterRetract?.visibility, 'private');
+      const r7Markers = [r7RefTpl.id, ...r7TitleLines, r7RefBody];
+      const r7NoMarkers = (surfaces, label) => {
+        for (const surface of surfaces) {
+          for (const marker of r7Markers) assert.equal(String(surface).includes(marker), false, `${label} 不得出现 ${marker}`);
+        }
+      };
+      const r7Clean = (tpl, label, expectedSection = r7KeptSection) => {
+        assert.ok(tpl, `${label} 模板应存在`);
+        const meta = tpl.structure?.meta || {};
+        assert.equal('referenceTemplateId' in meta, false, `${label} 不含 referenceTemplateId`);
+        assert.equal('referenceTemplateName' in meta, false, `${label} 不含 referenceTemplateName`);
+        assert.equal(String(tpl.body_md || '').includes('参考模板：'), false, `${label} 不含标注前缀`);
+        for (const line of r7TitleLines) assert.equal(String(tpl.body_md || '').includes(line), false, `${label} 不含标题首行/续行 ${line}`);
+        assert.equal(String(tpl.body_md || '').includes(expectedSection), true, `${label} 保留标注后正文段落`);
+        r7NoMarkers([JSON.stringify(tpl)], label);
+      };
+      const r7DbRow = () => one(`SELECT name, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [r7TargetTpl.id]);
+
+      // 场景 1：列表 / bootstrap / 导出 / 复用
+      const r7PeerList = await peer.request('/api/marketing/templates');
+      const r7PeerBoot = await peer.request('/api/marketing/bootstrap');
+      const r7PeerExportJson = await peer.request('/api/marketing/export?resource=templates&format=json');
+      const r7PeerExportCsv = await peer.request('/api/marketing/export?resource=templates&format=csv');
+      for (const [label, res] of [['列表', r7PeerList], ['bootstrap', r7PeerBoot], ['JSON 导出', r7PeerExportJson], ['CSV 导出', r7PeerExportCsv]]) {
+        assert.equal(res.status, 200, `${label} ${res.text.slice(0, 160)}`);
+        r7NoMarkers([res.text], `同事${label}`);
+      }
+      r7Clean((r7PeerList.body.data.items || []).find((item) => item.id === r7TargetTpl.id), '同事列表目标模板');
+      r7Clean((r7PeerBoot.body.data.templates || []).find((item) => item.id === r7TargetTpl.id), '同事 bootstrap 目标模板');
+      const r7PeerGenView = (r7PeerList.body.data.items || []).find((item) => item.id === r7GenTpl.id);
+      assert.ok(r7PeerGenView, '撤回后同事列表应可读取生成目标团队拆解（已脱敏）');
+      assert.equal('referenceTemplateId' in (r7PeerGenView.structure?.meta || {}), false);
+      assert.equal('referenceTemplateName' in (r7PeerGenView.structure?.meta || {}), false);
+      assert.equal(String(r7PeerGenView.body_md || '').includes('参考模板：'), false, '生成正文归一化标注在撤回后同事视图被完整移除');
+      for (const line of r7TitleLines) assert.equal(String(r7PeerGenView.body_md || '').includes(line), false, `同事生成视图不含 ${line}`);
+      assert.equal(String(r7PeerGenView.body_md || '').includes('## 选题拆解'), true, '生成正文主体保留');
+      const r7GenDbRow = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [r7GenTpl.id]);
+      assert.equal(r7GenDbRow?.body_md, r7GenTpl.body_md, '生成拆解落库正文与写后授权响应逐字一致');
+      assert.equal(r7GenDbRow?.structure?.meta?.referenceTemplateId, r7RefTpl.id);
+      assert.equal(r7GenDbRow?.structure?.meta?.referenceTemplateName, r7RefTitle);
+      assert.equal((r7PeerList.body.data.items || []).some((item) => item.id === r7RefTpl.id), false, '撤回后同事列表不含私有参考模板');
+      const r7PeerReuse = await peer.request(`/api/marketing/topics/${r7TargetTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(r7PeerReuse.status, 200, r7PeerReuse.text.slice(0, 200));
+      r7Clean(r7PeerReuse.body.data.template, '同事复用目标模板');
+      r7NoMarkers([r7PeerReuse.text], '同事复用响应');
+      for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+        const listRes = await client.request('/api/marketing/templates');
+        const bootRes = await client.request('/api/marketing/bootstrap');
+        for (const items of [listRes.body.data.items, bootRes.body.data.templates]) {
+          const targetView = (items || []).find((item) => item.id === r7TargetTpl.id);
+          assert.equal(targetView.structure.meta.referenceTemplateId, r7RefTpl.id, `${who} 保留参考 ID`);
+          assert.equal(targetView.structure.meta.referenceTemplateName, r7RefTitle, `${who} 保留完整多行参考标题`);
+          assert.equal(targetView.body_md, r7OriginalBody, `${who} 完整读取原多行标注正文`);
+          const refView = (items || []).find((item) => item.id === r7RefTpl.id);
+          assert.equal(refView?.name, r7RefTitle, `${who} 仍可读取原多行参考模板`);
+          assert.equal(refView?.body_md, r7RefBody, `${who} 仍可读取独立参考正文`);
+        }
+      }
+      const r7OwnerReuse = await owner.request(`/api/marketing/topics/${r7TargetTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(r7OwnerReuse.status, 200);
+      assert.equal(r7OwnerReuse.body.data.template.body_md, r7OriginalBody);
+      assert.equal(r7OwnerReuse.body.data.template.structure.meta.referenceTemplateName, r7RefTitle);
+      const r7DbBefore = await r7DbRow();
+      const r7OwnerGenView = (await owner.request('/api/marketing/templates')).body.data.items.find((item) => item.id === r7GenTpl.id);
+      assert.equal(r7OwnerGenView.structure.meta.referenceTemplateId, r7RefTpl.id);
+      assert.equal(r7OwnerGenView.structure.meta.referenceTemplateName, r7RefTitle);
+      assert.equal(r7OwnerGenView.body_md, r7GenTpl.body_md, '归属人读取生成拆解保留单行标注正文');
+      const r7AdminGenView = (await admin.request('/api/marketing/templates')).body.data.items.find((item) => item.id === r7GenTpl.id);
+      assert.equal(r7AdminGenView.structure.meta.referenceTemplateName, r7RefTitle);
+      assert.equal(r7AdminGenView.body_md, r7GenTpl.body_md);
+      check('r7_01_pglite_list_bootstrap_export_reuse_multiline_zero_leak_authorized_retained',
+        r7DbBefore?.body_md === r7OriginalBody && r7DbBefore?.structure?.meta?.referenceTemplateId === r7RefTpl.id
+        && r7DbBefore?.structure?.meta?.referenceTemplateName === r7RefTitle
+        && r7GenDbRow?.body_md === r7GenTpl.body_md
+        && String(r7PeerGenView.body_md).includes('## 选题拆解'),
+        JSON.stringify({ targetId: r7TargetTpl.id, refId: r7RefTpl.id, genId: r7GenTpl.id }));
+
+      // 场景 2：非归属同事 PATCH 仅 {name}、完整脱敏表单、实质改写正文
+      const r7Rename = await peer.request(`/api/marketing/templates/${encodeURIComponent(r7TargetTpl.id)}`, { method: 'PATCH', body: { name: 'AI拆解·R7 PGlite 多行仅更名' } });
+      assert.equal(r7Rename.status, 200, r7Rename.text.slice(0, 240));
+      r7Clean(r7Rename.body.data.template, 'PATCH {name} 响应');
+      r7NoMarkers([r7Rename.text], 'PATCH {name} 响应');
+      const r7DbAfterRename = await r7DbRow();
+      assert.equal(r7DbAfterRename.body_md, r7OriginalBody, 'PATCH {name} 后库中原正文逐字保留');
+      assert.equal(r7DbAfterRename.structure.meta.referenceTemplateName, r7RefTitle);
+      const r7PeerForm = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((item) => item.id === r7TargetTpl.id);
+      r7Clean(r7PeerForm, '同事 bootstrap 表单');
+      const r7FormPatch = await peer.request(`/api/marketing/templates/${encodeURIComponent(r7TargetTpl.id)}`, { method: 'PATCH', body: {
+        name: 'AI拆解·R7 PGlite 多行表单更名', platform: r7PeerForm.platform, format: r7PeerForm.format, business_line: r7PeerForm.business_line,
+        body_md: r7PeerForm.body_md, source_asset: r7PeerForm.source_asset, structure: r7PeerForm.structure, status: r7PeerForm.status
+      } });
+      assert.equal(r7FormPatch.status, 200, r7FormPatch.text.slice(0, 240));
+      r7Clean(r7FormPatch.body.data.template, 'PATCH 完整脱敏表单响应');
+      r7NoMarkers([r7FormPatch.text], 'PATCH 完整脱敏表单响应');
+      const r7DbAfterForm = await r7DbRow();
+      assert.equal(r7DbAfterForm.body_md, r7OriginalBody, 'PATCH 完整脱敏表单后库中原正文逐字保留');
+      assert.equal(r7DbAfterForm.structure.meta.referenceTemplateId, r7RefTpl.id);
+      assert.equal(r7DbAfterForm.structure.meta.referenceTemplateName, r7RefTitle);
+      const r7OwnerAfterForm = await owner.request('/api/marketing/templates');
+      const r7OwnerFormView = (r7OwnerAfterForm.body.data.items || []).find((item) => item.id === r7TargetTpl.id);
+      assert.equal(r7OwnerFormView.body_md, r7OriginalBody);
+      assert.equal(r7OwnerFormView.structure.meta.referenceTemplateName, r7RefTitle);
+      const r7AdminAfterForm = await admin.request('/api/marketing/templates');
+      assert.equal((r7AdminAfterForm.body.data.items || []).find((item) => item.id === r7TargetTpl.id)?.body_md, r7OriginalBody);
+      const r7PeerForm2 = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((item) => item.id === r7TargetTpl.id);
+      const r7EditedBody = `${r7PeerForm2.body_md}\n\n## R7 PGlite 同事实质改写\nR7_PGLITE_EDITED_BODY_KEPT`;
+      const r7BodyEdit = await peer.request(`/api/marketing/templates/${encodeURIComponent(r7TargetTpl.id)}`, { method: 'PATCH', body: {
+        name: r7PeerForm2.name, platform: r7PeerForm2.platform, format: r7PeerForm2.format, business_line: r7PeerForm2.business_line,
+        body_md: r7EditedBody, source_asset: r7PeerForm2.source_asset, structure: r7PeerForm2.structure, status: r7PeerForm2.status
+      } });
+      assert.equal(r7BodyEdit.status, 200, r7BodyEdit.text.slice(0, 240));
+      r7Clean(r7BodyEdit.body.data.template, 'PATCH 实质改正文响应');
+      assert.equal(r7BodyEdit.body.data.template.body_md.includes('R7_PGLITE_EDITED_BODY_KEPT'), true);
+      r7NoMarkers([r7BodyEdit.text], 'PATCH 实质改正文响应');
+      const r7DbAfterBodyEdit = await r7DbRow();
+      assert.equal(r7DbAfterBodyEdit.body_md, r7EditedBody, '实质改写新正文逐字落库');
+      assert.equal(r7DbAfterBodyEdit.body_md.includes('参考模板：'), false);
+      assert.equal(r7DbAfterBodyEdit.structure.meta.referenceTemplateId, r7RefTpl.id, '实质改正文保留隐藏参考 ID');
+      assert.equal(r7DbAfterBodyEdit.structure.meta.referenceTemplateName, r7RefTitle, '实质改正文保留隐藏多行参考标题');
+      check('r7_02_pglite_patch_variants_multiline_zero_leak_db_preserved_substantive_saved',
+        r7DbAfterRename.body_md === r7OriginalBody
+        && r7DbAfterForm.body_md === r7OriginalBody
+        && r7OwnerFormView.structure.meta.referenceTemplateId === r7RefTpl.id
+        && r7DbAfterBodyEdit.body_md.includes('R7_PGLITE_EDITED_BODY_KEPT')
+        && !r7DbAfterBodyEdit.body_md.includes('参考模板：'),
+        JSON.stringify({ afterBody: r7DbAfterBodyEdit.body_md.length }));
+
+      // 场景 3：POST 引用已撤回多行私有参考（同事/归属人/管理员）
+      const r7PostBody = `# R7 PGlite 同事新建模板\n\n> 参考模板：${r7RefTitle}\n\n## 标注后标题\nR7_PGLITE_POST_BODY_KEPT`;
+      const r7PostPayload = {
+        name: 'R7 PGlite 多行授权视图对照模板', platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+        structure: { hook: 'R7 PGlite POST 结构', meta: { topicId: 'mt_r7_pglite_post_target', referenceTemplateId: r7RefTpl.id, referenceTemplateName: r7RefTitle } },
+        body_md: r7PostBody
+      };
+      const r7PostedIds = [];
+      for (const [index, actor] of [peer, owner, admin].entries()) {
+        const posted = await actor.request('/api/marketing/templates', { method: 'POST', body: r7PostPayload });
+        assert.equal(posted.status, 200, posted.text.slice(0, 240));
+        const item = posted.body.data.template;
+        r7PostedIds.push(item.id);
+        const stored = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [item.id]);
+        assert.equal(stored.body_md, r7PostBody, 'POST 原多行标注正文逐字落库');
+        assert.equal(stored.structure.meta.referenceTemplateId, r7RefTpl.id);
+        assert.equal(stored.structure.meta.referenceTemplateName, r7RefTitle);
+        if (index === 0) {
+          r7Clean(item, '同事 POST 响应', '## 标注后标题\nR7_PGLITE_POST_BODY_KEPT');
+          r7NoMarkers([posted.text], '同事 POST 响应');
+        } else {
+          assert.equal(item.structure.meta.referenceTemplateId, r7RefTpl.id);
+          assert.equal(item.structure.meta.referenceTemplateName, r7RefTitle);
+          assert.equal(item.body_md, r7PostBody);
+        }
+      }
+      const r7PeerFinal = await peer.request('/api/marketing/templates');
+      r7NoMarkers([r7PeerFinal.text], 'POST 后同事列表');
+      for (const id of r7PostedIds) r7Clean((r7PeerFinal.body.data.items || []).find((item) => item.id === id), 'POST 后同事列表项', '## 标注后标题\nR7_PGLITE_POST_BODY_KEPT');
+      const r7OwnerFinal = await owner.request('/api/marketing/templates');
+      for (const id of r7PostedIds) {
+        const item = (r7OwnerFinal.body.data.items || []).find((row) => row.id === id);
+        assert.equal(item.structure.meta.referenceTemplateName, r7RefTitle);
+        assert.equal(item.body_md, r7PostBody);
+      }
+      check('r7_03_pglite_post_withdrawn_multiline_reference_reader_scoped_and_db_exact', true, JSON.stringify({ posted: r7PostedIds.length }));
+
+      // 场景 4：私有拆解引用多行私有参考后主动分享到团队（真实 SQL marketing_topic_share 剥离）
+      const r7PrivTopicId = 'mt_r7_pglite_private_topic';
+      const r7PrivTplId = 'ml_r7_pglite_private_tpl';
+      const r7PrivKept = '## 私有分享正文分段\nR7_PGLITE_S4_KEPT';
+      const r7PrivBody = `# AI 拆解 · R7 PGlite 私有拆解\n\n> 生成方式：AI 生成（old）\n> 参考模板：${r7RefTitle}\n\n${r7PrivKept}`;
+      await sql(`INSERT INTO marketing_private.marketing_topics
+        (id, title, source_type, platform, platform_item_id, source_url, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, shared_by, shared_at, business_line, status)
+        VALUES ($1, 'R7 PGlite 私有分享选题', 'collection', 'douyin', 'r7-pglite-private-item', 'https://example.com/r7/pglite/private', 'demo_marketing', 'private', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', '', NULL, 'general', 'idea')`,
+      [r7PrivTopicId]);
+      await sql(`INSERT INTO marketing_private.marketing_templates
+        (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by)
+        VALUES ($1, 'AI拆解·R7 PGlite 私有拆解', 'douyin', '分镜', 'general', 'active', $2::jsonb, $3, $4, 'private', 'demo_marketing', '市场部示例')`,
+      [r7PrivTplId, JSON.stringify({ breakdown: { hook3s: ['R7 私有钩子'] }, meta: { topicId: r7PrivTopicId, referenceTemplateId: r7RefTpl.id, referenceTemplateName: r7RefTitle } }), r7PrivBody, `topic:${r7PrivTopicId}`]);
+      const r7SharePriv = await owner.request(`/api/marketing/topics/${r7PrivTopicId}/share`, { method: 'POST', body: { shared: true } });
+      assert.equal(r7SharePriv.status, 200, r7SharePriv.text.slice(0, 200));
+      assert.equal(r7SharePriv.body.data.topic.visibility, 'team');
+      const r7SharedRow = await one(`SELECT visibility, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [r7PrivTplId]);
+      check('r7_04_pglite_sql_topic_share_strips_multiline_reference_annotation',
+        r7SharedRow?.visibility === 'team'
+        && !('referenceTemplateId' in (r7SharedRow?.structure?.meta || {}))
+        && !('referenceTemplateName' in (r7SharedRow?.structure?.meta || {}))
+        && !String(r7SharedRow?.body_md || '').includes('参考模板：')
+        && r7TitleLines.every((line) => !String(r7SharedRow?.body_md || '').includes(line))
+        && !JSON.stringify(r7SharedRow?.structure || {}).includes(r7RefTpl.id)
+        && String(r7SharedRow?.body_md || '').includes(r7PrivKept),
+        JSON.stringify({ meta: r7SharedRow?.structure?.meta }));
+      for (const [label, res] of [
+        ['同事列表', await peer.request('/api/marketing/templates')],
+        ['同事 bootstrap', await peer.request('/api/marketing/bootstrap')],
+        ['同事导出', await peer.request('/api/marketing/export?resource=templates&format=json')],
+        ['同事复用', await peer.request(`/api/marketing/topics/${r7PrivTopicId}/ai-breakdown`, { method: 'POST', body: {} })]
+      ]) {
+        assert.equal(res.status, 200, `${label} ${res.text.slice(0, 160)}`);
+        r7NoMarkers([res.text], label);
+      }
+      const r7PeerPrivView = (await peer.request('/api/marketing/templates')).body.data.items.find((item) => item.id === r7PrivTplId);
+      r7Clean(r7PeerPrivView, '分享后同事列表私有模板', r7PrivKept);
+      const r7OwnerAfterShare = (await owner.request('/api/marketing/templates')).body.data.items;
+      assert.equal(r7OwnerAfterShare.find((item) => item.id === r7RefTpl.id)?.name, r7RefTitle, '归属人仍可读私有参考模板原多行标题');
+      check('r7_04_pglite_shared_private_breakdown_zero_leak_after_share', true);
+
+      // SQL 写入边界直接校验多行标注（含 \r\n、正则元字符、3 行）：真实 marketing_save_breakdown RPC
+      const r7SqlTargetId = 'mt_r7_pglite_sql_target';
+      await sql(`INSERT INTO marketing_private.marketing_topics
+        (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, business_line, status)
+        VALUES ($1, 'R7 PGlite SQL 多行目标', 'manual', 'douyin', '', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea')`,
+      [r7SqlTargetId]);
+      const r7SqlMetaTitle = 'R7 SQL 多行参考\n第二行 .*+?()[]\r\n第三行';
+      const r7SqlKept = '## SQL 直接写入正文\nR7_PGLITE_SQL_SAVE_KEPT';
+      const r7SqlDoc = {
+        name: 'AI拆解·R7 PGlite SQL 多行写入', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+        structure: { breakdown: { hook3s: ['R7 SQL 钩子'] }, meta: { topicId: r7SqlTargetId, referenceTemplateId: r7RefTpl.id, referenceTemplateName: r7SqlMetaTitle } },
+        body_md: `# AI 拆解 · R7 PGlite SQL 多行写入\n\n> 生成方式：AI 生成（x） ｜ 生成人：u ｜ 时间：t\n> 参考模板：${r7SqlMetaTitle}\n\n${r7SqlKept}`,
+        source_asset: `topic:${r7SqlTargetId}`, updated_by: 'demo_marketing', updated_at: new Date(NOW_MS).toISOString()
+      };
+      const r7SqlActor = JSON.stringify({ id: 'demo_marketing', role: 'marketing' });
+      const r7SqlStripped = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+        r7SqlTargetId, 'ml_ai_r7_pglite_sql_multi', JSON.stringify(r7SqlDoc), r7SqlActor
+      ]));
+      const r7SqlRow = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, ['ml_ai_r7_pglite_sql_multi']);
+      check('r7_01_pglite_sql_save_breakdown_strips_multiline_reference_annotation',
+        r7SqlStripped.r?.template?.structure?.meta
+        && !('referenceTemplateId' in r7SqlStripped.r.template.structure.meta)
+        && !('referenceTemplateName' in r7SqlStripped.r.template.structure.meta)
+        && r7SqlStripped.r.template.structure.meta.topicId === r7SqlTargetId
+        && !String(r7SqlStripped.r.template.body_md || '').includes('参考模板：')
+        && !r7SqlMetaTitle.split(/\r\n|\r|\n/).some((line) => String(r7SqlStripped.r.template.body_md || '').includes(line))
+        && String(r7SqlStripped.r.template.body_md || '').includes(r7SqlKept)
+        && r7SqlRow?.body_md === r7SqlStripped.r.template.body_md
+        && !('referenceTemplateId' in (r7SqlRow?.structure?.meta || {})),
+        JSON.stringify({ meta: r7SqlStripped.r?.template?.structure?.meta }));
+    } finally {
+      await r7Server.close();
+    }
+
+    // 场景 5：生成团队拆解与撤回多行参考并发重叠
+    const r7Gate = (() => {
+      let signal;
+      let release;
+      const arrived = new Promise((resolve) => { signal = resolve; });
+      const promise = new Promise((resolve) => { release = resolve; });
+      return { arrived, signal, release, promise };
+    })();
+    const r7ConcurrentBridge = { async generate() {
+      r7Gate.signal();
+      await r7Gate.promise;
+      return { result: { hook3s: ['R7 并发钩子'], structure: ['R7 并发结构'], douyinScript: { title: 'R7 并发标题', oralScript: 'R7 并发口播稿' } } };
+    } };
+    const r7S5Server = await startServer(r7ConcurrentBridge);
+    try {
+      const owner = await loginClient(r7S5Server.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r7S5Server.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      const admin = await loginClient(r7S5Server.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+      const r7Title5 = 'R7 PGlite 并发多行参考标题\n并发续行 R7_PGLITE_CONCURRENT_SECRET';
+      const r7RefBody5 = 'R7 PGlite 并发参考正文';
+      const r7RefTopicRes5 = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R7 PGlite 并发参考关联选题', source_type: 'collection', platform: 'douyin',
+        platform_item_id: 'r7-pglite-concurrent-ref', source_url: 'https://example.com/r7/pglite/concurrent/ref', business_line: 'huiji'
+      } });
+      assert.equal(r7RefTopicRes5.status, 200, r7RefTopicRes5.text.slice(0, 200));
+      const r7RefTopicId5 = r7RefTopicRes5.body.data.topic.id;
+      assert.equal((await owner.request(`/api/marketing/topics/${r7RefTopicId5}/share`, { method: 'POST', body: { shared: true } })).status, 200);
+      const r7RefTplRes5 = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+        name: r7Title5, platform: 'douyin', format: '分镜', business_line: 'huiji', status: 'active',
+        source_asset: `topic:${r7RefTopicId5}`, body_md: r7RefBody5, structure: { hook: 'R7 PGlite 并发参考结构' }
+      } });
+      assert.equal(r7RefTplRes5.status, 200, r7RefTplRes5.text.slice(0, 240));
+      const r7RefTpl5 = r7RefTplRes5.body.data.template;
+      await sql(`UPDATE marketing_private.marketing_templates SET status = 'archived' WHERE visibility = 'team' AND status = 'active' AND id <> $1`, [r7RefTpl5.id]);
+      const r7TargetTopicRes5 = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: 'R7 PGlite 并发团队目标选题', source_type: 'manual', platform: 'douyin', business_line: 'huiji'
+      } });
+      assert.equal(r7TargetTopicRes5.status, 200, r7TargetTopicRes5.text.slice(0, 200));
+      const r7TargetTopicId5 = r7TargetTopicRes5.body.data.topic.id;
+      const pending5 = owner.request(`/api/marketing/topics/${r7TargetTopicId5}/ai-breakdown`, {
+        method: 'POST', body: { manualTranscript: 'R7 PGlite 并发口播文本' }
+      });
+      await Promise.race([r7Gate.arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('R7 PGlite 并发 AI bridge 未到达')), 4000))]);
+      const unshare5 = await owner.request(`/api/marketing/topics/${r7RefTopicId5}/share`, { method: 'POST', body: { shared: false } });
+      assert.equal(unshare5.status, 200, unshare5.text.slice(0, 200));
+      const r7RefRow5 = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id = $1`, [r7RefTpl5.id]);
+      assert.equal(r7RefRow5?.visibility, 'private');
+      r7Gate.release();
+      const generated5 = await pending5;
+      assert.equal(generated5.status, 200, generated5.text.slice(0, 240));
+      const r7Tpl5 = generated5.body.data.template;
+      assert.equal(r7Tpl5.visibility, 'team');
+      const r7Markers5 = [r7RefTpl5.id, ...r7Title5.split('\n'), r7RefBody5];
+      const r7NoMarkers5 = (surfaces, label) => {
+        for (const surface of surfaces) for (const marker of r7Markers5) assert.equal(String(surface).includes(marker), false, `${label} 不得出现 ${marker}`);
+      };
+      r7NoMarkers5([generated5.text, JSON.stringify(r7Tpl5)], '并发撤回生成响应');
+      assert.equal('referenceTemplateId' in r7Tpl5.structure.meta, false);
+      assert.equal('referenceTemplateName' in r7Tpl5.structure.meta, false);
+      assert.equal(r7Tpl5.structure.meta.topicId, r7TargetTopicId5);
+      const r7Raw5 = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [r7Tpl5.id]);
+      r7NoMarkers5([JSON.stringify(r7Raw5)], '并发撤回落库记录');
+      for (const [label, res] of [
+        ['同事列表', await peer.request('/api/marketing/templates')],
+        ['同事 bootstrap', await peer.request('/api/marketing/bootstrap')],
+        ['同事导出', await peer.request('/api/marketing/export?resource=templates&format=json')],
+        ['同事复用', await peer.request(`/api/marketing/topics/${r7TargetTopicId5}/ai-breakdown`, { method: 'POST', body: {} })]
+      ]) {
+        assert.equal(res.status, 200, `${label} ${res.text.slice(0, 160)}`);
+        r7NoMarkers5([res.text], label);
+      }
+      for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+        const listRes = await client.request('/api/marketing/templates');
+        const refView = (listRes.body.data.items || []).find((item) => item.id === r7RefTpl5.id);
+        assert.equal(refView?.name, r7Title5, `${who} 保留自己私有参考模板原多行标题`);
+        assert.equal(refView?.body_md, r7RefBody5);
+        const targetView = (listRes.body.data.items || []).find((item) => item.id === r7Tpl5.id);
+        assert.ok(targetView, `${who} 可读团队拆解`);
+        r7NoMarkers5([JSON.stringify(targetView)], `${who} 团队拆解授权视图`);
+      }
+      check('r7_05_pglite_concurrent_team_breakdown_multiline_reference_retract_zero_leak',
+        r7Raw5?.body_md && !('referenceTemplateId' in (r7Raw5.structure?.meta || {})),
+        JSON.stringify({ targetTpl: r7Tpl5.id, refTpl: r7RefTpl5.id }));
+    } finally {
+      r7Gate.release();
+      await r7S5Server.close();
+    }
+
+    // 单行标题回归：直接 SQL 剥离保持既有行为
+    const r7Single = await one(`SELECT marketing_private.strip_reference_annotation($1, $2) AS r`, [
+      '前文\n> 参考模板：R7 单行回归标题\n\n## 正文\n段落', 'R7 单行回归标题'
+    ]);
+    check('r7_01_pglite_single_line_regression', r7Single?.r === '前文\n\n## 正文\n段落', JSON.stringify({ r: r7Single?.r }));
+  }
+
   await db.exec(rollbackSql);
   await db.exec(rollbackSql);
   const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);

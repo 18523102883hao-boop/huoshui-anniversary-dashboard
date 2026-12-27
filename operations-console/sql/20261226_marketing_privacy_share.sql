@@ -300,6 +300,72 @@ REVOKE ALL ON FUNCTION
   marketing_private.resource_defaults(text)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
+-- 6.0.5 R7-01：参考模板标题标注完整剥离（精确匹配已知多行标题 + 历史未知标题兜底），仅内部调用
+CREATE OR REPLACE FUNCTION marketing_private.strip_reference_annotation(p_body text, p_name text)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_body text := coalesce(p_body, '');
+  v_name text := btrim(coalesce(p_name, ''));
+  v_name_regex text;
+  v_pattern text;
+  v_lines text[];
+  v_kept text[] := ARRAY[]::text[];
+  v_count integer;
+  v_index integer;
+  v_line text;
+  v_trimmed text;
+  v_skipping boolean := false;
+BEGIN
+  IF p_body IS NULL OR p_body = '' THEN
+    RETURN p_body;
+  END IF;
+  IF v_name <> '' THEN
+    SELECT array_to_string(ARRAY(
+      SELECT regexp_replace(part, '([][(){}.^$*+?|\\])', '\\\1', 'g')
+        FROM unnest(regexp_split_to_array(v_name, E'\r\n|\r|\n')) WITH ORDINALITY AS t(part, ord)
+       ORDER BY ord
+    ), E'(\\r\\n|\\r|\\n)') INTO v_name_regex;
+    v_pattern := '(?n)^(?:[ \t]*>[ \t]*)*(?:[-*+][ \t]+)?参考模板[：:][ \t]*'
+      || v_name_regex
+      || '(?=[ \t]*(?:$|\r|\n|[｜|·•—–,，;；:：/（(【\[!！?？。.\-]))[^\r\n]*(\r\n|\r|\n|$)';
+    v_body := regexp_replace(v_body, v_pattern, '', 'g');
+  END IF;
+  v_lines := string_to_array(v_body, E'\n');
+  v_count := coalesce(array_length(v_lines, 1), 0);
+  FOR v_index IN 1 .. v_count LOOP
+    v_line := v_lines[v_index];
+    v_trimmed := btrim(coalesce(v_line, ''));
+    IF v_skipping THEN
+      IF v_trimmed <> ''
+         AND v_trimmed !~ '^#{1,6}([[:space:]]|$)'
+         AND v_trimmed !~ '^([-*+]|[0-9]+[.)])[[:space:]]'
+         AND v_trimmed !~ '^(-{3,}|\*{3,}|_{3,}|={3,})$'
+         AND v_trimmed !~ '^(```|~~~)'
+         AND left(v_trimmed, 1) <> '|'
+         AND left(v_trimmed, 1) <> '>'
+         AND v_trimmed !~ '^(?:>[ \t]*)*(?:[-*+][ \t]+)?参考模板[：:]'
+      THEN
+        CONTINUE;
+      END IF;
+      v_skipping := false;
+    END IF;
+    IF v_trimmed ~ '^(?:>[ \t]*)*(?:[-*+][ \t]+)?参考模板[：:]' THEN
+      v_skipping := true;
+      CONTINUE;
+    END IF;
+    v_kept := array_append(v_kept, v_line);
+  END LOOP;
+  RETURN array_to_string(v_kept, E'\n');
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION marketing_private.strip_reference_annotation(text, text)
+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
+
 -- 6.1 原子分享/收回 RPC（M13）：在同一事务内更新选题可见性并同步关联 AI 拆解模板可见性
 -- R5-01：同步改为 team 的关联模板若仍指向私有/不可见参考模板，落库前剥离 structure.meta 参考字段与 body_md 标题标注
 CREATE OR REPLACE FUNCTION public.marketing_topic_share(p_topic_id text, p_topic_patch jsonb, p_template_patch jsonb)
@@ -373,7 +439,7 @@ BEGIN
               v_structure := '{}'::jsonb;
             END IF;
             v_structure := jsonb_set(v_structure, '{meta}', v_meta - 'referenceTemplateId' - 'referenceTemplateName');
-            v_body_md := regexp_replace(COALESCE(v_body_md, ''), '^> 参考模板[：:][^\n]*(\n|$)', '', 'gn');
+            v_body_md := marketing_private.strip_reference_annotation(COALESCE(v_body_md, ''), v_ref_name);
           END IF;
         END IF;
       END IF;
@@ -530,7 +596,7 @@ BEGIN
       END IF;
       IF NOT v_ref_ok THEN
         v_structure := jsonb_set(v_structure, '{meta}', v_meta - 'referenceTemplateId' - 'referenceTemplateName');
-        v_body_md := regexp_replace(v_body_md, '^> 参考模板[：:][^\n]*(\n|$)', '', 'gn');
+        v_body_md := marketing_private.strip_reference_annotation(v_body_md, v_ref_name);
       END IF;
     END IF;
   END IF;
@@ -613,7 +679,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'marketing_private'
-      AND p.proname IN ('resource_columns', 'resource_defaults')
+      AND p.proname IN ('resource_columns', 'resource_defaults', 'strip_reference_annotation')
       AND (has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
         OR has_function_privilege('service_role', p.oid, 'EXECUTE') OR has_function_privilege('marketing_bff', p.oid, 'EXECUTE'))
   ) THEN

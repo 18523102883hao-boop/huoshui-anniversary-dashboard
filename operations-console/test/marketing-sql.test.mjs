@@ -112,7 +112,7 @@ test('营销持久化回滚脚本：幂等移除全部 marketing_* 对象、不�
   for (const rpc of PUBLIC_RPCS) {
     assert.match(sql, new RegExp(`DROP FUNCTION IF EXISTS public\\.${rpc}\\(`), `回滚缺少 ${rpc}`);
   }
-  for (const helper of ['iso_ts', 'resource_table', 'resource_pk', 'resource_columns', 'resource_defaults']) {
+  for (const helper of ['iso_ts', 'resource_table', 'resource_pk', 'resource_columns', 'resource_defaults', 'strip_reference_annotation']) {
     assert.match(sql, new RegExp(`DROP FUNCTION IF EXISTS marketing_private\\.${helper}\\(`), `回滚缺少私有函数 ${helper}`);
   }
   for (const table of MARKETING_TABLES) {
@@ -200,18 +200,23 @@ test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧�
   assert.match(sql, /AND k\.backup_reason IN \('restore_conflict_kept_active', 'restore_conflict_superseded_backup'\)\s+AND k\.kept_topic_id <> ''/);
   assert.doesNotMatch(sql, /ELSE\s+UPDATE marketing_private\.marketing_templates_privacy_backup b\s+SET backup_reason = 'restore_conflict_archived_template'/);
   assert.match(sql, /WHERE NOT EXISTS \(SELECT 1 FROM marketing_private\.marketing_topics t WHERE t\.id = b\.id\)/);
+  // R7-01：参考标注剥离辅助函数覆盖多行标题（精确匹配 + 兜底），且仅内部可用
+  assert.match(sql, /CREATE OR REPLACE FUNCTION marketing_private\.strip_reference_annotation\(p_body text, p_name text\)/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION marketing_private\.strip_reference_annotation\(text, text\)\s+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/);
+  assert.doesNotMatch(sql, /\^> 参考模板\[：:\]\[\^\\n\]/, '不得残留仅匹配单行的参考标注正则');
   // R5-01：主动分享到 team 时清洗指向私有参考模板的元数据与正文标注
   assert.match(sql, /v_structure := jsonb_set\(v_structure, '\{meta\}', v_meta - 'referenceTemplateId' - 'referenceTemplateName'\);/);
-  assert.match(sql, /v_body_md := regexp_replace\(v_body_md, '\^> 参考模板\[：:\]\[\^\\n\]\*\(\\n\|\$\)', '', 'gn'\);/);
+  assert.match(sql, /v_body_md := marketing_private\.strip_reference_annotation\(COALESCE\(v_body_md, ''\), v_ref_name\);/);
   assert.match(sql, /AND \(r\.visibility = 'team' OR \(r\.source_asset = 'topic:' \|\| v_topic_id AND v_topic->>'visibility' = 'team'\)\)/);
   // R5-03：团队拆解写入边界在同一事务锁内复核参考模板及关联选题（FOR SHARE）仍为 team
   assert.match(sql, /FOR SHARE;\s+v_ref_ok := FOUND AND v_ref_topic_visibility = 'team';/);
   assert.match(sql, /SELECT r\.visibility, r\.source_asset INTO v_ref_visibility, v_ref_asset\s+FROM marketing_private\.marketing_templates r\s+WHERE r\.id = v_ref_id\s+FOR SHARE;/);
-  assert.match(sql, /IF NOT v_ref_ok THEN\s+v_structure := jsonb_set\(v_structure, '\{meta\}', v_meta - 'referenceTemplateId' - 'referenceTemplateName'\);\s+v_body_md := regexp_replace\(v_body_md, '\^> 参考模板\[：:\]\[\^\\n\]\*\(\\n\|\$\)', '', 'gn'\);\s+END IF;/);
+  assert.match(sql, /IF NOT v_ref_ok THEN\s+v_structure := jsonb_set\(v_structure, '\{meta\}', v_meta - 'referenceTemplateId' - 'referenceTemplateName'\);\s+v_body_md := marketing_private\.strip_reference_annotation\(v_body_md, v_ref_name\);\s+END IF;/);
   assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
 
   // 增量回滚：恢复旧函数与旧索引并删除新列，幂等；M9 冲突重复收藏隔离备份 + 引用归并
   assert.match(rollback, /DROP FUNCTION IF EXISTS public\.marketing_topic_share\(text, jsonb, jsonb\);/);
+  assert.match(rollback, /DROP FUNCTION IF EXISTS marketing_private\.strip_reference_annotation\(text, text\);/);
   assert.match(rollback, /CREATE TABLE IF NOT EXISTS marketing_private\.marketing_topics_privacy_rollback_backup/);
   assert.match(rollback, /kept_topic_id/);
   assert.match(rollback, /REVOKE ALL ON TABLE marketing_private\.marketing_topics_privacy_rollback_backup FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/);

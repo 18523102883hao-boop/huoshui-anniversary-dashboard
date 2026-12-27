@@ -498,7 +498,11 @@ function modeText(meta = {}) {
 export function buildBreakdownBodyMd({ topic = {}, result = {}, meta = {}, maxChars = MARKETING_AI_BODY_MD_MAX } = {}) {
   const lines = [`# AI 拆解 · ${clipText(String(topic.title || '未命名选题'), 120)}`, ''];
   lines.push(`> 生成方式：${modeText(meta)} ｜ 生成人：${meta.generatedByName || meta.generatedBy || '—'} ｜ 时间：${meta.generatedAt || '—'}`);
-  if (meta.referenceTemplateName) lines.push(`> 参考模板：${meta.referenceTemplateName}`);
+  if (meta.referenceTemplateName) {
+    // R7-01：生成侧写入标注行时归一化标题换行为单行，避免落库多行标注；历史多行标注仍由读取/写入脱敏完整移除
+    const referenceName = String(meta.referenceTemplateName).replace(/\s+/g, ' ').trim();
+    if (referenceName) lines.push(`> 参考模板：${referenceName}`);
+  }
   if (result.sourceMaterial) {
     const source = result.sourceMaterial;
     lines.push('', '## 素材来源', SOURCE_MATERIAL_LABELS[source.mode] || '仅标题');

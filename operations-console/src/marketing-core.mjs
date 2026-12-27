@@ -540,17 +540,85 @@ export function templateReferenceMeta(template) {
   };
 }
 
-/** 清洗 body_md 中的参考模板标题标注行（`> 参考模板：…`） */
-export function stripTemplateReferenceAnnotation(bodyMd) {
+const REFERENCE_ANNOTATION_PREFIX = '(?:[ \\t]*>[ \\t]*)*(?:[-*+][ \\t]+)?参考模板[：:][ \\t]*';
+const REFERENCE_ANNOTATION_LINE = /^(?:[ \t]*>[ \t]*)*(?:[-*+][ \t]+)?参考模板[：:]/;
+const REFERENCE_ANNOTATION_SUFFIX = '[｜|·•—–\\-,，;；:：/（(【\\[!！?？。.]';
+
+function escapeRegExpLiteral(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function referenceAnnotationNamePattern(name) {
+  return String(name).split(/\r\n|\r|\n/).map(escapeRegExpLiteral).join('(?:\\r\\n|\\r|\\n)');
+}
+
+/** R7-01：按已知参考标题精确移除整段标注（支持多行、\r\n、正则元字符与尾部标注后缀） */
+function stripKnownReferenceAnnotation(bodyMd, name) {
+  if (typeof bodyMd !== 'string' || !bodyMd || !name) return bodyMd;
+  const pattern = new RegExp(
+    `^${REFERENCE_ANNOTATION_PREFIX}${referenceAnnotationNamePattern(name)}`
+      + `(?=[ \\t]*(?:$|\\r|\\n|${REFERENCE_ANNOTATION_SUFFIX}))[^\\r\\n]*(?:\\r\\n|\\r|\\n|$)`,
+    'gm'
+  );
+  let output = '';
+  let cursor = 0;
+  let match;
+  while ((match = pattern.exec(bodyMd)) !== null) {
+    let start = match.index;
+    const end = pattern.lastIndex;
+    if (end === bodyMd.length && start > cursor && bodyMd[start - 1] === '\n') {
+      start -= 1;
+      if (start > cursor && bodyMd[start - 1] === '\r') start -= 1;
+    }
+    output += bodyMd.slice(cursor, start);
+    cursor = Math.max(cursor, end);
+    pattern.lastIndex = cursor;
+  }
+  return output + bodyMd.slice(cursor);
+}
+
+function isReferenceAnnotationBoundary(trimmedLine) {
+  if (!trimmedLine) return true;
+  if (/^#{1,6}(?:\s|$)/.test(trimmedLine)) return true;
+  if (/^(?:[-*+]|\d+[.)])\s+/.test(trimmedLine)) return true;
+  if (/^(?:-{3,}|\*{3,}|_{3,}|={3,})$/.test(trimmedLine)) return true;
+  if (/^(?:```|~~~)/.test(trimmedLine)) return true;
+  if (trimmedLine.startsWith('|') || trimmedLine.startsWith('>')) return true;
+  return REFERENCE_ANNOTATION_LINE.test(trimmedLine);
+}
+
+/** R7-01 兜底：未知/已变更标题的历史落库文本，剥离标注行及其续行直到空行、标题、列表/分节边界或文末 */
+function stripFallbackReferenceAnnotation(bodyMd) {
   if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
-  return bodyMd.split('\n')
-    .filter((line) => !/^>\s*参考模板[：:]/.test(line.replace(/\r$/, '').trim()))
-    .join('\n');
+  const kept = [];
+  let skipping = false;
+  for (const rawLine of bodyMd.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trim();
+    if (skipping) {
+      if (!isReferenceAnnotationBoundary(trimmed)) continue;
+      skipping = false;
+    }
+    if (REFERENCE_ANNOTATION_LINE.test(trimmed)) {
+      skipping = true;
+      continue;
+    }
+    kept.push(rawLine);
+  }
+  return kept.join('\n');
+}
+
+/** 清洗 body_md 中的参考模板标题标注行（`> 参考模板：…`，完整移除多行标题与续行） */
+export function stripTemplateReferenceAnnotation(bodyMd, referenceName = '') {
+  if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
+  const name = String(referenceName ?? '').trim();
+  return stripFallbackReferenceAnnotation(name ? stripKnownReferenceAnnotation(bodyMd, name) : bodyMd);
 }
 
 /** 返回剥离 structure.meta.referenceTemplateId/referenceTemplateName 与正文参考标注的模板副本（不修改入参） */
 export function stripTemplateReference(template) {
   if (!template || typeof template !== 'object') return template;
+  const meta = templateReferenceMeta(template);
   const next = { ...template };
   if (template.structure && typeof template.structure === 'object' && !Array.isArray(template.structure)) {
     const cloned = JSON.parse(JSON.stringify(template.structure));
@@ -560,7 +628,7 @@ export function stripTemplateReference(template) {
     }
     next.structure = cloned;
   }
-  if (typeof template.body_md === 'string') next.body_md = stripTemplateReferenceAnnotation(template.body_md);
+  if (typeof template.body_md === 'string') next.body_md = stripTemplateReferenceAnnotation(template.body_md, meta.name);
   return next;
 }
 
@@ -631,10 +699,10 @@ export function preserveHiddenTemplateReference(validated, existing, actor, refe
     next.structure = nextStructure;
   }
   if (typeof existing.body_md === 'string') {
-    const normalizeBody = (text) => String(text ?? '').replace(/\r\n/g, '\n').trim();
+    const normalizeBody = (text) => String(text ?? '').replace(/\r\n?/g, '\n').trim();
     const submittedBody = normalizeBody(validated.body_md);
     const existingBody = normalizeBody(existing.body_md);
-    const sanitizedExistingBody = normalizeBody(stripTemplateReferenceAnnotation(existing.body_md));
+    const sanitizedExistingBody = normalizeBody(stripTemplateReferenceAnnotation(existing.body_md, meta.name));
     if (submittedBody === existingBody || submittedBody === sanitizedExistingBody) {
       next.body_md = existing.body_md;
     }

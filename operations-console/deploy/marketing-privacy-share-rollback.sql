@@ -124,6 +124,7 @@ FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 -- 2. 删除原子分享/拆解保存 RPC（增量能力，回退后不再存在）
 DROP FUNCTION IF EXISTS public.marketing_topic_share(text, jsonb, jsonb);
 DROP FUNCTION IF EXISTS public.marketing_save_breakdown(text, text, jsonb, jsonb);
+DROP FUNCTION IF EXISTS marketing_private.strip_reference_annotation(text, text);
 
 -- 3. 隐私隔离与重复收藏归并（全程单事务）
 --    N2：删列前将全部私有/无主选题（含 legacy_unassigned 与私有重复行）及私有/关联私有选题的模板完整隔离到私有备份表，
