@@ -47,6 +47,7 @@ import type {
   AdvisorAskContext, AdvisorAskResponse, AdvisorBriefKind, AdvisorJobView, AdvisorLatestResponse,
   ManagerReportsOverview, MarketingBenchmark, MarketingBootstrap, MarketingComment, MarketingCommentListResponse,
   MarketingAiBreakdownResponse, MarketingKnowledge, MarketingScoringConfig, MarketingTask, MarketingTaskDraftResponse, MarketingTemplate, MarketingTopic,
+  MeetingDetailResponse, MeetingVisibility, MeetingVisibilityResult, MeetingsResponse,
   TaskMutateResult, TasksResponse, TaskSubmitResult, TaskVisibility,
   TvCreateDeviceResponse, TvDeviceItem, TvDevicesResponse, TvSnapshotLite, TvTestCelebrationResponse
 } from './types';
@@ -79,7 +80,19 @@ export const tasksApi = {
   submit: (id: string, payload: { submitNote: string; evidence: string }) =>
     api.post<TaskSubmitResult>(`/api/tasks/${encodeURIComponent(id)}/submit`, payload),
   review: (id: string, payload: { decision: 'approve' | 'reject'; reviewNote: string }) =>
-    api.post<TaskMutateResult>(`/api/tasks/${encodeURIComponent(id)}/review`, payload)
+    api.post<TaskMutateResult>(`/api/tasks/${encodeURIComponent(id)}/review`, payload),
+  meetings: (filter?: 'all' | 'team' | 'director_only') => {
+    const query = filter ? `?filter=${encodeURIComponent(filter)}` : '';
+    return api.get<MeetingsResponse>(`/api/tasks/meetings${query}`);
+  },
+  meetingDetail: (noteId: string) =>
+    api.get<MeetingDetailResponse>(`/api/tasks/meetings/${encodeURIComponent(noteId)}`),
+  setMeetingVisibility: (noteId: string, visibility: MeetingVisibility, version?: string) =>
+    api.patch<MeetingVisibilityResult>(`/api/tasks/meetings/${encodeURIComponent(noteId)}`, {
+      action: 'set_visibility',
+      visibility,
+      ...(version ? { version } : {})
+    })
 };
 
 export const managerReportsApi = {

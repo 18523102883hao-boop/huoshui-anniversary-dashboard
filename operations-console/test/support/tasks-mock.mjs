@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { StoreError } from '../../src/store-utils.mjs';
+import { buildDefaultMeetingSeed } from './meeting-notes-mock.mjs';
 
 export const DEMO_TASK_ASSIGNEES = Object.freeze([
   { userId: 'demo_admin', name: '杨馆长', role: 'admin', active: true, sortOrder: 1 },
@@ -264,12 +265,17 @@ export function buildDefaultTaskSeed(nowMs = Date.now()) {
 }
 
 /**
- * 内存版「任务盯办」上游模拟（100% 镜像 tasks-upstream.sql 的 3 条硬约束、多经理拆单与经理互看硬脱敏）。
+ * 内存版「任务盯办」上游模拟（100% 镜像 tasks-upstream.sql 的 3 条硬约束、多经理拆单与经理互看硬脱敏，
+ * 以及会议纪要 / 白板配图 / 逐字文稿的 SQL 口径：经理端硬性只返回 visibility='team' 的会议，
+ * 列表不含 transcriptText 与图片 contentBase64，关联任务统计绝不计入 draft 或 director_only 任务）。
  */
-export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null, now = () => Date.now() } = {}) {
+export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null, meetings = null, now = () => Date.now() } = {}) {
   const assigneeList = assignees.map((item) => ({ ...item }));
   const assigneeMap = new Map(assigneeList.map((item) => [item.userId, item]));
   const rows = (tasks ? tasks.map((item) => ({ ...item })) : buildDefaultTaskSeed(now()));
+  const initialRows = rows.map((item) => ({ ...item }));
+  const meetingRows = (meetings ? meetings.map((item) => structuredClone(item)) : buildDefaultMeetingSeed().meetings);
+  const initialMeetings = structuredClone(meetingRows);
 
   function assertRowConstraints(row) {
     const title = String(row.title ?? '').trim();
@@ -282,9 +288,9 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
     if (!['team', 'director_only'].includes(row.visibility)) {
       throw new StoreError('INVALID_INPUT', '可见范围仅支持团队公开或仅总监可见', 400, 'visibility');
     }
-    // 约束 1：tasks_no_private_for_manager
-    if (row.visibility === 'director_only' && row.assigneeRole === 'manager') {
-      throw new StoreError('CONSTRAINT_VIOLATION', '「仅总监可见」任务不能指派给经理', 400, 'visibility');
+    // 约束 1：tasks_no_private_for_manager（manager 与 marketing 均不可承接 director_only）
+    if (row.visibility === 'director_only' && (row.assigneeRole === 'manager' || row.assigneeRole === 'marketing')) {
+      throw new StoreError('CONSTRAINT_VIOLATION', '「仅总监可见」任务不能指派给经理或市场部', 400, 'visibility');
     }
     // 约束 2：tasks_open_requires_assignee
     if ((row.status === 'open' || row.status === 'pending_review') && !row.assigneeUserId) {
@@ -355,10 +361,10 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
       };
     }
 
-    if (actor?.role === 'manager' || actor?.isManager === true) {
-      const actorId = String(actor.id);
+    if (actor?.role === 'manager' || actor?.isManager === true || (actor?.role === 'marketing' && actor?.tasksViewer === true)) {
+      const actorId = String(actor?.taskActorId || actor?.id);
       const known = assigneeMap.get(actorId);
-      if (!known || known.role !== 'manager' || !known.active) {
+      if (!known || !['manager', 'marketing'].includes(known.role) || !known.active) {
         throw new StoreError('FORBIDDEN', '仅经理账号可调用经理任务视图', 403);
       }
       const visible = rows
@@ -378,6 +384,7 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
             isMine,
             isOverdue,
             sourceType: row.sourceType,
+            sourceNoteId: row.sourceNoteId || null,
             sourceTitle: row.sourceTitle,
             submitNote: isMine ? row.submitNote : '',
             evidence: isMine ? row.evidence : '',
@@ -685,9 +692,9 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
   }
 
   async function submitManager(taskId, actor, payload = {}) {
-    const actorId = String(actor?.id ?? '');
+    const actorId = String(actor?.taskActorId || actor?.id || '');
     const known = assigneeMap.get(actorId);
-    if (!known || known.role !== 'manager' || !known.active) {
+    if (!known || !['manager', 'marketing'].includes(known.role) || !known.active) {
       throw new StoreError('FORBIDDEN', '无权操作经理任务', 403);
     }
     const submitNote = String(payload.submitNote ?? '').trim();
@@ -719,10 +726,250 @@ export function createTasksMock({ assignees = DEMO_TASK_ASSIGNEES, tasks = null,
     return { ok: true, id: taskId, status: 'pending_review' };
   }
 
+  /* ------------------------- 会议纪要与白板配图（镜像 SQL 口径） ------------------------- */
+
+  function meetingSort(a, b) {
+    const ta = a.recordedAt ? Date.parse(a.recordedAt) : 0;
+    const tb = b.recordedAt ? Date.parse(b.recordedAt) : 0;
+    if (ta !== tb) return tb - ta;
+    const ca = a.createdAt ? Date.parse(a.createdAt) : 0;
+    const cb = b.createdAt ? Date.parse(b.createdAt) : 0;
+    if (ca !== cb) return cb - ca;
+    return String(b.noteId).localeCompare(String(a.noteId));
+  }
+
+  function assetMetaList(row) {
+    return (row.assets || [])
+      .slice()
+      .sort((a, b) => (a.sortOrder - b.sortOrder) || String(a.assetId).localeCompare(String(b.assetId)))
+      .map((asset) => ({
+        assetId: asset.assetId,
+        mimeType: asset.mimeType,
+        byteSize: asset.byteSize,
+        altText: asset.altText,
+        sortOrder: asset.sortOrder,
+        url: `/assessment/api/tasks/meetings/${row.noteId}/assets/${asset.assetId}`
+      }));
+  }
+
+  function directorMeetingDto(row) {
+    return {
+      noteId: row.noteId,
+      title: row.title,
+      noteUrl: row.noteUrl || '',
+      noteType: row.noteType || 'meeting',
+      recordedAt: row.recordedAt || null,
+      durationSeconds: row.durationSeconds ?? null,
+      durationText: row.durationText || '',
+      participantsText: row.participantsText || '',
+      contentTypeText: row.contentTypeText || '',
+      recordingInfo: row.recordingInfo || {},
+      summaryMd: row.summaryMd || '',
+      transcriptChars: String(row.transcriptText || '').length,
+      transcriptAvailable: String(row.transcriptText || '').length > 0,
+      chapters: Array.isArray(row.chapters) ? row.chapters : [],
+      quotes: Array.isArray(row.quotes) ? row.quotes : [],
+      triageStatus: row.triageStatus,
+      triageReason: row.triageReason || '',
+      visibility: row.visibility,
+      version: row.contentHash || row.content_hash || '',
+      contentHash: row.contentHash || row.content_hash || '',
+      visibilityLockedByDirector: row.visibilityLockedByDirector === true,
+      visibilityLockedAt: row.visibilityLockedAt || null,
+      sourceUpdatedAt: row.sourceUpdatedAt || null,
+      createdAt: row.createdAt || null,
+      updatedAt: row.updatedAt || null,
+      assets: assetMetaList(row)
+    };
+  }
+
+  function managerTaskStats(noteId, actorId) {
+    const scoped = rows.filter((t) => t.sourceNoteId === noteId && t.visibility === 'team' && ['open', 'pending_review', 'done'].includes(t.status));
+    const mine = scoped.filter((t) => t.assigneeUserId === actorId);
+    return {
+      myOpen: mine.filter((t) => t.status === 'open').length,
+      myPendingReview: mine.filter((t) => t.status === 'pending_review').length,
+      myDone: mine.filter((t) => t.status === 'done').length,
+      teamOpen: scoped.filter((t) => t.status === 'open').length,
+      teamTotal: scoped.length
+    };
+  }
+
+  function managerMeetingDto(row, actorId) {
+    return {
+      noteId: row.noteId,
+      title: row.title,
+      noteUrl: row.noteUrl || '',
+      noteType: row.noteType || 'meeting',
+      recordedAt: row.recordedAt || null,
+      durationSeconds: row.durationSeconds ?? null,
+      durationText: row.durationText || '',
+      participantsText: row.participantsText || '',
+      contentTypeText: row.contentTypeText || '',
+      recordingInfo: row.recordingInfo || {},
+      summaryMd: row.summaryMd || '',
+      transcriptChars: String(row.transcriptText || '').length,
+      transcriptAvailable: String(row.transcriptText || '').length > 0,
+      chapters: Array.isArray(row.chapters) ? row.chapters : [],
+      quotes: Array.isArray(row.quotes) ? row.quotes : [],
+      visibility: row.visibility,
+      sourceUpdatedAt: row.sourceUpdatedAt || null,
+      createdAt: row.createdAt || null,
+      updatedAt: row.updatedAt || null,
+      assets: assetMetaList(row),
+      taskStats: managerTaskStats(row.noteId, actorId)
+    };
+  }
+
+  function assertManagerMeetingActor(actorId) {
+    const known = assigneeMap.get(String(actorId));
+    if (!known || !['manager', 'marketing'].includes(known.role) || !known.active) {
+      throw new StoreError('FORBIDDEN', '仅经理或任务盯办白名单账号可查看会议纪要', 403);
+    }
+  }
+
+  function findMeeting(noteId) {
+    const id = String(noteId ?? '').trim();
+    const found = meetingRows.find((row) => row.noteId === id);
+    if (!found) throw new StoreError('NOT_FOUND', '会议纪要不存在', 404);
+    return found;
+  }
+
+  async function directorMeetingsList(filter = 'all') {
+    const normalized = String(filter ?? 'all').trim() || 'all';
+    if (!['all', 'team', 'director_only'].includes(normalized)) {
+      throw new StoreError('INVALID_INPUT', '会议筛选参数无效', 400, 'filter');
+    }
+    const sorted = meetingRows.slice().sort(meetingSort);
+    const counts = {
+      all: meetingRows.length,
+      team: meetingRows.filter((row) => row.visibility === 'team').length,
+      director_only: meetingRows.filter((row) => row.visibility === 'director_only').length
+    };
+    const visible = normalized === 'all' ? sorted : sorted.filter((row) => row.visibility === normalized);
+    return { today: shanghaiToday(now()), counts, meetings: visible.map(directorMeetingDto) };
+  }
+
+  async function directorMeetingDetail(noteId) {
+    const row = findMeeting(noteId);
+    return { ...directorMeetingDto(row), transcriptText: row.transcriptText || '' };
+  }
+
+  async function directorMeetingMutate(action, payload = {}) {
+    if (String(action || '').trim() !== 'set_visibility') {
+      throw new StoreError('INVALID_INPUT', '不支持的会议操作类型', 400, 'action');
+    }
+    const row = findMeeting(payload.noteId);
+    const visibility = String(payload.visibility ?? '').trim();
+    if (!['team', 'director_only'].includes(visibility)) {
+      throw new StoreError('INVALID_INPUT', '会议可见范围仅支持向经理公开或仅总监可见', 400, 'visibility');
+    }
+    const versionRaw = payload.version ?? payload.contentHash ?? payload.expectedVersion ?? payload.content_hash;
+    const version = typeof versionRaw === 'string' ? versionRaw.trim() : (typeof versionRaw === 'number' ? String(versionRaw) : '');
+    const currentVersion = String(row.contentHash || row.content_hash || '');
+    if (visibility === 'team') {
+      if (!version) {
+        throw new StoreError('INVALID_INPUT', '公开会议必须携带当前查看的内容版本，请重新查看并确认', 400, 'version');
+      }
+      if (!currentVersion || version !== currentVersion) {
+        throw new StoreError('CONFLICT', '会议内容已更新为较新版本，请重新查看并确认后再公开', 409, 'version');
+      }
+    }
+    const nowIso = new Date(now()).toISOString();
+    row.visibility = visibility;
+    row.visibilityLockedByDirector = true;
+    row.visibilityLockedAt = nowIso;
+    row.updatedAt = nowIso;
+    return {
+      ok: true, noteId: row.noteId, visibility, visibilityLockedByDirector: true, updatedAt: nowIso,
+      version: currentVersion, contentHash: currentVersion
+    };
+  }
+
+  /** 仅 mock-server 合成场景使用：模拟该会议被同步为新版本 V2（内容变化 → 重置为待审并生成新版本号） */
+  async function bumpMeetingContent(noteId, payload = {}) {
+    const row = findMeeting(noteId);
+    const marker = String(payload.marker || 'R10-V2').slice(0, 40);
+    const markerText = `${marker} 新版本内容`;
+    const summary = String(row.summaryMd || '');
+    row.summaryMd = summary.includes('#### 录音总结\n\n')
+      ? summary.replace('#### 录音总结\n\n', `#### 录音总结\n\n${markerText}\n\n`)
+      : `${markerText}\n\n${summary}`;
+    row.transcriptText = `${marker} 新版本主持稿\n${row.transcriptText || ''}`;
+    row.contentHash = createHash('sha256').update(`${row.contentHash || ''}:${marker}:${now()}:${Math.random()}`).digest('hex').slice(0, 32);
+    row.visibility = 'director_only';
+    row.visibilityLockedByDirector = false;
+    row.visibilityLockedAt = null;
+    row.updatedAt = new Date(now()).toISOString();
+    return { ok: true, noteId: row.noteId, version: row.contentHash, contentHash: row.contentHash, visibility: row.visibility };
+  }
+
+  async function directorMeetingAsset(noteId, assetId) {
+    const row = findMeeting(noteId);
+    const asset = (row.assets || []).find((item) => item.assetId === String(assetId ?? '').trim());
+    if (!asset) throw new StoreError('NOT_FOUND', '会议配图不存在', 404);
+    return {
+      noteId: row.noteId, assetId: asset.assetId, mimeType: asset.mimeType,
+      byteSize: asset.byteSize, sha256: asset.sha256, contentBase64: asset.contentBase64
+    };
+  }
+
+  async function managerMeetingsList(actor, limit = 30) {
+    const actorId = String(actor?.taskActorId || actor?.id || '');
+    assertManagerMeetingActor(actorId);
+    const cap = Math.min(Math.max(Number.isInteger(Number(limit)) ? Number(limit) : 30, 1), 100);
+    const teamRows = meetingRows.filter((row) => row.visibility === 'team').sort(meetingSort);
+    return {
+      today: shanghaiToday(now()),
+      actorId,
+      counts: { team: teamRows.length },
+      meetings: teamRows.slice(0, cap).map((row) => managerMeetingDto(row, actorId))
+    };
+  }
+
+  async function managerMeetingDetail(noteId, actor) {
+    const actorId = String(actor?.taskActorId || actor?.id || '');
+    assertManagerMeetingActor(actorId);
+    const id = String(noteId ?? '').trim();
+    const row = meetingRows.find((item) => item.noteId === id && item.visibility === 'team');
+    if (!row) throw new StoreError('NOT_FOUND', '会议纪要不存在或未向经理公开', 404);
+    return { ...managerMeetingDto(row, actorId), transcriptText: row.transcriptText || '' };
+  }
+
+  async function managerMeetingAsset(noteId, assetId) {
+    const id = String(noteId ?? '').trim();
+    const row = meetingRows.find((item) => item.noteId === id && item.visibility === 'team');
+    const asset = row ? (row.assets || []).find((item) => item.assetId === String(assetId ?? '').trim()) : null;
+    if (!row || !asset) throw new StoreError('NOT_FOUND', '会议配图不存在或未公开', 404);
+    return {
+      noteId: row.noteId, assetId: asset.assetId, mimeType: asset.mimeType,
+      byteSize: asset.byteSize, sha256: asset.sha256, contentBase64: asset.contentBase64
+    };
+  }
+
+  /** 本地隔离预览/E2E：恢复初始任务与会议种子 */
+  function reset() {
+    rows.length = 0;
+    for (const item of initialRows) rows.push({ ...item });
+    meetingRows.length = 0;
+    for (const item of structuredClone(initialMeetings)) meetingRows.push(item);
+    return { ok: true };
+  }
+
   return {
     listForActor,
     mutateDirector,
     submitManager,
-    _rows: rows
+    directorMeetingsList,
+    directorMeetingDetail,
+    directorMeetingMutate,
+    directorMeetingAsset,
+    managerMeetingsList,
+    managerMeetingDetail,
+    managerMeetingAsset,
+    bumpMeetingContent,
+    reset,
+    _rows: rows,
+    _meetings: meetingRows
   };
 }

@@ -110,12 +110,15 @@ export function App() {
     if (user.role === 'marketing') {
       // 市场部同事首次登录须先强制改密：停留在当前未受保护外壳渲染改密弹窗，改密成功后再进入营销页
       if (user.isDefaultPassword) return;
+      // 仅命中 WEB_TASKS_VIEWER_PHONES 的市场部负责人额外获得「任务盯办」入口（绝不放开全部 marketing）
+      const marketingTasksViewer = user.tasksViewer === true;
       const allowedMarketingPath = route === '/marketing' || route.startsWith('/marketing/') ||
-        route === '/social-media' || route.startsWith('/social-media/');
+        route === '/social-media' || route.startsWith('/social-media/') ||
+        (marketingTasksViewer && (route === '/tasks' || route.startsWith('/tasks/') || route === '/'));
       if (!allowedMarketingPath) {
         const isLanding = route === '/' || route === '';
         if (!isLanding && !route.startsWith('/manager-reports')) toast('当前账号无权访问该模块', 'error');
-        const fallback = '/assessment/marketing';
+        const fallback = marketingTasksViewer ? '/assessment/tasks' : '/assessment/marketing';
         if (window.location.pathname !== fallback) window.location.replace(fallback);
       }
       return;
@@ -148,9 +151,14 @@ export function App() {
   const isMarketing = role === 'marketing';
   const hasVenueAccess = isDirector || role === 'manager';
   const hasMarketingAccess = hasVenueAccess || isMarketing;
+  const tasksViewerCapable = hasVenueAccess || Boolean(isMarketing && user.tasksViewer === true);
   const crmCapable = user.capabilities?.crmPool ?? ['admin', 'manager', 'coach'].includes(role);
   const assessmentCapable = user.capabilities?.assessment ?? (['admin', 'manager'].includes(role) || role === 'coach');
-  const home = hasVenueAccess ? '/' : (isMarketing ? '/marketing' : (crmCapable && !assessmentCapable ? '/crm-pool' : '/overview'));
+  const home = hasVenueAccess
+    ? '/'
+    : (isMarketing
+      ? (tasksViewerCapable ? '/tasks' : '/marketing')
+      : (crmCapable && !assessmentCapable ? '/crm-pool' : '/overview'));
   const ownRoutes = ['/', '/performance', '/tasks', '/manager-reports', '/social-media', '/marketing', '/crm-pool', '/tv-control'];
   const allRoutes = ['/', '/performance', '/tasks', '/manager-reports', '/social-media', '/marketing', '/crm-pool', '/tv-control', '/overview', '/assessment', '/students', '/coaches'];
   const destination = allRoutes.includes(route) ? route : home;
@@ -166,7 +174,9 @@ export function App() {
             ? assessmentCapable
             : destination === '/coaches'
               ? hasVenueAccess
-              : hasVenueAccess;
+              : destination === '/tasks'
+                ? tasksViewerCapable
+                : hasVenueAccess;
   const nextRoute = allowed ? destination : home;
 
   if ((role === 'manager' || role === 'marketing') && user.isDefaultPassword) {
@@ -196,7 +206,7 @@ export function App() {
       />
       <Route
         path="/tasks"
-        element={hasVenueAccess ? <AppLayout><TasksPage /></AppLayout> : <Navigate to={home} replace />}
+        element={tasksViewerCapable ? <AppLayout><TasksPage /></AppLayout> : <Navigate to={home} replace />}
       />
       {isDirector ? (
         <Route

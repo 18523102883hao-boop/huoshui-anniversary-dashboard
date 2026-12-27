@@ -63,7 +63,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   const items: NavItem[] = [
     { to: '/', label: '经营首页', shortLabel: '首页', icon: <Home size={17} />, roles: ['admin', 'manager'] },
     { to: '/performance', label: '业绩看板', shortLabel: '业绩', icon: <BarChart3 size={17} />, roles: ['admin', 'manager'] },
-    { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager'] },
+    { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager', 'marketing'] },
     { to: '/marketing', label: '营销增长', shortLabel: '营销', icon: <Megaphone size={17} />, roles: ['admin', 'manager', 'marketing'] },
     { to: '/crm-pool', label: CRM_MENU_LABEL, shortLabel: '客户', icon: <Users size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/manager-reports', label: '经理日报', shortLabel: '日报', icon: <FileText size={17} />, roles: ['admin'] },
@@ -76,6 +76,8 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   ];
   const isDirector = Boolean(user && user.role === 'admin' && user.isAdmin === true);
   const isMarketingRole = Boolean(user && user.role === 'marketing');
+  // 任务盯办访问能力：总监 / 经理沿用既有权限；市场部仅命中 WEB_TASKS_VIEWER_PHONES 的白名单负责人可见入口
+  const tasksViewerCapable = Boolean(user && (user.tasksViewer === true || isDirector || user.role === 'manager'));
   // 能力判定（M10）：CRM 公海与体测能力独立；非教练一线账号（会籍顾问/销售）仅见被授权入口，不出现无关体测底栏
   const crmCapable = user?.capabilities?.crmPool ?? Boolean(user && ['admin', 'manager', 'coach'].includes(user.role));
   const assessmentCapable = user?.capabilities?.assessment ?? Boolean(user && (['admin', 'manager'].includes(user.role) || user.role === 'coach'));
@@ -83,6 +85,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   const visibleItems = items.filter((item) => {
     if (!user) return false;
     if (item.to === '/manager-reports') return isDirector;
+    if (item.to === '/tasks') return tasksViewerCapable;
     if (item.to === '/crm-pool') return crmCapable && item.roles.includes(user.role);
     if (assessmentPaths.has(item.to)) return assessmentCapable && item.roles.includes(user.role);
     return item.roles.includes(user.role);
@@ -91,7 +94,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
   const scopeText = isDirector
     ? '总监口径（全馆可见）'
     : isMarketingRole
-      ? '市场部口径（营销库可编辑）'
+      ? (tasksViewerCapable ? '市场部协同口径（会议纪要 + 我的任务）' : '市场部口径（营销库可编辑）')
       : user?.role === 'manager'
         ? `经理口径（${user?.departmentLabel || '通用'} · 本部门隔离）`
         : crmCapable && assessmentCapable
@@ -106,7 +109,8 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     ...(assessmentCapable ? ['/overview', '/assessment'] : [])
   ];
   const mobilePrimary: NavItem[] = isMarketingRole
-    ? (['/marketing', '/social-media'] as const).map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
+    ? ((tasksViewerCapable ? ['/tasks', '/marketing', '/social-media'] : ['/marketing', '/social-media']) as readonly string[])
+      .map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
     : user?.role === 'coach'
       ? coachMobilePaths.map((path) => visibleItems.find((item) => item.to === path)).filter((item): item is NavItem => Boolean(item))
       : isDirector

@@ -13,6 +13,7 @@ COPYFILE_DISABLE=1 tar -czf "$out/$name" -C .. \
   operations-console/server.mjs operations-console/package.json operations-console/package-lock.json \
   operations-console/src operations-console/dist-web operations-console/performance \
   operations-console/tv operations-console/report operations-console/deploy operations-console/sql \
+  operations-console/scripts/sync-getnote-meetings.mjs \
   operations-sync/sync_deals.py operations-sync/sync_workload.py operations-sync/run_job.py \
   operations-sync/meeting_drafts.py operations-sync/LOCAL-CONFIG.md
 (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && shasum -a 256 -c "$name.sha256")
