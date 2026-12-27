@@ -1,6 +1,6 @@
 import { request } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { expectNoHorizontalOverflow, shot } from './helpers';
+import { expectNoHorizontalOverflow, resetSyntheticState, shot } from './helpers';
 
 /**
  * 模块 4 · CRM 客户公海双端实测（桌面 1440×900 + 手机 390×844，mock-server 全合成数据，不连线上）：
@@ -66,6 +66,11 @@ async function clickFirstClaimable(page: import('@playwright/test').Page) {
   await expect(page.getByTestId('crm-lead-detail')).toBeVisible();
   await expect(page.getByTestId('crm-lead-status')).toContainText('跟进中');
 }
+
+// 共享内存 mock-server 夹具隔离：每个用例开始前经测试专用端点重置为初始合成种子，消除用例/文件顺序依赖。
+test.beforeEach(async ({ request }) => {
+  await resetSyntheticState(request);
+});
 
 /* ============================== 桌面：管理看板 / 导入对账 ============================== */
 
@@ -140,7 +145,7 @@ test('CRM公海·员工全闭环：分页/筛选/详情返回保持、脱敏→�
   await loginCrm(page, '13800000001', '000001');
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
-  await page.getByTestId('crm-tab-pool').click();
+  await page.getByTestId('crm-pool-entry').click();
   await expect(page.getByTestId('crm-pool-capacity-banner')).toContainText('在库 0/20');
   const inlineMetrics = await page.getByTestId('crm-capacity-inline').evaluate((el) => {
     const style = window.getComputedStyle(el);
@@ -222,7 +227,7 @@ test('CRM公海·员工全闭环：分页/筛选/详情返回保持、脱敏→�
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
 
   // 第二轮：领取 → 长列表滚动后打开「退回公海」底部弹层 + m3 焦点陷阱/关闭归还/内联错误
-  await page.getByTestId('crm-tab-pool').click();
+  await page.getByTestId('crm-pool-entry').click();
   await clickFirstClaimable(page);
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('1/20');
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -263,7 +268,7 @@ test('CRM公海·员工全闭环：分页/筛选/详情返回保持、脱敏→�
   await page.getByTestId('crm-confirm-return').click();
   await expect(page.getByTestId('crm-sheet-return')).toBeHidden();
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
-  await page.getByTestId('crm-tab-pool').click();
+  await page.getByTestId('crm-pool-entry').click();
   const coolingCard = page.locator('[data-testid="crm-pool-item"]', { hasText: '冷却中' }).first();
   await expect(coolingCard).toBeVisible();
   await expect(coolingCard).toContainText('冷却至');
@@ -383,7 +388,7 @@ test('CRM公海·列表返回恢复：筛选 + 第 2 页 + 滚动锚点，进入
   test.skip(isMobile, DESKTOP_ONLY);
   await ensureBatchImported(baseURL || '');
   await loginCrm(page, '13800000003', '000003');
-  await page.getByTestId('crm-tab-pool').click();
+  await page.getByTestId('crm-pool-entry').click();
   await expect(page.getByTestId('crm-pool-total')).toBeVisible();
   await page.getByTestId('crm-pool-source').selectOption('排卡课');
   await expect(page.getByTestId('crm-pool-list')).toBeVisible();
@@ -408,7 +413,7 @@ test('CRM公海·列表返回恢复：筛选 + 第 2 页 + 滚动锚点，进入
 
 /* ============================== 手机端 390×844 ============================== */
 
-test('CRM公海·手机端：三Tab、325 分页/筛选、详情返回保持、.crm-meta-grid、普通 iPhone UA 模拟拨号不走 tel:、toast 不压顶栏', async ({ page, baseURL, isMobile }) => {
+test('CRM公海·手机端：工作台三Tab + 客户公海内部入口、325 分页/筛选、详情返回保持、.crm-meta-grid、普通 iPhone UA 模拟拨号不走 tel:、toast 不压顶栏', async ({ page, baseURL, isMobile }) => {
   test.skip(!isMobile, '手机端专项在 mobile 项目执行');
   await page.addInitScript(() => {
     // 模拟普通 iPhone 企微/浏览器环境：隐藏 webdriver 标记并设置真实移动 UA（验证不再依赖 navigator.webdriver 兜底）
@@ -434,13 +439,15 @@ test('CRM公海·手机端：三Tab、325 分页/筛选、详情返回保持、.
   await loginCrm(page, '13800000002', '000002');
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page.getByTestId('crm-tab-today')).toBeVisible();
-  await expect(page.getByTestId('crm-tab-pool')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-overdue')).toBeVisible();
   await expect(page.getByTestId('crm-tab-mine')).toBeVisible();
+  await expect(page.getByTestId('crm-pool-entry')).toBeVisible();
+  expect(await page.getByRole('tab', { name: /公海/ }).count()).toBe(0);
   await expectNoHorizontalOverflow(page);
   await shot(page, 'crm-pool-mobile-today.png');
 
-  // 公海 Tab：服务端分页 30/页、总数 325、DOM/首屏高度可控；「在库 X/20」不折行
-  await page.getByTestId('crm-tab-pool').click();
+  // 客户公海内部入口：服务端分页 30/页、总数 325、DOM/首屏高度可控；「在库 X/20」不折行
+  await page.getByTestId('crm-pool-entry').click();
   await expect(page.getByTestId('crm-pool-list')).toBeVisible();
   await expect(page.getByTestId('crm-pool-total')).not.toHaveText('0');
   await expect(page.locator('[data-testid="crm-pool-item"]')).toHaveCount(30);
@@ -574,7 +581,9 @@ test('CRM公海·路由一致：/assessment/crm-pool 与 /assessment/#/crm-pool 
   await page.goBack();
   await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId('crm-employee')).toBeVisible();
-  await expect(page.getByTestId('crm-tab-pool')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('crm-tab-overdue')).toBeVisible();
+  await expect(page.getByTestId('crm-pool-entry')).toBeVisible();
 });
 
 /* ============================== R3-04 手机端：跟进历史真实总数与加载更多 ============================== */

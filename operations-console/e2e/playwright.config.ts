@@ -32,19 +32,19 @@ export default defineConfig({
   projects: [
     {
       name: 'desktop',
-      testMatch: /(admin|coach|performance|tasks|manager-reports|s4-home|marketing|crm-pool|tv|report|report-bridge|wecom-sso)\.spec\.ts/,
+      testMatch: /(admin|coach|performance|tasks|manager-reports|s4-home|marketing|crm-pool|crm-p0|tv|report|report-bridge|wecom-sso)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } }
     },
     {
       name: 'mobile',
-      testMatch: /(mobile|performance|tasks|manager-reports|s4-home|marketing|crm-pool)\.spec\.ts/,
+      testMatch: /(mobile|performance|tasks|manager-reports|s4-home|marketing|crm-pool|crm-p0)\.spec\.ts/,
       use: { ...devices['Pixel 7'], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }
     }
   ],
   webServer: {
     command: useMockServer && !process.env.LOCAL_COACHMATE_CONSOLE
-      ? `node scripts/mock-server.mjs ${PORT}`
-      : `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT}`,
+      ? `node scripts/mock-server.mjs ${PORT} --allow-reset`
+      : `node scripts/split-local.mjs "$LOCAL_COACHMATE_CONSOLE" ${PORT} --allow-reset`,
     cwd: new URL('..', import.meta.url).pathname,
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,

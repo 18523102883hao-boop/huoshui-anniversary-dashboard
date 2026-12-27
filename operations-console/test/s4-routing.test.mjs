@@ -40,4 +40,13 @@ test('S4 生产统一入口分流：体测/教练路径归 CoachMate，经营路
   assert.equal(routeOwner('/assessment/'), 'operations', '统一入口根路径由经营端 S4 经营首页承接');
   assert.equal(routeOwner('/assessment'), 'operations', '无尾斜杠统一入口根路径由经营端承接（入口层 308 到 /assessment/）');
   assert.notEqual(routeOwner('/assessment/overview'), 'operations');
+  // 客户 CRM 系统 P0：旧企微试点 /assessment/crm-pilot/ 仍由生产 Nginx 独立代理，本仓库 routeOwner 不接管（旧试点与回退路径保持原样）
+  assert.equal(routeOwner('/assessment/crm-pilot'), null);
+  assert.equal(routeOwner('/assessment/crm-pilot/'), null);
+  assert.equal(routeOwner('/console/crm-pilot/'), null);
+  assert.equal(routeOwner('/assessment/api/crm-pilot/state'), null);
+  // CRM 旧链接（含尾斜杠/console 前缀/API）仍归经营端，路由不变
+  for (const path of ['/assessment/crm-pool/?crmTab=pool', '/crm-pool', '/console/crm-pool/', '/api/crm-pool/bootstrap', '/assessment/api/crm-pool/pool']) {
+    assert.equal(routeOwner(path), 'operations', `CRM 旧链接仍归经营端: ${path}`);
+  }
 });

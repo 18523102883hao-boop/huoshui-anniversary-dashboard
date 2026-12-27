@@ -3348,7 +3348,15 @@ export function createHandler({ store, initError = null, config = {} }) {
     } else if (route === '/social-media') {
       await resolveSocialMediaActor(request, response);
     } else if (route === '/crm-pool') {
-      await resolveCrmPoolActor(request, response, { fresh: true });
+      // 客户 CRM 系统（P0）企微应用主页入口：浏览器/企微 WebView 未登录直接打开 /crm-pool（含尾斜杠与旧深链）时返回 SPA 壳，
+      // 由前端展示登录页并在登录后停留 CRM 默认「今日待跟进」；已登录角色仍按 resolveCrmPoolActor 校验（市场部等 403），
+      // 非 HTML 请求（curl/脚本）与全部 /api/* 保持 401。壳文件不含任何客户数据，权限仍由 API 与会话强校验。
+      try {
+        await resolveCrmPoolActor(request, response, { fresh: true });
+      } catch (error) {
+        const wantsHtml = /text\/html/i.test(String(request.headers.accept || '')) || String(request.headers['sec-fetch-mode'] || '').toLowerCase() === 'navigate';
+        if (!(wantsHtml && error instanceof StoreError && error.status === 401 && error.code === 'AUTH_REQUIRED')) throw error;
+      }
     } else if (route === '/marketing') {
       await resolveMarketingActor(request, response);
     } else if (protectedShell) {

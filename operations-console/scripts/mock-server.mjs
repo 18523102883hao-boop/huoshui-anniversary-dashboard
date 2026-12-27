@@ -18,68 +18,90 @@ import { demoSeed } from '../test/support/demo-seed.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const port = Number(process.argv[2] || process.env.MOCK_PORT || 4178);
-const store = createMemoryStore(demoSeed());
-const tasksMock = createTasksMock();
-const managerReportsMock = createManagerReportsMock();
-const tvMock = createTvMock({ overlay: (snapshot) => reports.overlay(snapshot) });
-const reports = createReportMock(tvMock);
-const advisorMock = createAdvisorMock({
-  snapshotFor: async (selection) => reports.overlay(performanceSeed(selection), selection)
-});
-const handler = createHandler({
-  store,
-  config: {
-    secret: 'local-mock-session-secret',
-    pepper: '',
-    adminPhones: String(process.env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
-    managerPhones: String(process.env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
-    // 合成演示：市场部同事账号 13800000006 / 13800000007；两位演示经理默认按部门映射（可用环境变量覆盖）
-    marketingPhones: String(process.env.WEB_MARKETING_PHONES || '13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
-    // 合成 AI 拆解白名单：张浩(admin)+傅岩珂(huiji)+冯迪(yongxun)+冉梦婷/湛娟(marketing) 五类角色各一，仅本地隔离演示
-    marketingAiPhones: String(process.env.MARKETING_AI_PHONES || '13800000000,13800000004,13800000005,13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
-    managerDepartments: String(process.env.WEB_MANAGER_DEPARTMENTS || '13800000004=huiji,13800000005=yongxun'),
-    // 合成 CRM 可信员工部门映射与在职目录（仅本地演示：huiji 会籍=coachA/coachC，yongxun 泳训=coachB；市场部不具 CRM 权限）
-    crmStaffDepartments: String(process.env.CRM_POOL_STAFF_DEPARTMENTS || '13800000001=huiji,13800000002=yongxun,13800000003=huiji'),
-    crmStaffDirectory: [
-      { id: 'demo_admin', name: '杨馆长', phone: '13800000000', role: 'admin', department: 'admin', active: true },
-      { id: 'demo_coach_a', name: '陈教练', phone: '13800000001', role: 'coach', department: 'huiji', active: true },
-      { id: 'demo_coach_b', name: '林教练', phone: '13800000002', role: 'coach', department: 'yongxun', active: true },
-      { id: 'demo_coach_c', name: '赵教练', phone: '13800000003', role: 'coach', department: 'huiji', active: true },
-      { id: 'demo_manager', name: '周经理', phone: '13800000004', role: 'manager', department: 'huiji', active: true },
-      { id: 'demo_manager_m', name: '钱经理', phone: '13800000005', role: 'manager', department: 'yongxun', active: true }
-    ],
-    crmPoolSyntheticOnly: true,
-    crmPoolDialMode: 'simulated',
-    // 合成抖音映射（仅本地隔离冒烟；真实手机号只写入生产 root-only env）；DOUYIN_BRIDGE_URL 可指向本地 mock 桥
-    douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
-    douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach'),
-    // 营销 AI 拆解：本地隔离冒烟时指向 Mock AI 桥（如 http://127.0.0.1:18883），绝不连接线上或真实模型
-    marketingAiDisabled: process.env.MARKETING_AI_DISABLED === 'true',
-    marketingAiBridgeToken: String(process.env.MARKETING_AI_BRIDGE_TOKEN || ''),
-    marketingAiBridgeUrl: String(process.env.MARKETING_AI_BRIDGE_URL || ''),
-    staticDir: join(root, 'dist-web'),
-    performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
-    reportDir: join(root, 'report'),
-    reportUpstream: reports,
-    tasksUpstream: tasksMock,
-    managerReportsUpstream: managerReportsMock,
-    advisorMock,
-    advisorBridgeSecret: 'local-mock-advisor-bridge-hmac-v1',
-    tvUpstream: tvMock,
-    localPublicMount: true,
-    performanceDir: join(root, 'performance'),
-    tvDir: join(root, 'tv'),
-    sessionCacheTtlMs: 0,
-    tvDeviceCacheTtlMs: 0
+// 仅 E2E 显式传入 --allow-reset（或 E2E_ALLOW_RESET=1）时，才暴露本地测试用的合成夹具重置端点：
+// 每个用例开始前重置内存合成数据，消除共享夹具的用例顺序依赖；隔离预览/常规演示不开启。
+const allowSyntheticReset = process.argv.includes('--allow-reset') || process.env.E2E_ALLOW_RESET === '1';
+
+function buildApp() {
+  const store = createMemoryStore(demoSeed());
+  const tasksMock = createTasksMock();
+  const managerReportsMock = createManagerReportsMock();
+  const tvMock = createTvMock({ overlay: (snapshot) => reports.overlay(snapshot) });
+  const reports = createReportMock(tvMock);
+  const advisorMock = createAdvisorMock({
+    snapshotFor: async (selection) => reports.overlay(performanceSeed(selection), selection)
+  });
+  const handler = createHandler({
+    store,
+    config: {
+      secret: 'local-mock-session-secret',
+      pepper: '',
+      adminPhones: String(process.env.WEB_ADMIN_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+      managerPhones: String(process.env.WEB_MANAGER_PHONES || '').split(',').map((item) => item.trim()).filter(Boolean),
+      // 合成演示：市场部同事账号 13800000006 / 13800000007；两位演示经理默认按部门映射（可用环境变量覆盖）
+      marketingPhones: String(process.env.WEB_MARKETING_PHONES || '13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
+      // 合成 AI 拆解白名单：张浩(admin)+傅岩珂(huiji)+冯迪(yongxun)+冉梦婷/湛娟(marketing) 五类角色各一，仅本地隔离演示
+      marketingAiPhones: String(process.env.MARKETING_AI_PHONES || '13800000000,13800000004,13800000005,13800000006,13800000007').split(',').map((item) => item.trim()).filter(Boolean),
+      managerDepartments: String(process.env.WEB_MANAGER_DEPARTMENTS || '13800000004=huiji,13800000005=yongxun'),
+      // 合成 CRM 可信员工部门映射与在职目录（仅本地演示：huiji 会籍=coachA/coachC，yongxun 泳训=coachB；市场部不具 CRM 权限）
+      crmStaffDepartments: String(process.env.CRM_POOL_STAFF_DEPARTMENTS || '13800000001=huiji,13800000002=yongxun,13800000003=huiji'),
+      crmStaffDirectory: [
+        { id: 'demo_admin', name: '杨馆长', phone: '13800000000', role: 'admin', department: 'admin', active: true },
+        { id: 'demo_coach_a', name: '陈教练', phone: '13800000001', role: 'coach', department: 'huiji', active: true },
+        { id: 'demo_coach_b', name: '林教练', phone: '13800000002', role: 'coach', department: 'yongxun', active: true },
+        { id: 'demo_coach_c', name: '赵教练', phone: '13800000003', role: 'coach', department: 'huiji', active: true },
+        { id: 'demo_manager', name: '周经理', phone: '13800000004', role: 'manager', department: 'huiji', active: true },
+        { id: 'demo_manager_m', name: '钱经理', phone: '13800000005', role: 'manager', department: 'yongxun', active: true }
+      ],
+      crmPoolSyntheticOnly: true,
+      crmPoolDialMode: 'simulated',
+      // 合成抖音映射（仅本地隔离冒烟；真实手机号只写入生产 root-only env）；DOUYIN_BRIDGE_URL 可指向本地 mock 桥
+      douyinBridgeUrl: String(process.env.DOUYIN_BRIDGE_URL || ''),
+      douyinAccountMap: String(process.env.DOUYIN_ACCOUNT_MAP || '13800000000=primary,13800000006=sample_market,13800000004=sample_sales,13800000005=sample_coach'),
+      // 营销 AI 拆解：本地隔离冒烟时指向 Mock AI 桥（如 http://127.0.0.1:18883），绝不连接线上或真实模型
+      marketingAiDisabled: process.env.MARKETING_AI_DISABLED === 'true',
+      marketingAiBridgeToken: String(process.env.MARKETING_AI_BRIDGE_TOKEN || ''),
+      marketingAiBridgeUrl: String(process.env.MARKETING_AI_BRIDGE_URL || ''),
+      staticDir: join(root, 'dist-web'),
+      performanceMock: (selection) => reports.overlay(performanceSeed(selection), selection),
+      reportDir: join(root, 'report'),
+      reportUpstream: reports,
+      tasksUpstream: tasksMock,
+      managerReportsUpstream: managerReportsMock,
+      advisorMock,
+      advisorBridgeSecret: 'local-mock-advisor-bridge-hmac-v1',
+      tvUpstream: tvMock,
+      localPublicMount: true,
+      performanceDir: join(root, 'performance'),
+      tvDir: join(root, 'tv'),
+      sessionCacheTtlMs: 0,
+      tvDeviceCacheTtlMs: 0
+    }
+  });
+  return handler;
+}
+
+let activeHandler = buildApp();
+
+function requestListener(incoming, response) {
+  if (allowSyntheticReset && incoming.method === 'POST') {
+    const url = new URL(incoming.url || '/', 'http://localhost');
+    if (url.pathname === '/api/__e2e/reset' || url.pathname === '/assessment/api/__e2e/reset') {
+      activeHandler = buildApp();
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ success: true, data: { reset: true, syntheticOnly: true } }));
+      return;
+    }
   }
-});
+  return activeHandler(incoming, response);
+}
 
 const bindHosts = String(process.env.S4_BIND_HOSTS || '127.0.0.1')
   .split(',').map((host) => host.trim()).filter(Boolean);
 for (const host of bindHosts) {
   try {
-    createServer(handler).listen(port, host, () => {
-      console.log(JSON.stringify({ event: 'mock.started', port, host, mode: 'local-demo', data: 'synthetic' }));
+    createServer(requestListener).listen(port, host, () => {
+      console.log(JSON.stringify({ event: 'mock.started', port, host, mode: 'local-demo', data: 'synthetic', allowReset: allowSyntheticReset }));
     }).on('error', (error) => {
       console.error(JSON.stringify({ event: 'mock.bind_failed', port, host, code: error?.code || 'ERROR' }));
     });

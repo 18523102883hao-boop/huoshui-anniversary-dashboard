@@ -636,3 +636,42 @@ test('管理看板统计纯函数：公海剩余/每人领取/24h首跟/意向/�
   assert.equal(u2.converted_total, 1);
   assert.equal(u2.returned_total, 1);
 });
+
+test('P0 企微入口与壳保护：未登录 HTML 导航返回 SPA 登录壳（含 /crm-pool/ 与旧深链查询串），非 HTML/API 仍 401，市场部仍 403，登录角色 200', async () => {
+  const srv = await startServer();
+  try {
+    // 浏览器/企微 WebView 未登录直开企微应用主页候选地址：返回 SPA 壳（前端登录页），不返回 401 JSON，且壳内不含任何客户数据
+    for (const path of ['/crm-pool', '/crm-pool/', '/assessment/crm-pool', '/assessment/crm-pool/', '/assessment/crm-pool/?crmTab=pool']) {
+      const res = await fetch(`${srv.base}${path}`, { headers: { accept: 'text/html,application/xhtml+xml', 'sec-fetch-mode': 'navigate' } });
+      assert.equal(res.status, 200, `未登录 HTML 导航应返回 SPA 壳: ${path}`);
+      assert.match(res.headers.get('content-type') || '', /text\/html/i);
+      const html = await res.text();
+      assert.match(html, /<div id="root">/);
+      assert.match(html, /<base href="\/assessment\/">/);
+      assert.equal(/1390001\d{4}|1390002\d{4}/.test(html), false, '壳文件不得包含任何客户手机号');
+    }
+    // 非 HTML（curl/脚本）未登录仍 401；API 未登录仍 401
+    for (const path of ['/crm-pool', '/crm-pool/', '/assessment/crm-pool/', '/api/crm-pool/bootstrap', '/assessment/api/crm-pool/bootstrap']) {
+      const res = await fetch(`${srv.base}${path}`);
+      assert.equal(res.status, 401, `非 HTML/API 未登录必须 401: ${path}`);
+      assert.equal((res.headers.get('content-type') || '').includes('text/html'), false);
+    }
+    // 正式 BFF（createHandler，server.mjs 同源）不得开放合成夹具重置端点：仅本地 mock-server / split-local 显式 --allow-reset 才提供
+    for (const resetPath of ['/api/__e2e/reset', '/assessment/api/__e2e/reset']) {
+      const reset = await fetch(`${srv.base}${resetPath}`, { method: 'POST', headers: { accept: 'text/html' } });
+      assert.equal(reset.status, 404, `正式服务重置端点必须 404: ${resetPath}`);
+    }
+    // 已登录营销角色（无 CRM 权限）：页面壳与 API 均保持 403
+    const marketing = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone);
+    const marketingShell = await fetch(`${srv.base}/crm-pool/`, { headers: { cookie: marketing.cookie, accept: 'text/html' } });
+    assert.equal(marketingShell.status, 403, '营销角色直接访问 CRM 壳仍 403');
+    assert.equal((await marketing.request('/api/crm-pool/bootstrap')).status, 403);
+    // 已登录教练/总监：可获取 CRM 壳（200 HTML）
+    const coach = await loginClient(srv.base, DEMO_ACCOUNTS.coachA.phone);
+    const coachShell = await fetch(`${srv.base}/crm-pool/`, { headers: { cookie: coach.cookie, accept: 'text/html' } });
+    assert.equal(coachShell.status, 200);
+    assert.match(coachShell.headers.get('content-type') || '', /text\/html/i);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone);
+    assert.equal((await fetch(`${srv.base}/crm-pool/`, { headers: { cookie: admin.cookie, accept: 'text/html' } })).status, 200);
+  } finally { await srv.close(); }
+});
