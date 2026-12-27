@@ -2359,6 +2359,243 @@ try {
     }
   }
 
+  /* ============================== R9-01 PGlite SQL 与真实 BFF 完整 ECMAScript Unicode 空白回归 ============================== */
+  {
+    const r9Specimens = [
+      { key: 'u3000-inner', title: 'R9甲\u3000乙', folded: 'R9甲 乙', nl: '\n' },
+      { key: 'nbsp-inner', title: 'R9\u00A0NBSP\u00A0参考标题', folded: 'R9 NBSP 参考标题', nl: '\r\n' },
+      { key: 'u3000-edges', title: '\u3000R9 首尾全角\u3000', folded: 'R9 首尾全角', nl: '\n' },
+      { key: 'u2003-u2028', title: 'R9\u2003EM\u2028LS\u2029PS', folded: 'R9 EM LS PS', nl: '\r\n' },
+      { key: 'raw-u3000', title: 'R9原样\u3000未折叠\u3000标题', folded: 'R9原样 未折叠 标题', nl: '\n' },
+      { key: 'raw-nbsp-crlf', title: 'R9原样\u00A0NBSP\u00A0标题', folded: 'R9原样 NBSP 标题', nl: '\r\n' }
+    ];
+    const r9StripSql = async (body, name) => (await one(`SELECT marketing_private.strip_reference_annotation($1, $2) AS r`, [body, name]))?.r;
+    const r9StripNamesSql = async (body, names) => (await one(`SELECT marketing_private.strip_reference_annotation_names($1, $2::text[]) AS r`, [body, names]))?.r;
+    // 直调 JS 与两个 SQL 辅助函数：旧生成器折叠标注（U+0020）与原始未折叠标注、LF/CRLF、候选数组
+    for (const s of r9Specimens) {
+      const lineLabel = s.nl === '\n' ? 'lf' : 'crlf';
+      const prose = ['紧跟正文第一行', '紧跟正文第二行', '', '## R9 后续分节', '分节正文'].join(s.nl);
+      const prefix = `# AI 拆解 · R9-01 ${s.key}${s.nl}${s.nl}> 生成方式：旧版${s.nl}`;
+      const expectedBody = `${prefix}${prose}`;
+      for (const [kind, annotation] of [['folded', s.folded], ['raw', s.title]]) {
+        const rawBody = `${prefix}> 参考模板：${annotation}${s.nl}${prose}`;
+        const js = stripTemplateReferenceAnnotation(rawBody, s.title);
+        const sqlSingle = await r9StripSql(rawBody, s.title);
+        const sqlCandidates = await r9StripNamesSql(rawBody, ['R9 旧 meta 标题', s.title]);
+        const sqlMissingMeta = await r9StripNamesSql(rawBody, ['', s.title]);
+        const sqlNullMeta = await r9StripNamesSql(rawBody, [null, s.title]);
+        const jsCandidates = stripTemplateReferenceAnnotation(rawBody, ['R9 旧 meta 标题', s.title]);
+        check(`r9_01_pglite_sql_${s.key}_${kind}_${lineLabel}_helper_parity`,
+          normalizeReferenceTitle(s.title) === s.folded
+          && js === expectedBody && sqlSingle === expectedBody && sqlCandidates === expectedBody
+          && sqlMissingMeta === expectedBody && sqlNullMeta === expectedBody && jsCandidates === expectedBody,
+          JSON.stringify({ js, sqlSingle, sqlCandidates, sqlMissingMeta, sqlNullMeta }));
+      }
+    }
+    // 视觉空行（仅含 U+3000/U+00A0/U+2003/U+2028 等 Unicode 空白）兜底路径：JS 与 SQL 行为一致并逐字保留
+    for (const nl of ['\n', '\r\n']) {
+      for (const visual of [
+        { key: 'u3000', value: '\u3000' },
+        { key: 'nbsp', value: '\u00A0' },
+        { key: 'mixed', value: '\u3000\u00A0\u2003' },
+        { key: 'u2028', value: '\u2028' }
+      ]) {
+        const rawBody = ['前文', '> 参考模板：R9 未知历史标题', '历史续行', visual.value, '普通正文第一行', '普通正文第二行', '', '## R9 后续分节', '分节正文'].join(nl);
+        const expectedBody = ['前文', visual.value, '普通正文第一行', '普通正文第二行', '', '## R9 后续分节', '分节正文'].join(nl);
+        const js = stripTemplateReferenceAnnotation(rawBody, '');
+        const sqlBody = await r9StripSql(rawBody, '');
+        check(`r9_01_pglite_visual_blank_${visual.key}_${nl === '\n' ? 'lf' : 'crlf'}_parity`,
+          js === expectedBody && sqlBody === expectedBody,
+          JSON.stringify({ js, sqlBody, expectedBody }));
+      }
+    }
+    const r9Server = await startServer();
+    try {
+      const owner = await loginClient(r9Server.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r9Server.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      const admin = await loginClient(r9Server.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+      const r9Stamp = '2026-12-26T00:00:00.000Z';
+      for (const s of r9Specimens) {
+        const nl = s.nl;
+        const lineLabel = nl === '\n' ? 'lf' : 'crlf';
+        const refId = `ml_r9_pglite_ref_${s.key}`;
+        const refBody = `R9_PGLITE_REF_BODY_${s.key}`;
+        await sql(`INSERT INTO marketing_private.marketing_templates
+          (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by, created_at, updated_at)
+          VALUES ($1, $2, 'douyin', '分镜', 'general', 'active', '{}'::jsonb, $3, '', 'private', 'demo_marketing', '市场部示例', $4, $4)`,
+        [refId, s.title, refBody, r9Stamp]);
+        for (const [kind, annotation] of [['folded', s.folded], ['raw', s.title]]) {
+          const caseKey = `${s.key}-${kind}-${lineLabel}`;
+          const prefix = `# AI 拆解 · R9 PGlite ${caseKey}${nl}${nl}> 生成方式：旧版${nl}`;
+          const prose = ['R9 紧跟正文第一行', 'R9 紧跟正文第二行', '', '## R9 PGlite 后续分节', 'R9_PGLITE_SECTION_BODY'].join(nl);
+          const rawBody = `${prefix}> 参考模板：${annotation}${nl}${prose}`;
+          const expectedBody = `${prefix}${prose}`;
+          const markers = [refId, refBody, s.title, s.folded, annotation].filter(Boolean);
+          const cleanText = (text, label, withPrefix = false) => {
+            for (const marker of [...markers, ...(withPrefix ? ['参考模板：'] : [])]) {
+              assert.equal(String(text).includes(marker), false, `${caseKey} ${label} 不得出现 ${marker}`);
+            }
+          };
+          const assertView = (item, label) => {
+            assert.ok(item, `${caseKey} ${label} 模板应存在`);
+            assert.equal(item.body_md, expectedBody, `${caseKey} ${label} 正文逐字保留`);
+            const meta = item.structure?.meta || {};
+            assert.equal('referenceTemplateId' in meta, false, `${caseKey} ${label} 不含 referenceTemplateId`);
+            assert.equal('referenceTemplateName' in meta, false, `${caseKey} ${label} 不含 referenceTemplateName`);
+            cleanText(JSON.stringify(item), label, true);
+          };
+          const assertOwner = (item, body, label) => {
+            assert.ok(item, `${caseKey} ${label} 模板应存在`);
+            assert.equal(item.body_md, body, `${caseKey} ${label} 正文逐字保留`);
+            assert.equal(item.structure.meta.referenceTemplateId, refId, `${caseKey} ${label} 保留参考 ID`);
+            assert.equal(item.structure.meta.referenceTemplateName, s.title, `${caseKey} ${label} 保留原 Unicode 参考标题`);
+          };
+          const targetTopicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+            title: `R9 PGlite 目标 ${caseKey}`, source_type: 'manual', platform: 'douyin', business_line: 'general'
+          } });
+          assert.equal(targetTopicRes.status, 200, targetTopicRes.text.slice(0, 200));
+          const targetTopicId = targetTopicRes.body.data.topic.id;
+          const tplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+            name: `AI拆解·R9 PGlite ${caseKey}`, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+            source_asset: `topic:${targetTopicId}`,
+            structure: { breakdown: { hook3s: ['R9 PGlite 钩子'] }, meta: { topicId: targetTopicId, referenceTemplateId: refId, referenceTemplateName: s.title } },
+            body_md: rawBody
+          } });
+          assert.equal(tplRes.status, 200, tplRes.text.slice(0, 240));
+          const tpl = tplRes.body.data.template;
+          assert.equal(tpl.body_md, rawBody, `${caseKey} 归属人写入原正文应原样落库`);
+          const dbRow = () => one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [tpl.id]);
+          assert.equal((await dbRow()).body_md, rawBody);
+          // 读取出口：非归属同事列表 / bootstrap / JSON 与 CSV 导出 / 复用
+          const peerList = await peer.request('/api/marketing/templates');
+          const peerBoot = await peer.request('/api/marketing/bootstrap');
+          const peerExportJson = await peer.request('/api/marketing/export?resource=templates&format=json');
+          const peerExportCsv = await peer.request('/api/marketing/export?resource=templates&format=csv');
+          for (const [label, res] of [['列表', peerList], ['bootstrap', peerBoot], ['JSON 导出', peerExportJson], ['CSV 导出', peerExportCsv]]) {
+            assert.equal(res.status, 200, `${caseKey} 同事${label} ${res.text.slice(0, 160)}`);
+            cleanText(res.text, `同事${label}`);
+          }
+          assertView((peerList.body.data.items || []).find((item) => item.id === tpl.id), '同事列表');
+          assertView((peerBoot.body.data.templates || []).find((item) => item.id === tpl.id), '同事 bootstrap');
+          assertView((peerExportJson.body.items || []).find((item) => item.id === tpl.id), '同事 JSON 导出');
+          const peerReuse = await peer.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+          assert.equal(peerReuse.status, 200, `${caseKey} 同事复用 ${peerReuse.text.slice(0, 160)}`);
+          cleanText(peerReuse.text, '同事复用');
+          assertView(peerReuse.body.data.template, '同事复用');
+          // 归属人/管理员原元数据与正文逐字保留
+          for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+            const listRes = await client.request('/api/marketing/templates');
+            const bootRes = await client.request('/api/marketing/bootstrap');
+            assertOwner((listRes.body.data.items || []).find((item) => item.id === tpl.id), rawBody, `${who}列表`);
+            assertOwner((bootRes.body.data.templates || []).find((item) => item.id === tpl.id), rawBody, `${who}bootstrap`);
+          }
+          // PATCH：仅 {name} / 完整脱敏表单：响应脱敏，库中原正文与元数据逐字保留
+          const rename = await peer.request(`/api/marketing/templates/${encodeURIComponent(tpl.id)}`, { method: 'PATCH', body: { name: `${tpl.name} 改名` } });
+          assert.equal(rename.status, 200, `${caseKey} PATCH {name} ${rename.text.slice(0, 200)}`);
+          cleanText(rename.text, 'PATCH {name} 响应');
+          assertView(rename.body.data.template, 'PATCH {name} 响应');
+          assert.equal((await dbRow()).body_md, rawBody, 'PATCH {name} 后库中原正文逐字保留');
+          const peerForm = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((item) => item.id === tpl.id);
+          assert.equal(peerForm.body_md, expectedBody);
+          const formPatch = await peer.request(`/api/marketing/templates/${encodeURIComponent(tpl.id)}`, { method: 'PATCH', body: {
+            name: `${tpl.name} 表单`, platform: peerForm.platform, format: peerForm.format, business_line: peerForm.business_line,
+            body_md: peerForm.body_md, source_asset: peerForm.source_asset, structure: peerForm.structure, status: peerForm.status
+          } });
+          assert.equal(formPatch.status, 200, `${caseKey} PATCH 完整脱敏表单 ${formPatch.text.slice(0, 200)}`);
+          cleanText(formPatch.text, 'PATCH 完整脱敏表单响应');
+          assertView(formPatch.body.data.template, 'PATCH 完整脱敏表单响应');
+          const afterForm = await dbRow();
+          assert.equal(afterForm.body_md, rawBody, 'PATCH 完整脱敏表单后库中原正文逐字保留');
+          assert.equal(afterForm.structure.meta.referenceTemplateId, refId);
+          assert.equal(afterForm.structure.meta.referenceTemplateName, s.title);
+          // PATCH 实质改写正文：保存新正文并保留隐藏参考元数据
+          const peerForm2 = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((item) => item.id === tpl.id);
+          const editedBody = `${expectedBody}${nl}${nl}## R9 PGlite 同事实质改写${nl}R9_PGLITE_EDIT_KEPT`;
+          const bodyEdit = await peer.request(`/api/marketing/templates/${encodeURIComponent(tpl.id)}`, { method: 'PATCH', body: {
+            name: peerForm2.name, platform: peerForm2.platform, format: peerForm2.format, business_line: peerForm2.business_line,
+            body_md: editedBody, source_asset: peerForm2.source_asset, structure: peerForm2.structure, status: peerForm2.status
+          } });
+          assert.equal(bodyEdit.status, 200, `${caseKey} PATCH 实质改写 ${bodyEdit.text.slice(0, 200)}`);
+          cleanText(bodyEdit.text, 'PATCH 实质改写响应');
+          assert.equal(bodyEdit.body.data.template.body_md, editedBody);
+          const afterEdit = await dbRow();
+          assert.equal(afterEdit.body_md, editedBody);
+          assert.equal(afterEdit.structure.meta.referenceTemplateId, refId);
+          assert.equal(afterEdit.structure.meta.referenceTemplateName, s.title);
+          // POST：同事响应脱敏，归属人/管理员原样
+          const postPayload = {
+            name: `R9 PGlite ${caseKey} POST`, platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+            structure: { hook: 'R9 PGlite POST 结构', meta: { topicId: `mt_r9_pglite_post_${caseKey}`, referenceTemplateId: refId, referenceTemplateName: s.title } },
+            body_md: rawBody
+          };
+          const peerPost = await peer.request('/api/marketing/templates', { method: 'POST', body: postPayload });
+          assert.equal(peerPost.status, 200, `${caseKey} 同事 POST ${peerPost.text.slice(0, 200)}`);
+          cleanText(peerPost.text, '同事 POST 响应');
+          assertView(peerPost.body.data.template, '同事 POST 响应');
+          assert.equal((await one(`SELECT body_md FROM marketing_private.marketing_templates WHERE id = $1`, [peerPost.body.data.template.id]))?.body_md, rawBody);
+          for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+            const posted = await client.request('/api/marketing/templates', { method: 'POST', body: postPayload });
+            assert.equal(posted.status, 200, `${caseKey} ${who} POST ${posted.text.slice(0, 200)}`);
+            assertOwner(posted.body.data.template, rawBody, `${who} POST`);
+          }
+          // 私有拆解主动分享：落库与分享后同事读取逐字保留紧邻正文
+          const shareTopicId = `mt_r9_pglite_share_${caseKey}`;
+          await sql(`INSERT INTO marketing_private.marketing_topics
+            (id, title, source_type, platform, platform_item_id, source_url, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, shared_by, shared_at, business_line, status)
+            VALUES ($1, $2, 'collection', 'douyin', $3, $4, 'demo_marketing', 'private', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', '', NULL, 'general', 'idea')`,
+          [shareTopicId, `R9 PGlite 私有分享 ${caseKey}`, `r9-pglite-share-${caseKey}`, `https://example.com/r9/pglite/share/${caseKey}`]);
+          const shareTplId = `ml_r9_pglite_share_${caseKey}`;
+          await sql(`INSERT INTO marketing_private.marketing_templates
+            (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by)
+            VALUES ($1, $2, 'douyin', '分镜', 'general', 'active', $3::jsonb, $4, $5, 'private', 'demo_marketing', '市场部示例')`,
+          [shareTplId, `AI拆解·R9 PGlite 私有分享 ${caseKey}`, JSON.stringify({ breakdown: { hook3s: ['R9 PGlite 私有钩子'] }, meta: { topicId: shareTopicId, referenceTemplateId: refId, referenceTemplateName: s.title } }), rawBody, `topic:${shareTopicId}`]);
+          const sharedRes = await owner.request(`/api/marketing/topics/${shareTopicId}/share`, { method: 'POST', body: { shared: true } });
+          assert.equal(sharedRes.status, 200, `${caseKey} 分享 ${sharedRes.text.slice(0, 200)}`);
+          assert.equal(sharedRes.body.data.topic.visibility, 'team');
+          const persisted = await one(`SELECT visibility, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [shareTplId]);
+          assert.equal(persisted?.visibility, 'team');
+          assert.equal(persisted?.body_md, expectedBody, `${caseKey} 分享落库完整正文逐字保留`);
+          assert.equal('referenceTemplateId' in (persisted?.structure?.meta || {}), false);
+          assert.equal('referenceTemplateName' in (persisted?.structure?.meta || {}), false);
+          cleanText(persisted?.body_md, '分享落库正文', true);
+          const sharedPeerView = (await peer.request('/api/marketing/templates')).body.data.items.find((item) => item.id === shareTplId);
+          assertView(sharedPeerView, '分享后同事列表');
+          // marketing_save_breakdown 写入边界（meta 标题原 Unicode / meta 缺失仅库名）
+          for (const [saveKind, saveMeta] of [
+            ['meta-name', { referenceTemplateId: refId, referenceTemplateName: s.title }],
+            ['db-name-only', { referenceTemplateId: refId }]
+          ]) {
+            const saveTargetId = `mt_r9_pglite_save_target_${caseKey}_${saveKind}`;
+            await sql(`INSERT INTO marketing_private.marketing_topics
+              (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, business_line, status)
+              VALUES ($1, $2, 'manual', 'douyin', '', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea')`,
+            [saveTargetId, `R9 PGlite save 目标 ${caseKey} ${saveKind}`]);
+            const saveTplId = `ml_ai_r9_pglite_save_${caseKey}_${saveKind}`;
+            const doc = {
+              name: `AI拆解·R9 PGlite save ${caseKey} ${saveKind}`, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+              structure: { breakdown: { hook3s: ['R9 PGlite save 钩子'] }, meta: { topicId: saveTargetId, ...saveMeta } },
+              body_md: rawBody, source_asset: `topic:${saveTargetId}`, updated_by: 'demo_marketing', updated_at: new Date(NOW_MS).toISOString()
+            };
+            const saved = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+              saveTargetId, saveTplId, JSON.stringify(doc), JSON.stringify({ id: 'demo_marketing', role: 'marketing' })
+            ]));
+            const stored = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [saveTplId]);
+            assert.equal(saved?.r?.template?.body_md, expectedBody, `${caseKey} save RPC ${saveKind} 返回正文逐字保留`);
+            assert.equal('referenceTemplateId' in (saved?.r?.template?.structure?.meta || {}), false);
+            assert.equal('referenceTemplateName' in (saved?.r?.template?.structure?.meta || {}), false);
+            assert.equal(stored?.body_md, expectedBody, `${caseKey} save RPC ${saveKind} 落库正文逐字保留`);
+            assert.equal('referenceTemplateId' in (stored?.structure?.meta || {}), false);
+            cleanText(stored?.body_md, `save RPC ${saveKind} 落库正文`, true);
+            assert.equal(stored?.body_md.includes(annotation), false);
+          }
+          check(`r9_01_pglite_http_${caseKey}_all_surfaces_preserve_adjacent_prose`, true, JSON.stringify({ tplId: tpl.id }));
+        }
+      }
+    } finally {
+      await r9Server.close();
+    }
+  }
+
   await db.exec(rollbackSql);
   await db.exec(rollbackSql);
   const leftFns = await one(`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'marketing\\_%'`);

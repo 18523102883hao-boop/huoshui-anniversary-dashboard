@@ -300,9 +300,10 @@ REVOKE ALL ON FUNCTION
   marketing_private.resource_defaults(text)
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
--- 6.0.5 R7-01 / R8-01 / R8-02：参考模板标题标注完整剥离（精确匹配候选标题 + 历史未知标题兜底），仅内部调用
--- R8-02：候选标题同时覆盖 meta 记录标题与参考模板当前数据库标题，各自尝试原始形式（多行/LF/CRLF）与
---        生成侧归一化单行形式（同一 ASCII 空白符集折叠为单空格并 trim），去重后按从长到短匹配；命中即仅删除标注行。
+-- 6.0.5 R7-01 / R8-01 / R8-02 / R9-01：参考模板标题标注完整剥离（精确匹配候选标题 + 历史未知标题兜底），仅内部调用
+-- R8-02 / R9-01：候选标题同时覆盖 meta 记录标题与参考模板当前数据库标题，各自尝试原始形式（多行/LF/CRLF）、
+--        ASCII 空白归一化形式（b9421b5）与完整 ECMAScript Unicode 空白归一化形式（13708b8 及历史生成器，
+--        显式 Unicode 码点字符类而非 locale-dependent \s），去重后按从长到短匹配；命中即仅删除标注行。
 CREATE OR REPLACE FUNCTION marketing_private.strip_reference_annotation_names(p_body text, p_names text[])
 RETURNS text
 LANGUAGE plpgsql
@@ -337,6 +338,11 @@ BEGIN
       IF v_candidate <> '' THEN
         v_candidates := array_append(v_candidates, v_candidate);
       END IF;
+      -- R9-01：显式 Unicode 码点字符类折叠完整 ECMAScript Unicode 空白（U+00A0/U+1680/U+2000–U+200A/U+2028/U+2029/U+202F/U+205F/U+3000/U+FEFF + ASCII）
+      v_candidate := pg_catalog.btrim(pg_catalog.regexp_replace(v_raw, E'[ \t\r\n\f\v\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+', ' ', 'g'), ' ');
+      IF v_candidate <> '' THEN
+        v_candidates := array_append(v_candidates, v_candidate);
+      END IF;
     END LOOP;
   END IF;
   SELECT coalesce(array_agg(c ORDER BY length(c) DESC, c), ARRAY[]::text[])
@@ -358,7 +364,8 @@ BEGIN
   FOR v_index IN 1 .. v_count LOOP
     v_line := v_lines[v_index];
     -- R8-01：CRLF 行先剥离行尾 \r 再判空行/边界，确保 \r\n\r\n 空行与 \n\n 行为一致并立即终止跳过状态
-    v_trimmed := btrim(coalesce(rtrim(v_line, E'\r'), ''), E' \t\f\v');
+    -- R9-01：btrim 字符集对齐完整 ECMAScript Unicode 空白符集（btrim 按字符集匹配，逐码点枚举 U+2000–U+200A），与 JS 兜底行为一致
+    v_trimmed := btrim(coalesce(rtrim(v_line, E'\r'), ''), E' \t\r\n\f\v\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF');
     IF v_skipping THEN
       IF v_trimmed <> ''
          AND v_trimmed !~ '^#{1,6}([[:space:]]|$)'

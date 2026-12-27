@@ -207,6 +207,11 @@ test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧�
   assert.match(sql, /REVOKE ALL ON FUNCTION marketing_private\.strip_reference_annotation\(text, text\)\s+FROM PUBLIC, anon, authenticated, service_role, marketing_bff;/);
   assert.match(sql, /rtrim\(v_line, E'\\r'\)/, 'R8-01：SQL 兜底须先剥离 CRLF 行尾 \\r 再判空行');
   assert.match(sql, /regexp_replace\(coalesce\(v_raw, ''\), E'\[ \\t\\r\\n\\f\\v\]\+', ' ', 'g'\)/, 'R8-02：SQL 须按共享空白符集归一化候选标题');
+  // R9-01：SQL 候选取齐原始、ASCII 折叠与完整 ECMAScript Unicode 空白折叠三类；兜底 btrim 对齐同一字符集
+  assert.match(sql, /pg_catalog\.btrim\(pg_catalog\.regexp_replace\(v_raw, E'\[ \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\]\+', ' ', 'g'\), ' '\)/, 'R9-01：SQL 须以显式 Unicode 码点字符类折叠完整 ECMAScript Unicode 空白候选');
+  assert.match(sql, /v_trimmed := btrim\(coalesce\(rtrim\(v_line, E'\\r'\), ''\), E' \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF'\);/, 'R9-01：SQL 兜底空行 btrim 字符集须对齐完整 ECMAScript Unicode 空白符集');
+  assert.equal((sql.match(/CREATE OR REPLACE FUNCTION marketing_private\./g) || []).length, 4, 'R9-01：隐私迁移私有函数定义保持 4 个（全库 7 个私有函数），不新增额外 SQL 函数');
+  assert.equal((sql.match(/CREATE OR REPLACE FUNCTION public\./g) || []).length, 2, 'R9-01：隐私迁移公开 RPC 定义保持 2 个（全库 11 个 RPC）');
   assert.doesNotMatch(sql, /\^> 参考模板\[：:\]\[\^\\n\]/, '不得残留仅匹配单行的参考标注正则');
   // R5-01：主动分享到 team 时清洗指向私有参考模板的元数据与正文标注
   assert.match(sql, /v_structure := jsonb_set\(v_structure, '\{meta\}', v_meta - 'referenceTemplateId' - 'referenceTemplateName'\);/);

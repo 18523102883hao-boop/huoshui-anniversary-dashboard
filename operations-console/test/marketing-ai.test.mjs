@@ -2257,3 +2257,159 @@ test('R8-02 原始/归一化单行标题：读取/导出/复用/PATCH/POST/分�
     await srv.close();
   }
 });
+
+test('R9-01 Unicode 空白参考标题（旧生成器折叠标注/原始未折叠）：读取/导出/复用/PATCH/POST/分享逐字保留紧邻正文', async () => {
+  let storeRef = null;
+  const srv = await startServer({ wrapMarketingStore: (base) => { storeRef = base; return base; } });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const stamp = '2026-12-26T00:00:00.000Z';
+    const specimens = [
+      { key: 'u3000-inner', title: 'R9甲\u3000乙', folded: 'R9甲 乙', nl: '\n' },
+      { key: 'nbsp-inner', title: 'R9\u00A0NBSP\u00A0参考标题', folded: 'R9 NBSP 参考标题', nl: '\r\n' },
+      { key: 'u3000-edges', title: '\u3000R9 首尾全角\u3000', folded: 'R9 首尾全角', nl: '\n' },
+      { key: 'u2003-u2028', title: 'R9\u2003EM\u2028LS\u2029PS', folded: 'R9 EM LS PS', nl: '\r\n' },
+      { key: 'raw-u3000', title: 'R9原样\u3000未折叠\u3000标题', folded: 'R9原样 未折叠 标题', nl: '\n' },
+      { key: 'raw-nbsp-crlf', title: 'R9原样\u00A0NBSP\u00A0标题', folded: 'R9原样 NBSP 标题', nl: '\r\n' }
+    ];
+    for (const specimen of specimens) {
+      const { key, title, folded, nl } = specimen;
+      assert.equal(normalizeReferenceTitle(title), folded, `${key} 归一化等于旧生成器折叠结果`);
+      const refId = `ml_r9_unit_ref_${key}`;
+      const refBody = `R9-01 私有参考正文哨兵 ${key}`;
+      storeRef._db.templates.push({
+        id: refId, name: title, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+        structure: { hook: 'R9-01 参考结构' }, body_md: refBody, source_asset: '', visibility: 'private',
+        owner_id: 'demo_marketing', updated_by: '市场部示例', created_at: stamp, updated_at: stamp
+      });
+      for (const annotationKind of ['folded', 'raw']) {
+        if (annotationKind === 'raw' && folded === title) continue;
+        const annotation = annotationKind === 'folded' ? folded : title;
+        const caseKey = `${key}-${annotationKind}`;
+        const prefix = `# AI 拆解 · R9-01 ${caseKey}${nl}${nl}> 生成方式：旧版${nl}`;
+        const prose = ['紧跟正文第一行', '紧跟正文第二行', '', '## R9 后续分节', '分节正文'].join(nl);
+        const rawBody = `${prefix}> 参考模板：${annotation}${nl}${prose}`;
+        const expectedBody = `${prefix}${prose}`;
+        const markers = [refId, refBody, title, folded, annotation, '参考模板：'].filter(Boolean);
+        const assertClean = (surface, label) => {
+          for (const marker of markers) assert.equal(String(surface).includes(marker), false, `${caseKey} ${label} 不得出现 ${marker}`);
+        };
+        const topicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+          title: `R9-01 读取目标 ${caseKey}`, source_type: 'manual', platform: 'douyin', business_line: 'general'
+        } });
+        assert.equal(topicRes.status, 200, topicRes.text.slice(0, 200));
+        const topicId = topicRes.body.data.topic.id;
+        const tplId = `ml_r9_unit_tpl_${caseKey}`;
+        const meta = { referenceTemplateId: refId, referenceTemplateName: title };
+        const baseTpl = {
+          id: tplId, name: `AI拆解·R9-01 ${caseKey}`, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+          structure: { breakdown: { hook3s: ['R9-01 钩子'] }, meta: { topicId, ...meta } }, body_md: rawBody,
+          source_asset: `topic:${topicId}`, visibility: 'team', owner_id: 'demo_marketing', updated_by: '市场部示例', created_at: stamp, updated_at: stamp
+        };
+        storeRef._db.templates.push(baseTpl);
+        // 非归属同事：列表 / bootstrap / 导出 / 复用
+        const peerList = await peer.request('/api/marketing/templates');
+        const peerBoot = await peer.request('/api/marketing/bootstrap');
+        const peerExportJson = await peer.request('/api/marketing/export?resource=templates&format=json');
+        const peerExportCsv = await peer.request('/api/marketing/export?resource=templates&format=csv');
+        for (const [label, res] of [['列表', peerList], ['bootstrap', peerBoot], ['JSON 导出', peerExportJson], ['CSV 导出', peerExportCsv]]) {
+          assert.equal(res.status, 200, `${caseKey} 同事${label} ${res.text.slice(0, 160)}`);
+          assertClean(res.text, `同事${label}`);
+        }
+        for (const [label, item] of [
+          ['列表', (peerList.body.data.items || []).find((row) => row.id === tplId)],
+          ['bootstrap', (peerBoot.body.data.templates || []).find((row) => row.id === tplId)],
+          ['JSON 导出', (peerExportJson.body.items || []).find((row) => row.id === tplId)]
+        ]) {
+          assert.ok(item, `${caseKey} 同事${label}应存在`);
+          assert.equal(item.body_md, expectedBody, `${caseKey} 同事${label}逐字保留紧邻正文与后续分节`);
+          assert.equal('referenceTemplateId' in (item.structure?.meta || {}), false);
+          assert.equal('referenceTemplateName' in (item.structure?.meta || {}), false);
+        }
+        const peerReuse = await peer.request(`/api/marketing/topics/${topicId}/ai-breakdown`, { method: 'POST', body: {} });
+        assert.equal(peerReuse.status, 200, `${caseKey} 同事复用 ${peerReuse.text.slice(0, 160)}`);
+        assertClean(peerReuse.text, '同事复用');
+        assert.equal(peerReuse.body.data.template.body_md, expectedBody);
+        // 归属人 / 管理员保留原元数据与正文
+        for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+          const listRes = await client.request('/api/marketing/templates');
+          const bootRes = await client.request('/api/marketing/bootstrap');
+          for (const item of [
+            (listRes.body.data.items || []).find((row) => row.id === tplId),
+            (bootRes.body.data.templates || []).find((row) => row.id === tplId)
+          ]) {
+            assert.equal(item.body_md, rawBody, `${caseKey} ${who} 保留原始正文`);
+            assert.equal(item.structure.meta.referenceTemplateId, refId);
+            assert.equal(item.structure.meta.referenceTemplateName, title);
+          }
+        }
+        assert.equal(storeRef.getTemplate(tplId).body_md, rawBody);
+        // 非归属同事 PATCH {name} / 完整脱敏表单：响应脱敏，库中原正文与元数据逐字保留
+        const rename = await peer.request(`/api/marketing/templates/${encodeURIComponent(tplId)}`, { method: 'PATCH', body: { name: `${baseTpl.name} 改名` } });
+        assert.equal(rename.status, 200, `${caseKey} PATCH {name} ${rename.text.slice(0, 200)}`);
+        assertClean(rename.text, 'PATCH {name} 响应');
+        assert.equal(rename.body.data.template.body_md, expectedBody);
+        assert.equal(storeRef.getTemplate(tplId).body_md, rawBody, `${caseKey} PATCH {name} 后库中原正文逐字保留`);
+        const peerForm = (await peer.request('/api/marketing/bootstrap')).body.data.templates.find((row) => row.id === tplId);
+        assert.equal(peerForm.body_md, expectedBody);
+        const formPatch = await peer.request(`/api/marketing/templates/${encodeURIComponent(tplId)}`, { method: 'PATCH', body: {
+          name: `${baseTpl.name} 表单`, platform: peerForm.platform, format: peerForm.format, business_line: peerForm.business_line,
+          body_md: peerForm.body_md, source_asset: peerForm.source_asset, structure: peerForm.structure, status: peerForm.status
+        } });
+        assert.equal(formPatch.status, 200, `${caseKey} PATCH 表单 ${formPatch.text.slice(0, 200)}`);
+        assertClean(formPatch.text, 'PATCH 完整脱敏表单响应');
+        assert.equal(formPatch.body.data.template.body_md, expectedBody);
+        const afterForm = storeRef.getTemplate(tplId);
+        assert.equal(afterForm.body_md, rawBody, `${caseKey} PATCH 完整脱敏表单后库中原正文逐字保留`);
+        assert.equal(afterForm.structure.meta.referenceTemplateId, refId);
+        assert.equal(afterForm.structure.meta.referenceTemplateName, title);
+        // POST：同事响应脱敏且落库原文，归属人/管理员原样
+        const postPayload = {
+          name: `R9-01 ${caseKey} POST`, platform: 'douyin', format: '口播', business_line: 'general', status: 'active',
+          structure: { hook: 'R9-01 POST 结构', meta: { topicId: `mt_r9_post_${caseKey}`, ...meta } }, body_md: rawBody
+        };
+        const peerPost = await peer.request('/api/marketing/templates', { method: 'POST', body: postPayload });
+        assert.equal(peerPost.status, 200, `${caseKey} 同事 POST ${peerPost.text.slice(0, 200)}`);
+        assertClean(peerPost.text, '同事 POST 响应');
+        assert.equal(peerPost.body.data.template.body_md, expectedBody);
+        assert.equal(storeRef.getTemplate(peerPost.body.data.template.id).body_md, rawBody, `${caseKey} 同事 POST 落库保留原文`);
+        for (const [who, client] of [['归属人', owner], ['管理员', admin]]) {
+          const posted = await client.request('/api/marketing/templates', { method: 'POST', body: postPayload });
+          assert.equal(posted.status, 200, `${caseKey} ${who} POST ${posted.text.slice(0, 200)}`);
+          assert.equal(posted.body.data.template.body_md, rawBody);
+          assert.equal(posted.body.data.template.structure.meta.referenceTemplateId, refId);
+          assert.equal(posted.body.data.template.structure.meta.referenceTemplateName, title);
+        }
+        // 私有拆解主动分享：落库与分享后同事读取逐字保留紧邻正文
+        const shareTopic = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+          title: `R9-01 私有分享目标 ${caseKey}`, source_type: 'collection', platform: 'douyin',
+          platform_item_id: `r9-01-share-${caseKey}`, source_url: `https://example.com/r9/01/${caseKey}`, business_line: 'general'
+        } });
+        assert.equal(shareTopic.status, 200, shareTopic.text.slice(0, 200));
+        const shareTopicId = shareTopic.body.data.topic.id;
+        const shareTplId = `ml_r9_unit_share_${caseKey}`;
+        storeRef._db.templates.push({
+          ...baseTpl, id: shareTplId, name: `AI拆解·R9-01 分享 ${caseKey}`,
+          structure: { breakdown: { hook3s: ['R9-01 分享钩子'] }, meta: { topicId: shareTopicId, ...meta } },
+          body_md: rawBody, source_asset: `topic:${shareTopicId}`, visibility: 'private'
+        });
+        const shared = await owner.request(`/api/marketing/topics/${shareTopicId}/share`, { method: 'POST', body: { shared: true } });
+        assert.equal(shared.status, 200, `${caseKey} 分享 ${shared.text.slice(0, 200)}`);
+        assert.equal(shared.body.data.topic.visibility, 'team');
+        const persisted = storeRef.getTemplate(shareTplId);
+        assert.equal(persisted.visibility, 'team');
+        assert.equal(persisted.body_md, expectedBody, `${caseKey} 分享落库逐字保留紧邻正文`);
+        assert.equal('referenceTemplateId' in persisted.structure.meta, false);
+        assert.equal('referenceTemplateName' in persisted.structure.meta, false);
+        assertClean(persisted.body_md, '分享落库正文');
+        const sharedPeerView = (await peer.request('/api/marketing/templates')).body.data.items.find((row) => row.id === shareTplId);
+        assert.equal(sharedPeerView?.body_md, expectedBody, `${caseKey} 分享后同事视图逐字保留紧邻正文`);
+        assertClean(JSON.stringify(sharedPeerView), '分享后同事视图');
+      }
+    }
+  } finally {
+    await srv.close();
+  }
+});

@@ -529,20 +529,27 @@ function marketingCollectionGet(collection, id) {
   return null;
 }
 
-/* ------------------------------ 参考标题归一化（R8-02，JS 与 SQL 同口径） ------------------------------ */
-/* 与 SQL marketing_private.strip_reference_annotation_names 使用同一 ASCII 空白符集：
- * 空格、制表、换行、回车、换页、垂直制表。连续空白折叠为单空格并 trim 首尾。 */
-const REFERENCE_TITLE_WHITESPACE_RUN = /[ \t\r\n\f\v]+/g;
+/* ------------------------------ 参考标题归一化（R8-02 / R9-01，JS 与 SQL 同口径） ------------------------------ */
+/* ASCII 空白符集（b9421b5 规则）与完整 ECMAScript Unicode 空白符集（\s，兼容 13708b8 及历史生成器）：
+ * 空格、制表、换行、回车、换页、垂直制表；以及 U+00A0 NBSP、U+1680 欧甘空格、U+2000–U+200A 各类空格、
+ * U+2028/U+2029 行分隔符、U+202F 窄不换行空格、U+205F 中等数学空格、U+3000 全角空格、U+FEFF 零宽不换行空格。
+ * 连续空白折叠为单空格并 trim 首尾。 */
+const REFERENCE_TITLE_ASCII_WHITESPACE_RUN = /[ \t\r\n\f\v]+/g;
+const REFERENCE_TITLE_ASCII_WHITESPACE_EDGE = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g;
+const REFERENCE_TITLE_UNICODE_WHITESPACE_RUN = /\s+/g;
+const REFERENCE_TITLE_UNICODE_WHITESPACE_EDGE = /^\s+|\s+$/g;
 
 function trimReferenceTitle(value) {
-  return String(value ?? '')
-    .replace(/^[ \t\r\n\f\v]+/, '')
-    .replace(/[ \t\r\n\f\v]+$/, '');
+  return String(value ?? '').replace(REFERENCE_TITLE_ASCII_WHITESPACE_EDGE, '');
 }
 
-/** 生成侧与脱敏匹配共用的参考标题归一化：同一空白符集折叠为单空格并 trim */
+function trimReferenceTitleUnicode(value) {
+  return String(value ?? '').replace(REFERENCE_TITLE_UNICODE_WHITESPACE_EDGE, '');
+}
+
+/** 生成侧与脱敏匹配共用的参考标题归一化：完整 ECMAScript Unicode 空白折叠为单空格并 trim */
 export function normalizeReferenceTitle(value) {
-  return trimReferenceTitle(String(value ?? '').replace(REFERENCE_TITLE_WHITESPACE_RUN, ' '));
+  return String(value ?? '').replace(REFERENCE_TITLE_UNICODE_WHITESPACE_RUN, ' ').trim();
 }
 
 /** 读取拆解模板 structure.meta 中记录的参考模板元数据（兼容旧版记录） */
@@ -568,7 +575,8 @@ function referenceAnnotationNamePattern(name) {
   return String(name).split(/\r\n|\r|\n/).map(escapeRegExpLiteral).join('(?:\\r\\n|\\r|\\n)');
 }
 
-/** R8-02：原始标题（兼容正文 LF/CRLF 换行）与生成侧归一化单行标题候选，去重后按从长到短匹配 */
+/** R8-02 / R9-01：每项候选名称同时生成原始标题（兼容正文 LF/CRLF 换行）、ASCII 空白归一化标题（b9421b5）
+ *  与完整 ECMAScript Unicode 空白归一化标题（13708b8 及历史生成器），去重后按从长到短匹配，与 SQL 候选集合一致 */
 function referenceAnnotationTitleCandidates(referenceNames) {
   const inputs = (Array.isArray(referenceNames) ? referenceNames : [referenceNames])
     .map(trimReferenceTitle)
@@ -582,6 +590,7 @@ function referenceAnnotationTitleCandidates(referenceNames) {
   };
   for (const name of inputs) {
     add(name);
+    add(trimReferenceTitle(name.replace(REFERENCE_TITLE_ASCII_WHITESPACE_RUN, ' ')));
     add(normalizeReferenceTitle(name));
   }
   return candidates.sort((a, b) => b.length - a.length);
@@ -619,7 +628,8 @@ function stripFallbackReferenceAnnotation(bodyMd) {
   let skipping = false;
   for (const rawLine of bodyMd.split('\n')) {
     // R8-01：判断空行/边界前先剥离行尾 \r，确保 CRLF 空行与 LF 空行行为一致
-    const trimmed = trimReferenceTitle(rawLine);
+    // R9-01：与 SQL 兜底 btrim 对齐完整 ECMAScript Unicode 空白符集（含 U+3000/U+00A0 视觉空行）
+    const trimmed = trimReferenceTitleUnicode(rawLine);
     if (skipping) {
       if (!isReferenceAnnotationBoundary(trimmed)) continue;
       skipping = false;
