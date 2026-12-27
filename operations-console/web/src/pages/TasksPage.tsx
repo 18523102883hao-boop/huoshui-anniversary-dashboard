@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  AlertTriangle, Calendar, Check, CheckCircle2, CheckSquare, Clock, FileCheck2,
+  AlertTriangle, Calendar, Check, CheckCircle2, CheckSquare, Clock, FileCheck2, FileText,
   Inbox, Loader2, Lock, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2, User, Users, XCircle
 } from 'lucide-react';
 import { PageHeader } from '../components/AppLayout';
+import { MeetingNotesSection } from '../components/MeetingNotes';
 import { ModalDialog } from '../components/ModalDialog';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { EmptyState, SkeletonRows } from '../components/Skeleton';
@@ -14,6 +15,7 @@ import { ApiError, tasksApi } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import type {
   DirectorTaskItem, DirectorTasksResponse, ManagerTaskItem, ManagerTasksResponse,
+  MeetingNoteItem, MeetingVisibility,
   TaskAssignee, TaskSourceType, TaskStatus, TasksResponse, TaskVisibility
 } from '../lib/types';
 
@@ -68,23 +70,38 @@ function groupDraftsByMeeting(drafts: DirectorTaskItem[]): DraftGroup[] {
   return [...map.values()];
 }
 
-/** 任务盯办主页面：根据当前登录角色渲染「总监视角」或「经理视角」 */
+/** 任务盯办主页面：根据当前登录角色渲染「总监视角」或「经理视角」（含会议纪要与文稿整场全貌） */
 export function TasksPage() {
   const { user } = useAuth();
+  const toast = useToast();
   const [data, setData] = useState<TasksResponse | null>(null);
+  const [meetings, setMeetings] = useState<MeetingNoteItem[]>([]);
+  const [meetingError, setMeetingError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [togglingMeetingId, setTogglingMeetingId] = useState('');
 
   const load = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
     else setLoading(true);
     try {
-      const result = await tasksApi.list();
-      setData(result);
-      setError('');
-    } catch (requestError) {
-      setError(requestError instanceof ApiError ? requestError.message : '任务盯办数据加载失败');
+      const [tasksResult, meetingsResult] = await Promise.allSettled([
+        tasksApi.list(),
+        tasksApi.meetings()
+      ]);
+      if (tasksResult.status === 'fulfilled') {
+        setData(tasksResult.value);
+        setError('');
+      } else {
+        setError(tasksResult.reason instanceof ApiError ? tasksResult.reason.message : '任务盯办数据加载失败');
+      }
+      if (meetingsResult.status === 'fulfilled') {
+        setMeetings(meetingsResult.value.meetings || []);
+        setMeetingError('');
+      } else {
+        setMeetingError(meetingsResult.reason instanceof ApiError ? meetingsResult.reason.message : '会议纪要加载失败，请稍后重试');
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -93,10 +110,30 @@ export function TasksPage() {
 
   useEffect(() => { void load(false); }, [load]);
 
+  const handleToggleMeetingVisibility = useCallback(async (meeting: MeetingNoteItem, next: MeetingVisibility) => {
+    setTogglingMeetingId(meeting.noteId);
+    const displayedVersion = String(meeting.version || meeting.contentHash || '');
+    try {
+      await tasksApi.setMeetingVisibility(meeting.noteId, next, displayedVersion);
+      toast(next === 'team' ? '已向经理公开该场会议（纪要、章节、逐字稿与白板图同步生效）' : '已撤回为仅总监可见', 'success');
+      await load(true);
+    } catch (requestError) {
+      if (requestError instanceof ApiError && (requestError.status === 409 || requestError.code === 'CONFLICT')) {
+        // 总监查看的版本已过期：仅提示并刷新到最新版本供重新查看确认，绝不自动重试公开
+        toast(requestError.message || '会议内容已更新，请重新查看最新版本后再确认公开', 'error');
+        await load(true);
+        return;
+      }
+      toast(requestError instanceof ApiError ? requestError.message : '切换会议公开范围失败，请稍后重试', 'error');
+    } finally {
+      setTogglingMeetingId('');
+    }
+  }, [load, toast]);
+
   if (loading && !data) {
     return (
       <div className="tasks-page">
-        <PageHeader title="任务盯办" subtitle="正在加载任务数据…" />
+        <PageHeader title="任务盯办" subtitle="正在加载任务与会议纪要数据…" />
         <div className="card"><SkeletonRows rows={6} /></div>
       </div>
     );
@@ -122,10 +159,30 @@ export function TasksPage() {
 
   const focus = new URLSearchParams(window.location.search).get('focus') || '';
   if (user?.role === 'admin' && data?.role === 'admin') {
-    return <DirectorTasksView data={data} refreshing={refreshing} onRefresh={() => void load(true)} focus={focus} />;
+    return (
+      <DirectorTasksView
+        data={data}
+        meetings={meetings}
+        meetingError={meetingError}
+        refreshing={refreshing}
+        onRefresh={() => void load(true)}
+        onToggleMeetingVisibility={(meeting, next) => void handleToggleMeetingVisibility(meeting, next)}
+        togglingMeetingId={togglingMeetingId}
+        focus={focus}
+      />
+    );
   }
   if (data?.role === 'manager') {
-    return <ManagerTasksView data={data} refreshing={refreshing} onRefresh={() => void load(true)} focus={focus} />;
+    return (
+      <ManagerTasksView
+        data={data}
+        meetings={meetings}
+        meetingError={meetingError}
+        refreshing={refreshing}
+        onRefresh={() => void load(true)}
+        focus={focus}
+      />
+    );
   }
   return null;
 }
@@ -135,17 +192,26 @@ export function TasksPage() {
  * ============================================================================ */
 function DirectorTasksView({
   data,
+  meetings,
+  meetingError,
   refreshing,
   onRefresh,
+  onToggleMeetingVisibility,
+  togglingMeetingId,
   focus = ''
 }: {
   data: DirectorTasksResponse;
+  meetings: MeetingNoteItem[];
+  meetingError: string;
   refreshing: boolean;
   onRefresh: () => void;
+  onToggleMeetingVisibility: (meeting: MeetingNoteItem, next: MeetingVisibility) => void;
+  togglingMeetingId: string;
   focus?: string;
 }) {
   const toast = useToast();
   const [filter, setFilter] = useState<DirectorFilter>(() => (focus === 'overdue' ? 'overdue' : focus === 'done' ? 'done' : 'all'));
+  const [meetingFilter, setMeetingFilter] = useState<'all' | 'team' | 'director_only'>('all');
   useEffect(() => {
     if (!focus) return undefined;
     const selector = focus === 'drafts'
@@ -328,6 +394,43 @@ function DirectorTasksView({
           </div>
         </section>
       ) : null}
+
+      {/* 会议纪要与文稿：所有新同步默认仅总监可见，分类仅作提示；总监逐场公开/撤回覆盖纪要、章节、逐字稿与白板图 */}
+      <MeetingNotesSection
+        mode="director"
+        meetings={meetings}
+        filter={meetingFilter}
+        onFilterChange={setMeetingFilter}
+        onToggleVisibility={onToggleMeetingVisibility}
+        togglingNoteId={togglingMeetingId}
+        error={meetingError}
+        renderLinked={(meeting) => {
+          const linked = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId);
+          return (
+            <div className="meeting-linked-tasks" data-testid="meeting-linked-tasks">
+              <div className="meeting-subblock-title">本场关联任务草稿与下发（{linked.length}）</div>
+              {linked.length === 0 ? (
+                <div className="caption">本场暂无关联任务草稿。</div>
+              ) : (
+                <div className="meeting-linked-list">
+                  {linked.map((task) => (
+                    <div key={task.id} className="meeting-linked-item" data-testid="meeting-linked-task-card">
+                      <span className={`badge ${STATUS_META[task.status].cls}`}>{STATUS_META[task.status].text}</span>
+                      <span className="meeting-linked-title">{task.title}</span>
+                      <span className="caption">{task.assigneeName || '待指定责任人'}</span>
+                      {task.status === 'draft' ? (
+                        <button type="button" className="btn btn-soft tasks-btn-sm" onClick={() => setDraftTarget(task)}>
+                          <Pencil size={13} />审定 / 拆单
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }}
+      />
 
       {/* 待下发草稿箱：按来源会议分组 */}
       <section className="card tasks-section" aria-label="待下发草稿区">
@@ -712,19 +815,25 @@ function DirectorTasksView({
  * ============================================================================ */
 function ManagerTasksView({
   data,
+  meetings,
+  meetingError,
   refreshing,
   onRefresh,
   focus = ''
 }: {
   data: ManagerTasksResponse;
+  meetings: MeetingNoteItem[];
+  meetingError: string;
   refreshing: boolean;
   onRefresh: () => void;
   focus?: string;
 }) {
+  const { user } = useAuth();
   const [filter, setFilter] = useState<ManagerFilter>(() => (
     ['my_open', 'team', 'pending_review', 'done'].includes(focus) ? focus as ManagerFilter : 'my_open'
   ));
   const [submitTarget, setSubmitTarget] = useState<ManagerTaskItem | null>(null);
+  const isMarketingViewer = user?.role === 'marketing';
 
   const filterItems = useMemo(() => ([
     { value: 'my_open' as const, label: '我的待办', count: data.tasks.filter((t) => t.isMine && t.status === 'open').length },
@@ -752,7 +861,9 @@ function ManagerTasksView({
     <div className="tasks-page">
       <PageHeader
         title="任务盯办"
-        subtitle="推进指派给我的重点事项并提交可核查成果，同步掌握团队公开协作进度"
+        subtitle={isMarketingViewer
+          ? '查看总监已公开的整场会议纪要与文稿，推进指派给我的重点事项并提交可核查成果'
+          : '查看总监已公开的每日会议纪要与文稿，推进指派给我的重点事项并提交可核查成果'}
         actions={
           <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={refreshing}>
             <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />刷新
@@ -781,6 +892,39 @@ function ManagerTasksView({
           tone={data.counts.myPendingReview > 0 ? 'warning' : undefined}
         />
       </section>
+
+      {/* 每日会议纪要与文稿：按会议时间倒序展示已公开（visibility='team'）的整场会议；不泄露任何草稿或 director_only */}
+      <MeetingNotesSection
+        mode="manager"
+        meetings={meetings}
+        error={meetingError}
+        renderLinked={(meeting) => {
+          const mine = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId && task.isMine);
+          return (
+            <div className="meeting-linked-tasks" data-testid="meeting-linked-tasks">
+              <div className="meeting-subblock-title">本场下发给我的执行任务</div>
+              {mine.length === 0 ? (
+                <div className="caption meeting-no-task" data-testid="meeting-no-assigned-tasks">本场暂无下发给本人的专项任务</div>
+              ) : (
+                <div className="meeting-linked-list">
+                  {mine.map((task) => (
+                    <div key={task.id} className="meeting-linked-item" data-testid="meeting-my-task-card">
+                      <span className={`badge ${STATUS_META[task.status].cls}`}>{STATUS_META[task.status].text}</span>
+                      <span className="meeting-linked-title">{task.title}</span>
+                      <span className="caption"><Calendar size={12} /> 截止 {task.dueDate || '未设'}</span>
+                      {task.status === 'open' ? (
+                        <button type="button" className="btn btn-primary tasks-btn-sm" onClick={() => setSubmitTarget(task)}>
+                          <Send size={13} />提交完成
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }}
+      />
 
       {/* 任务列表 */}
       <section className="card tasks-section" aria-label="经理任务列表">
@@ -817,6 +961,18 @@ function ManagerTasksView({
                       <div className="tasks-meta-row">
                         <span className="tasks-meta-item"><User size={13} />负责人：{task.assigneeName || '—'}</span>
                         <span className="tasks-meta-item"><Calendar size={13} />截止 {task.dueDate || '未设'}</span>
+                        {task.sourceNoteId && meetings.some((meeting) => meeting.noteId === task.sourceNoteId) ? (
+                          <button
+                            type="button"
+                            className="btn btn-soft tasks-btn-sm meeting-jump-btn"
+                            data-testid="task-jump-to-meeting"
+                            onClick={() => {
+                              document.getElementById(`meeting-${task.sourceNoteId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                          >
+                            <FileText size={13} />查看来源会议纪要
+                          </button>
+                        ) : null}
                       </div>
                     </div>
 
@@ -919,12 +1075,12 @@ function TaskFormModal({
   }, [open, task]);
 
   const assigneeById = useMemo(() => new Map(assignees.map((a) => [a.userId, a])), [assignees]);
-  const hasManagerSelected = selectedIds.some((id) => assigneeById.get(id)?.role === 'manager');
+  const hasRestrictedAssigneeSelected = selectedIds.some((id) => assigneeById.get(id)?.role !== 'admin');
 
   function toggleAssignee(userId: string) {
     const person = assigneeById.get(userId);
     if (!person) return;
-    if (visibility === 'director_only' && person.role === 'manager') return;
+    if (visibility === 'director_only' && person.role !== 'admin') return;
     if (!allowMulti) {
       setSelectedIds((prev) => (prev[0] === userId ? [] : [userId]));
       return;
@@ -935,14 +1091,14 @@ function TaskFormModal({
   function handleVisibilityChange(next: TaskVisibility) {
     setVisibility(next);
     if (next === 'director_only') {
-      // 仅总监可见不可指派给经理，自动移除已选经理并优先保留总监
-      setSelectedIds((prev) => prev.filter((id) => assigneeById.get(id)?.role !== 'manager'));
+      // 仅总监可见不可指派给经理或市场部负责人，自动移除并优先保留总监
+      setSelectedIds((prev) => prev.filter((id) => assigneeById.get(id)?.role === 'admin'));
     }
   }
 
   const trimmedTitle = title.trim();
-  const canPublish = trimmedTitle.length >= 1 && trimmedTitle.length <= 160 && selectedIds.length > 0 && !(visibility === 'director_only' && hasManagerSelected);
-  const canSaveDraft = trimmedTitle.length >= 1 && trimmedTitle.length <= 160 && selectedIds.length <= 1 && !(visibility === 'director_only' && hasManagerSelected);
+  const canPublish = trimmedTitle.length >= 1 && trimmedTitle.length <= 160 && selectedIds.length > 0 && !(visibility === 'director_only' && hasRestrictedAssigneeSelected);
+  const canSaveDraft = trimmedTitle.length >= 1 && trimmedTitle.length <= 160 && selectedIds.length <= 1 && !(visibility === 'director_only' && hasRestrictedAssigneeSelected);
 
   async function handleSubmit(intent: 'open' | 'draft' | 'update') {
     setSubmitting(true);
@@ -1149,7 +1305,7 @@ function TaskFormModal({
         <div className="tasks-assignee-chips">
           {assignees.map((person) => {
             const selected = selectedIds.includes(person.userId);
-            const disabled = visibility === 'director_only' && person.role === 'manager';
+            const disabled = visibility === 'director_only' && person.role !== 'admin';
             return (
               <button
                 key={person.userId}
@@ -1161,13 +1317,13 @@ function TaskFormModal({
               >
                 {selected ? <Check size={14} /> : <User size={14} />}
                 <span>{person.name}</span>
-                <span className="caption">({person.role === 'admin' ? '总监' : '经理'})</span>
+                <span className="caption">({person.role === 'admin' ? '总监' : person.role === 'marketing' ? '市场部负责人' : '经理'})</span>
               </button>
             );
           })}
         </div>
         {visibility === 'director_only' ? (
-          <div className="caption" style={{ marginTop: 8 }}>「仅总监可见」的私密事项禁止指派给经理。</div>
+          <div className="caption" style={{ marginTop: 8 }}>「仅总监可见」的私密事项禁止指派给经理或市场部负责人。</div>
         ) : null}
         {allowMulti && selectedIds.length > 1 ? (
           <div className="tasks-info-note" style={{ marginTop: 10 }}>

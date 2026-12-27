@@ -12,6 +12,7 @@ export interface AuthUser {
   phoneMask: string;
   isDefaultPassword: boolean;
   accountRole?: string;
+  tasksViewer?: boolean;
   capabilities?: { crmPool: boolean; assessment: boolean; report?: boolean };
 }
 
@@ -240,7 +241,7 @@ export type TaskSourceType = 'getnote' | 'local_whisper' | 'manual' | 'chat';
 export interface TaskAssignee {
   userId: string;
   name: string;
-  role: 'admin' | 'manager';
+  role: 'admin' | 'manager' | 'marketing';
 }
 
 export interface DirectorTaskItem {
@@ -283,6 +284,7 @@ export interface ManagerTaskItem {
   isMine: boolean;
   isOverdue: boolean;
   sourceType: TaskSourceType;
+  sourceNoteId?: string | null;
   sourceTitle: string;
   submitNote: string;
   evidence: string;
@@ -323,6 +325,108 @@ export interface ManagerTasksResponse {
 }
 
 export type TasksResponse = DirectorTasksResponse | ManagerTasksResponse;
+
+/* ------------------------------ 会议纪要与白板配图 ------------------------------ */
+export type MeetingVisibility = 'team' | 'director_only';
+export type MeetingTriageStatus = 'auto_team' | 'sensitive' | 'external' | 'unclear';
+
+export interface MeetingNoteAssetMeta {
+  assetId: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  byteSize: number;
+  altText: string;
+  sortOrder: number;
+  url: string;
+}
+
+export interface MeetingRecordingInfo {
+  recordedAtText?: string;
+  durationText?: string;
+  participantsText?: string;
+  contentTypeText?: string;
+}
+
+export interface MeetingChapter {
+  startMs: number;
+  timeText: string;
+  title: string;
+}
+
+export interface MeetingQuote {
+  text: string;
+  tag: string;
+}
+
+export interface MeetingTaskStats {
+  myOpen: number;
+  myPendingReview: number;
+  myDone: number;
+  teamOpen: number;
+  teamTotal: number;
+}
+
+export interface MeetingNoteItem {
+  noteId: string;
+  title: string;
+  noteUrl: string;
+  noteType: string;
+  recordedAt: string | null;
+  durationSeconds: number | null;
+  durationText: string;
+  participantsText: string;
+  contentTypeText: string;
+  recordingInfo: MeetingRecordingInfo;
+  summaryMd: string;
+  transcriptChars: number;
+  transcriptAvailable: boolean;
+  chapters: MeetingChapter[];
+  quotes: MeetingQuote[];
+  visibility: MeetingVisibility;
+  version?: string;
+  contentHash?: string;
+  triageStatus?: MeetingTriageStatus;
+  triageReason?: string;
+  visibilityLockedByDirector?: boolean;
+  visibilityLockedAt?: string | null;
+  sourceUpdatedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  assets: MeetingNoteAssetMeta[];
+  taskStats?: MeetingTaskStats;
+}
+
+export interface MeetingNoteDetail extends MeetingNoteItem {
+  transcriptText: string;
+}
+
+export interface MeetingCounts {
+  all: number;
+  team: number;
+  director_only: number;
+}
+
+export interface MeetingsResponse {
+  role: 'admin' | 'manager';
+  today: string;
+  actorId?: string;
+  counts: MeetingCounts | { team: number };
+  meetings: MeetingNoteItem[];
+}
+
+export interface MeetingDetailResponse {
+  role: 'admin' | 'manager';
+  meeting: MeetingNoteDetail;
+}
+
+export interface MeetingVisibilityResult {
+  ok: boolean;
+  noteId: string;
+  visibility: MeetingVisibility;
+  visibilityLockedByDirector: boolean;
+  updatedAt: string;
+  version?: string;
+  contentHash?: string;
+}
 
 export interface TaskMutateResult {
   ok: boolean;

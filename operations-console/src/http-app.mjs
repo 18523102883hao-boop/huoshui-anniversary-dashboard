@@ -14,7 +14,8 @@ import {
   canUseBusinessModules, canManageCoaches, canUsePerformanceBoard, isVenueManagerActor, isAdminActor,
   resolveWebRole, mustChangePasswordBeforeUse, canUseMarketingCenter, canAccessSocialMediaConsole, canEditMarketingLibrary,
   resolveManagerDepartment, parseManagerDepartments, departmentLabel, isMarketingActor,
-  canAccessCrmPool, canAccessAssessment, canAccessReport, isManagerActor
+  canAccessCrmPool, canAccessAssessment, canAccessReport, isManagerActor,
+  parseTasksViewerPhones, isTasksViewerActor, canAccessTasks, resolveTaskActorId
 } from './rbac-core.mjs';
 import { createMarketingStore } from './marketing-store.mjs';
 import {
@@ -61,6 +62,10 @@ import {
   validateCreateTaskPayload, validateDirectorPatchPayload, validateManagerSubmitPayload,
   validateReviewTaskPayload, validateTaskId
 } from './tasks-core.mjs';
+import {
+  validateMeetingNoteId, validateMeetingAssetId, validateMeetingFilter, validateMeetingLimit,
+  validateMeetingVisibilityPayload, decodeMeetingAsset
+} from './meeting-notes-core.mjs';
 import {
   ADVISOR_BRIEF_KINDS, ADVISOR_LIMITS, buildAdvisorFactPack,
   validateAskPayload, validateBriefPut, validateBridgeSignature, validateEffectObservation, validateJobId
@@ -132,6 +137,20 @@ function perfFailText(response, status, text) {
   return response.end(text);
 }
 function badRequest(message, field) { return new StoreError('INVALID_INPUT', message, 400, field); }
+/** 会议白板配图二进制输出：强制 nosniff / default-src 'none' / 仅私有缓存，杜绝匿名外链与 MIME 嗅探 */
+function writeMeetingAsset(response, asset) {
+  const { buffer, mimeType } = decodeMeetingAsset(asset);
+  response.writeHead(200, {
+    'Content-Type': mimeType,
+    'Content-Length': String(buffer.length),
+    'Cache-Control': 'private, max-age=86400',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'",
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Referrer-Policy': 'no-referrer'
+  });
+  return response.end(buffer);
+}
 
 /**
  * 创建网页中枢的 HTTP 处理器。
@@ -143,6 +162,8 @@ export function createHandler({ store, initError = null, config = {} }) {
   const adminPhones = new Set((config.adminPhones || []).map(normalizePhone).filter(Boolean));
   const managerPhones = new Set((config.managerPhones || []).map(normalizePhone).filter(Boolean));
   const marketingPhones = new Set((config.marketingPhones || []).map(normalizePhone).filter(Boolean));
+  // 任务盯办白名单（WEB_TASKS_VIEWER_PHONES）：仅对命中手机号的市场部负责人放行，绝不对全部 marketing 放开
+  const tasksViewerPhones = parseTasksViewerPhones(config.tasksViewerPhones || []);
   const managerDepartments = parseManagerDepartments(config.managerDepartments || []);
   const crmStaffDepartments = parseCrmStaffDepartments(config.crmStaffDepartments || '');
   const crmStaffDirectory = normalizeCrmStaffDirectory(config.crmStaffDirectory || []);
@@ -546,16 +567,16 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     return actor;
   }
-  /** 任务盯办仅总监与经理可用（教练一律 403；经理初始密码须先改密） */
+  /** 任务盯办仅总监、经理与命中 WEB_TASKS_VIEWER_PHONES 的市场部负责人可用（教练与其余市场部一律 403；首登须先改密） */
   async function resolveTasksActor(request, response) {
     const actor = await resolveActor(request, response, { fresh: true });
-    if (!canUsePerformanceBoard(actor)) {
+    if (!canAccessTasks(actor, tasksViewerPhones)) {
       throw new StoreError('FORBIDDEN', '当前账号无权访问任务盯办', 403);
     }
     if (mustChangePasswordBeforeUse(actor)) {
       throw new StoreError('PASSWORD_CHANGE_REQUIRED', '首次登录请先修改初始密码', 403);
     }
-    return actor;
+    return { ...actor, tasksViewer: true, taskActorId: resolveTaskActorId(actor) };
   }
   /** 营销增长中心：总监/经理/市场部同事可用，教练一律 403；市场部同事同样强制首改密码 */
   async function resolveMarketingActor(request, response, options = {}) {
@@ -789,6 +810,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       departmentLabel: actor.departmentLabel || departmentLabel(actor.department || 'general'),
       phoneMask: actor.phoneMask, isDefaultPassword: actor.isDefaultPassword,
       accountRole: actor.accountRole || actor.role || '',
+      tasksViewer: isTasksViewerActor(actor, tasksViewerPhones),
       capabilities: {
         crmPool: canAccessCrmPool(actor),
         assessment: canAccessAssessment(actor),
@@ -3342,9 +3364,12 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const route = pathname.replace(/\/$/, '');
     const directorOnlyShell = route === '/manager-reports' || route.startsWith('/manager-reports/');
-    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tasks' || route === '/tv-control' || route === '/marketing' || route === '/crm-pool';
+    const tasksShell = route === '/tasks';
+    const protectedShell = route === '/performance' || route === '/social-media' || route === '/tv-control' || route === '/marketing' || route === '/crm-pool';
     if (directorOnlyShell) {
       await resolveDirectorActor(request, response);
+    } else if (tasksShell) {
+      await resolveTasksActor(request, response);
     } else if (route === '/social-media') {
       await resolveSocialMediaActor(request, response);
     } else if (route === '/crm-pool') {
@@ -3959,7 +3984,51 @@ export function createHandler({ store, initError = null, config = {} }) {
         throw new StoreError('NOT_FOUND', '接口不存在', 404);
       }
 
-      // 任务盯办：全部强制会话鉴权，教练一律 403，经理严格以服务端 actor.id 为准
+      // 任务盯办 · 会议纪要与白板配图（总监/经理/白名单市场部；教练与其余市场部一律 403）
+      if (path === '/api/tasks/meetings' && method === 'GET') {
+        const actor = await resolveTasksActor(request, response);
+        const upstream = requireTasksUpstream();
+        if (isAdminActor(actor)) {
+          const filter = validateMeetingFilter(url.searchParams.get('filter'));
+          const data = await upstream.directorMeetingsList(filter);
+          return ok(response, { role: 'admin', ...data });
+        }
+        const limit = validateMeetingLimit(url.searchParams.get('limit'));
+        const data = await upstream.managerMeetingsList(actor, limit);
+        return ok(response, { role: 'manager', ...data });
+      }
+      const meetingAssetMatch = path.match(/^\/api\/tasks\/meetings\/([^/]+)\/assets\/([^/]+)$/);
+      if (meetingAssetMatch && method === 'GET') {
+        const actor = await resolveTasksActor(request, response);
+        const noteId = validateMeetingNoteId(decodeURIComponent(meetingAssetMatch[1]));
+        const assetId = validateMeetingAssetId(decodeURIComponent(meetingAssetMatch[2]));
+        const upstream = requireTasksUpstream();
+        const asset = isAdminActor(actor)
+          ? await upstream.directorMeetingAsset(noteId, assetId)
+          : await upstream.managerMeetingAsset(noteId, assetId);
+        return writeMeetingAsset(response, asset);
+      }
+      const meetingDetailMatch = path.match(/^\/api\/tasks\/meetings\/([^/]+)$/);
+      if (meetingDetailMatch && method === 'GET') {
+        const actor = await resolveTasksActor(request, response);
+        const noteId = validateMeetingNoteId(decodeURIComponent(meetingDetailMatch[1]));
+        const upstream = requireTasksUpstream();
+        if (isAdminActor(actor)) {
+          const data = await upstream.directorMeetingDetail(noteId);
+          return ok(response, { role: 'admin', meeting: data });
+        }
+        const data = await upstream.managerMeetingDetail(noteId, actor);
+        return ok(response, { role: 'manager', meeting: data });
+      }
+      if (meetingDetailMatch && method === 'PATCH') {
+        const actor = await resolveTasksActor(request, response);
+        if (!isAdminActor(actor)) throw new StoreError('FORBIDDEN', '只有总监可以切换会议公开范围', 403);
+        const validated = validateMeetingVisibilityPayload(decodeURIComponent(meetingDetailMatch[1]), await body(request));
+        const data = await requireTasksUpstream().directorMeetingMutate(validated.action, validated.payload);
+        return ok(response, data);
+      }
+
+      // 任务盯办：全部强制会话鉴权，教练与未授权市场部一律 403，经理严格以服务端 actor.id 为准
       if (path === '/api/tasks' && method === 'GET') {
         const actor = await resolveTasksActor(request, response);
         return ok(response, await requireTasksUpstream().listForActor(actor));

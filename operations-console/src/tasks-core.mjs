@@ -292,6 +292,9 @@ export function mapTasksRpcError(errorBody, httpStatus = 500) {
     return new StoreError('CONSTRAINT_VIOLATION', '任务数据不符合业务约束，请检查后重试', 400);
   }
 
+  if (code === '40001') {
+    return new StoreError('CONFLICT', isSafeChineseMessage(rawMessage) ? rawMessage : '会议内容已更新，请重新查看并确认后再公开', 409, 'version');
+  }
   if (code === '22023') {
     return new StoreError('INVALID_INPUT', isSafeChineseMessage(rawMessage) ? rawMessage : '任务参数不符合要求', 400);
   }

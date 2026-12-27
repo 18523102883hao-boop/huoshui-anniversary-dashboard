@@ -5,7 +5,14 @@ const RPC = Object.freeze({
   directorList: 'assessment_director_tasks_list',
   directorMutate: 'assessment_director_task_mutate',
   managerList: 'assessment_manager_tasks_list',
-  managerSubmit: 'assessment_manager_task_submit'
+  managerSubmit: 'assessment_manager_task_submit',
+  directorMeetingsList: 'assessment_director_meetings_list',
+  directorMeetingDetail: 'assessment_director_meeting_detail',
+  directorMeetingMutate: 'assessment_director_meeting_mutate',
+  directorMeetingAsset: 'assessment_director_meeting_asset_get',
+  managerMeetingsList: 'assessment_manager_meetings_list',
+  managerMeetingDetail: 'assessment_manager_meeting_detail',
+  managerMeetingAsset: 'assessment_manager_meeting_asset_get'
 });
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -79,13 +86,25 @@ export function createTasksUpstream({ baseUrl, apiKey, tokens, fetchImpl = globa
     }
   }
 
+  function isDirectorActor(actor) {
+    return Boolean(actor) && (actor.isAdmin || actor.role === 'admin');
+  }
+
+  function isManagerViewActor(actor) {
+    return Boolean(actor) && (actor.role === 'manager' || actor.isManager === true || actor.tasksViewer === true);
+  }
+
+  function managerActorId(actor) {
+    return String(actor?.taskActorId || actor?.id || '');
+  }
+
   async function listForActor(actor) {
-    if (actor?.isAdmin || actor?.role === 'admin') {
+    if (isDirectorActor(actor)) {
       const data = await callRpc(RPC.directorList, 'director', {});
       return { role: 'admin', ...data };
     }
-    if (actor?.role === 'manager' || actor?.isManager === true) {
-      const data = await callRpc(RPC.managerList, 'manager', { p_actor_id: String(actor.id) });
+    if (isManagerViewActor(actor)) {
+      const data = await callRpc(RPC.managerList, 'manager', { p_actor_id: managerActorId(actor) });
       return { role: 'manager', ...data };
     }
     throw new StoreError('FORBIDDEN', '当前账号无权访问任务盯办', 403);
@@ -101,11 +120,60 @@ export function createTasksUpstream({ baseUrl, apiKey, tokens, fetchImpl = globa
   async function submitManager(taskId, actor, payload) {
     return callRpc(RPC.managerSubmit, 'manager', {
       p_task_id: taskId,
-      p_actor_id: String(actor.id),
+      p_actor_id: managerActorId(actor),
       p_submit_note: payload.submitNote,
       p_evidence: payload.evidence
     });
   }
 
-  return { listForActor, mutateDirector, submitManager };
+  /* ------------------------- 会议纪要与白板配图（复用既有三把最小权限令牌） ------------------------- */
+
+  async function directorMeetingsList(filter = 'all') {
+    return callRpc(RPC.directorMeetingsList, 'director', { p_filter: String(filter || 'all') });
+  }
+
+  async function directorMeetingDetail(noteId) {
+    return callRpc(RPC.directorMeetingDetail, 'director', { p_note_id: String(noteId) });
+  }
+
+  async function directorMeetingMutate(action, payload) {
+    return callRpc(RPC.directorMeetingMutate, 'director', {
+      p_action: action,
+      p_payload: payload ?? {}
+    });
+  }
+
+  async function directorMeetingAsset(noteId, assetId) {
+    return callRpc(RPC.directorMeetingAsset, 'director', {
+      p_note_id: String(noteId),
+      p_asset_id: String(assetId)
+    });
+  }
+
+  async function managerMeetingsList(actor, limit = 30) {
+    return callRpc(RPC.managerMeetingsList, 'manager', {
+      p_actor_id: managerActorId(actor),
+      p_limit: Number(limit) || 30
+    });
+  }
+
+  async function managerMeetingDetail(noteId, actor) {
+    return callRpc(RPC.managerMeetingDetail, 'manager', {
+      p_note_id: String(noteId),
+      p_actor_id: managerActorId(actor)
+    });
+  }
+
+  async function managerMeetingAsset(noteId, assetId) {
+    return callRpc(RPC.managerMeetingAsset, 'manager', {
+      p_note_id: String(noteId),
+      p_asset_id: String(assetId)
+    });
+  }
+
+  return {
+    listForActor, mutateDirector, submitManager,
+    directorMeetingsList, directorMeetingDetail, directorMeetingMutate, directorMeetingAsset,
+    managerMeetingsList, managerMeetingDetail, managerMeetingAsset
+  };
 }

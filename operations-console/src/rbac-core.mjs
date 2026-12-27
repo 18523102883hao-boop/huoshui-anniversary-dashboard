@@ -203,6 +203,55 @@ export function canUsePerformanceBoard(actor) {
   return isAdminActor(actor) || isManagerActor(actor);
 }
 
+/**
+ * 解析任务盯办白名单手机号（WEB_TASKS_VIEWER_PHONES）：
+ * 仅用于在既有 marketing 角色中额外放行指定市场部负责人（如冉梦婷）查看团队会议纪要并提交指派给本人的任务；
+ * 绝不对全部 marketing 角色放开，代码中不硬编码任何手机号，仅来自部署环境变量。
+ */
+export function parseTasksViewerPhones(raw) {
+  const phones = new Set();
+  const items = raw instanceof Set ? [...raw] : (Array.isArray(raw) ? raw : String(raw ?? '').split(','));
+  for (const item of items) {
+    const phone = normalizePhone(item);
+    if (phone && /^\d{6,15}$/.test(phone)) phones.add(phone);
+  }
+  return phones;
+}
+
+/**
+ * 是否具备任务盯办与团队会议纪要访问权：
+ * - 总监（admin）与两位经理（manager）沿用既有权限；
+ * - 仅当 marketing 账号手机号命中 WEB_TASKS_VIEWER_PHONES 白名单时才放行（未配置时失败关闭）；
+ * - coach / 顾问 / 未命中白名单的 marketing 一律拒绝。
+ */
+export function isTasksViewerActor(actor, viewerPhones = null) {
+  if (!actor) return false;
+  if (isAdminActor(actor) || isManagerActor(actor)) return true;
+  if (!isMarketingActor(actor)) return false;
+  const allowed = viewerPhones instanceof Set ? viewerPhones : parseTasksViewerPhones(viewerPhones);
+  if (!allowed.size) return false;
+  const phone = normalizePhone(actor.phone || '');
+  return Boolean(phone && allowed.has(phone));
+}
+
+/** 任务盯办（含会议纪要与配图）访问能力：总监 + 经理 + 白名单市场部负责人 */
+export function canAccessTasks(actor, viewerPhones = null) {
+  return isTasksViewerActor(actor, viewerPhones);
+}
+
+/**
+ * 白名单市场部负责人在任务/会议 RPC 中使用的受控责任人档案 ID：
+ * 与 sql/20261227_tasks_meeting_notes.sql 在 assessment_private.task_assignees 种子的市场部负责人行一致，
+ * 避免依赖 CloudBase 用户 ID 命名；仅对已通过 WEB_TASKS_VIEWER_PHONES 鉴权的 marketing 账号生效。
+ */
+export const TASKS_MARKETING_VIEWER_ID = 'marketing_ranmengting';
+
+/** 解析任务/会议 RPC 的 p_actor_id：白名单市场部负责人映射到受控责任人档案，其余角色沿用登录账号 ID */
+export function resolveTaskActorId(actor) {
+  if (isMarketingActor(actor)) return TASKS_MARKETING_VIEWER_ID;
+  return String(actor?.id ?? '');
+}
+
 /** 经理与市场部同事使用初始密码时必须先改密（强制首改），馆长/教练保持原有体验 */
 export function mustChangePasswordBeforeUse(actor) {
   return (isManagerActor(actor) || isMarketingActor(actor)) && actor?.isDefaultPassword === true;

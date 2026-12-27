@@ -13,6 +13,7 @@
     "pretest": "npm run build:web",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "npm run build:web && playwright test --config e2e/playwright.config.ts",
+    "test:e2e:meeting-notes": "npm run build:web && playwright test --config e2e/meeting-notes.playwright.config.ts",
     "test:split": "playwright test --config e2e/split.playwright.config.ts",
     "package": "bash deploy/build-release.sh",
     "start:synthetic": "node scripts/split-local.mjs"
