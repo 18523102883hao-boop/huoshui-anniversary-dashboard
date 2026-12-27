@@ -15,3 +15,9 @@
 - 新增 `marketing` 角色白名单 `WEB_MARKETING_PHONES` 与经理部门映射 `WEB_MANAGER_DEPARTMENTS`（`<手机号>=huiji|yongxun|general`）；低粉高赞硬门禁（缺粉丝/约数→待核永不判低粉）、六维评分（圆桌权重待对齐）、服务端行级切片、CSV/JSON 导出。
 - 持久化（S7 P2 上线准备，未部署）：`MARKETING_STORE_MODE=postgrest` + 独立令牌 `MARKETING_UPSTREAM_TOKEN`（JWT `role=marketing_bff`）经 Supabase/PostgREST 最小权限 RPC 持久化 8 类营销表；缺配置失败关闭不回退内存；迁移草案 `sql/20261223_marketing_pilot_schema.sql`（`marketing_private` schema、`marketing_bff` 仅 9 个 RPC、RLS 默认 deny、未执行）与回滚 `deploy/marketing-rollback.sql`；上线/备份/回滚/停用清单见 `docs/S7-MARKETING-LAUNCH.md`。
 - 隔离预览（合成数据，内存 store）：`npm run build:web && node scripts/mock-server.mjs 45882`，访问 `http://127.0.0.1:45882/assessment/`；合成市场部账号 `13800000006 / 000006`，演示经理 `13800000004`（会籍）、`13800000005`（泳训），首次登录须改密。交付说明见 `docs/S7-MARKETING-P1.md` 与 `docs/S7-MARKETING-LAUNCH.md`。
+
+## 客户 CRM 系统（2026-12-27 · P0）
+
+- 经营中枢一级菜单统一「客户 CRM 系统」，企业微信内展示标题「28度客户CRM」（`/crm-pool` 路由文档标题，含登录页与旧深链）；页面路由保持 `/assessment/crm-pool/`，旧链接（物理路径 / 尾斜杠 / Hash 深链 / `?crmTab=today|pool|mine`）继续兼容。
+- 统一工作台默认「今日待跟进」，主分区为「今日待跟进 / 逾期 / 我的客户」；「客户公海」收为工作台内部入口（不占一级菜单与主分区）。管理看板、领取归属、跟进、退回、角色权限与现有数据均不变（未改 SQL/后端接口/数据模型）。
+- 交付说明、截图与验证记录、企微旧试点切换主页/改名与回退步骤见 `docs/CRM-P0-DELIVERY.md`；只读合成预览可用 `node scripts/s4-preview-host.mjs <端口>`（内存 store + mock-server，不连接线上），合成账号见 `scripts/mock-server.mjs`。

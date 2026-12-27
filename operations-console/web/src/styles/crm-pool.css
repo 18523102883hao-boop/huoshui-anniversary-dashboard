@@ -35,8 +35,20 @@
 .crm-capacity-pill { display: inline-block; white-space: nowrap; font-weight: 700; }
 
 .crm-tabs { display: flex; gap: 4px; background: #e9eaee; border-radius: 13px; padding: 3px; }
-.crm-tabs button { flex: 1 1 0; border: 0; background: transparent; border-radius: 10px; min-height: 42px; font-size: 14px; font-weight: 650; color: #48484a; }
+.crm-tabs button { flex: 1 1 0; border: 0; background: transparent; border-radius: 10px; min-height: 42px; font-size: 14px; font-weight: 650; color: #48484a; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; min-width: 0; }
 .crm-tabs button.is-active { background: #fff; color: #057a3c; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.crm-tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: rgba(60, 60, 67, 0.1); font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; color: #48484a; }
+.crm-tabs button.is-active .crm-tab-count { background: rgba(7, 122, 60, 0.12); color: #057a3c; }
+/* P0：「客户公海」内部入口（统一工作台内二级入口，不占一级菜单/主分区） */
+.crm-pool-entry { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; text-align: left; border: 1px solid rgba(60, 60, 67, 0.08); background: #fff; border-radius: 14px; padding: 9px 12px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.045); cursor: pointer; }
+.crm-pool-entry:active { background: #fafafc; }
+.crm-pool-entry.is-active { border-color: rgba(10, 88, 168, 0.35); box-shadow: 0 0 0 2px rgba(10, 88, 168, 0.1), 0 1px 4px rgba(0, 0, 0, 0.045); }
+.crm-pool-entry-icon { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: rgba(10, 88, 168, 0.09); color: #0a58a8; }
+.crm-pool-entry-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.crm-pool-entry-text strong { font-size: 13.5px; font-weight: 700; color: #1d1d1f; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.crm-pool-entry-text strong em { font-style: normal; font-size: 10.5px; font-weight: 650; color: #0a58a8; background: rgba(10, 88, 168, 0.1); border-radius: 999px; padding: 1px 7px; line-height: 1.6; white-space: nowrap; }
+.crm-pool-entry-text > span { font-size: 11.5px; color: #6e6e73; line-height: 1.4; overflow-wrap: anywhere; }
+.crm-pool-panel > .crm-back-btn { display: inline-flex; margin: 0 4px 6px; }
 
 .crm-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 12px 4px 8px; flex-wrap: wrap; }
 .crm-section-title h3 { margin: 0; font-size: 14px; font-weight: 650; color: #3a3a3c; }

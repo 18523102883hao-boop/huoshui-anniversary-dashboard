@@ -9,6 +9,7 @@ import { ChangePasswordModal } from './ChangePasswordModal';
 import centreLogo from '../assets/logo-swimming-centre.jpg';
 import type { Role } from '../lib/types';
 import { resolveAppRoute } from '../lib/routes';
+import { CRM_MENU_LABEL } from '../lib/crm-workbench';
 
 const HUB_TITLE = '28度泳训中心';
 
@@ -64,7 +65,7 @@ export function AppLayout({ children, fullBleed = false, home = false }: { child
     { to: '/performance', label: '业绩看板', shortLabel: '业绩', icon: <BarChart3 size={17} />, roles: ['admin', 'manager'] },
     { to: '/tasks', label: '任务盯办', shortLabel: '盯办', icon: <CheckSquare size={17} />, roles: ['admin', 'manager'] },
     { to: '/marketing', label: '营销增长', shortLabel: '营销', icon: <Megaphone size={17} />, roles: ['admin', 'manager', 'marketing'] },
-    { to: '/crm-pool', label: '客户公海', shortLabel: '公海', icon: <Users size={17} />, roles: ['admin', 'manager', 'coach'] },
+    { to: '/crm-pool', label: CRM_MENU_LABEL, shortLabel: '客户', icon: <Users size={17} />, roles: ['admin', 'manager', 'coach'] },
     { to: '/manager-reports', label: '经理日报', shortLabel: '日报', icon: <FileText size={17} />, roles: ['admin'] },
     { to: '/social-media', label: '社媒管理', shortLabel: '社媒', icon: <Share2 size={17} />, roles: ['admin', 'manager', 'marketing'] },
     { to: '/tv-control', label: '电视大屏', shortLabel: '大屏', icon: <Tv size={17} />, roles: ['admin', 'manager'] },

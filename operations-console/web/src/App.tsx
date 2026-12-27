@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { resolveAppRoute } from './lib/routes';
+import { documentTitleForRoute } from './lib/crm-workbench';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { useToast } from './components/Toast';
@@ -89,6 +90,11 @@ export function App() {
   const toast = useToast();
   // 统一规范化路由：物理路径 /assessment/crm-pool 与 hash 深链 /assessment/#/crm-pool 解析一致（M11）
   const route = resolveAppRoute(window.location);
+
+  // 客户 CRM 系统（P0）：企微内展示标题「28度客户CRM」（含登录页与旧深链），离开 CRM 路由恢复原标题
+  useEffect(() => {
+    document.title = documentTitleForRoute(route);
+  }, [route]);
 
   useEffect(() => {
     if (!user) return;
