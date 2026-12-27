@@ -153,9 +153,44 @@ export function canEditMarketingLibrary(actor) {
   return Boolean(actor) && (isAdminActor(actor) || isMarketingActor(actor));
 }
 
-/** 业务模块（体测总览 / 体测中心 / 学员名册）允许馆长、经理与教练使用（教练严格行级隔离） */
+/** 非教练类一线业务账号（会籍顾问/销售/前台等）：在能力层与体测教练区分，避免误挂体测入口 */
+export function isNonCoachStaffActor(actor) {
+  const markers = [actor?.accountRole, actor?.rawRole, actor?.webRole]
+    .map((value) => String(value ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  return markers.some((value) => ['sales', 'advisor', 'adviser', 'staff', 'consultant', 'frontdesk', 'front_desk', '会籍', '顾问', '销售'].includes(value));
+}
+
+/**
+ * 客户公海访问能力（与体测能力解耦）：馆长、经理、一线员工（教练/会籍顾问/销售等）可用；市场部不可用。
+ * 经理的行级部门隔离由 CRM BFF 按 WEB_MANAGER_DEPARTMENTS 二次强制。
+ */
+export function canAccessCrmPool(actor) {
+  if (!actor) return false;
+  if (isAdminActor(actor) || isManagerActor(actor)) return true;
+  return actor.role === 'coach';
+}
+
+/**
+ * 体测业务能力：馆长、经理与体测教练可用；会籍顾问/销售等非教练一线账号不可见体测入口（不依赖前端隐藏）。
+ */
+export function canAccessAssessment(actor) {
+  if (!actor) return false;
+  if (isAdminActor(actor) || isManagerActor(actor)) return true;
+  if (actor.role !== 'coach') return false;
+  return !isNonCoachStaffActor(actor);
+}
+
+/** 业绩上报能力（与体测能力解耦）：馆长、经理与全部教练口径一线账号（含顾问/销售/前台等非教练员工）可用 */
+export function canAccessReport(actor) {
+  if (!actor) return false;
+  if (isAdminActor(actor) || isManagerActor(actor)) return true;
+  return actor.role === 'coach';
+}
+
+/** 业务模块（体测总览 / 体测中心 / 学员名册）允许馆长、经理与体测教练使用（教练严格行级隔离） */
 export function canUseBusinessModules(actor) {
-  return Boolean(actor) && (isAdminActor(actor) || isManagerActor(actor) || actor.role === 'coach');
+  return canAccessAssessment(actor);
 }
 
 /** 教练团队模块允许馆长与经理使用（但经理禁止操作馆长账号） */

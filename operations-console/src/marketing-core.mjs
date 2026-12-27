@@ -1,4 +1,5 @@
 import { StoreError } from './store-utils.mjs';
+import { normalizePhone } from './auth-core.mjs';
 import { validateTitle, validateDetail, validateDueDate, validateVisibility, validateManagerSubmitPayload, validateReviewTaskPayload } from './tasks-core.mjs';
 
 /**
@@ -383,10 +384,63 @@ export function computeScoreBreakdown(scoresInput, scoringConfig) {
 
 /* ------------------------------ 行级切片 ------------------------------ */
 
-/** 服务端行级切片：总监与市场部同事全量；经理仅本部门 + 通用；教练无权 */
+export const TOPIC_VISIBILITIES = Object.freeze(['private', 'team']);
+export const VISIBILITY_LABELS = Object.freeze({ private: '私有', team: '团队选题' });
+
+/** 是否总监/张浩口径（admin 可查看并拆解全部私有收藏与拆解） */
+export function isMarketingAdmin(actor) {
+  return Boolean(actor) && (actor.isAdmin === true || actor.role === 'admin');
+}
+
+/** 内容归属人：优先 owner_id，兼容旧数据的 created_by / captured_by */
+export function marketingItemOwnerId(item) {
+  return String(item?.owner_id || item?.created_by || item?.captured_by || '').trim();
+}
+
+export function isMarketingItemOwner(actor, item) {
+  const owner = marketingItemOwnerId(item);
+  return Boolean(actor?.id && owner && String(actor.id) === owner);
+}
+
+export function isPrivateMarketingItem(item) {
+  return item?.visibility === 'private';
+}
+
+/**
+ * 解析 AI 拆解手机号白名单（MARKETING_AI_PHONES）：仅来自部署环境配置，绝不在代码里硬编码真实手机号。
+ * 空值返回空集合（失败关闭：未配置时任何人不可使用 AI 拆解）。
+ */
+export function parseMarketingAiPhones(raw) {
+  const phones = new Set();
+  const items = raw instanceof Set ? [...raw] : (Array.isArray(raw) ? raw : String(raw ?? '').split(','));
+  for (const item of items) {
+    const phone = normalizePhone(item);
+    if (phone && /^\d{6,15}$/.test(phone)) phones.add(phone);
+  }
+  return phones;
+}
+
+/** AI 拆解与脚本生成仅对白名单账号开放（张浩/傅岩珂/冯迪/冉梦婷/湛娟，可配置）；教练一律不可用 */
+export function canUseMarketingAiBreakdown(actor, aiPhones = null) {
+  if (!actor || actor.role === 'coach') return false;
+  if (!['admin', 'manager', 'marketing'].includes(actor.role)) return false;
+  const allowed = aiPhones instanceof Set ? aiPhones : parseMarketingAiPhones(aiPhones);
+  if (!allowed.size) return false;
+  const phone = normalizePhone(actor.phone || '');
+  return Boolean(phone && allowed.has(phone));
+}
+
+/**
+ * 服务端行级切片：
+ * - 总监（张浩）全量（含全部私有收藏与拆解）；
+ * - 私有内容仅归属人本人可见（即使经理/市场部同事也不可越权查看他人私有收藏）；
+ * - 团队选题/公共库：市场部同事全量；经理仅本部门 + 通用；教练无权。
+ */
 export function canActorViewMarketingItem(actor, item, field = 'business_line') {
   if (!actor) return false;
-  if (actor.isAdmin || actor.role === 'admin' || actor.role === 'marketing') return true;
+  if (isMarketingAdmin(actor)) return true;
+  if (isPrivateMarketingItem(item)) return isMarketingItemOwner(actor, item);
+  if (actor.role === 'marketing') return true;
   if (actor.role === 'manager' || actor.isManager === true) {
     const itemDept = String(item?.[field] || 'general');
     const actorDept = String(actor.department || 'general');
@@ -397,6 +451,342 @@ export function canActorViewMarketingItem(actor, item, field = 'business_line') 
 
 export function sliceMarketingItems(actor, items, field = 'business_line') {
   return (items || []).filter((item) => canActorViewMarketingItem(actor, item, field));
+}
+
+/** 从 AI 拆解模板的 source_asset=`topic:<id>` 解析关联选题 id */
+export function topicIdFromTemplate(template) {
+  const asset = String(template?.source_asset || '');
+  return asset.startsWith('topic:') ? asset.slice('topic:'.length) : '';
+}
+
+export function isAiBreakdownTemplate(template) {
+  return String(template?.name || '').startsWith('AI拆解·') && Boolean(topicIdFromTemplate(template));
+}
+
+/**
+ * 模板可见性：AI 拆解模板跟随关联选题的私有/团队状态；私有拆解仅归属人与张浩可见；
+ * 团队拆解与普通模板沿用业务线行级切片（市场部全量、经理本部门+通用）。
+ */
+export function canActorViewTemplate(actor, template, linkedTopic = null) {
+  if (!actor || !template) return false;
+  if (isMarketingAdmin(actor)) return true;
+  const topicPrivate = linkedTopic ? isPrivateMarketingItem(linkedTopic) : false;
+  if (isPrivateMarketingItem(template) || topicPrivate) {
+    return isMarketingItemOwner(actor, template) || (linkedTopic ? isMarketingItemOwner(actor, linkedTopic) : false);
+  }
+  if (actor.role === 'marketing') return true;
+  if (actor.role === 'manager' || actor.isManager === true) {
+    const itemDept = String(template.business_line || 'general');
+    const actorDept = String(actor.department || 'general');
+    return itemDept === 'general' || itemDept === actorDept;
+  }
+  return false;
+}
+
+export function sliceMarketingTemplates(actor, templates, allTopics = []) {
+  const byId = allTopics instanceof Map
+    ? allTopics
+    : new Map((Array.isArray(allTopics) ? allTopics : []).map((topic) => [String(topic.id), topic]));
+  return (templates || []).filter((template) => {
+    const topicId = topicIdFromTemplate(template);
+    const linked = topicId ? (byId.get(String(topicId)) || null) : null;
+    return canActorViewTemplate(actor, template, linked);
+  });
+}
+
+/** 主动分享/收回：仅归属人本人或张浩（admin）可操作 */
+export function canActorManageTopicShare(actor, topic) {
+  return Boolean(actor && topic) && (isMarketingAdmin(actor) || isMarketingItemOwner(actor, topic));
+}
+
+/** 给前端的安全 DTO 补充：可见范围、归属标识与操作能力（不改变持久化字段） */
+export function decorateTopicForActor(actor, topic) {
+  if (!topic) return topic;
+  const ownerId = marketingItemOwnerId(topic);
+  const ownerName = ownerId
+    ? (String(topic.created_by || '') === ownerId ? (topic.created_by_name || '')
+      : String(topic.captured_by || '') === ownerId ? (topic.captured_by_name || '') : (topic.created_by_name || topic.captured_by_name || ''))
+    : '';
+  const visibility = isPrivateMarketingItem(topic) ? 'private' : 'team';
+  return {
+    ...topic,
+    visibility,
+    owner_id: ownerId,
+    owner_name: ownerName,
+    is_owner: isMarketingItemOwner(actor, topic),
+    can_share: canActorManageTopicShare(actor, topic),
+    visibility_label: visibility === 'private' ? '私有 · 仅本人与张浩可见' : '团队选题'
+  };
+}
+
+/* ------------------------------ 参考模板元数据脱敏（R5-01 / R5-03） ------------------------------ */
+
+function marketingCollectionGet(collection, id) {
+  const key = String(id ?? '');
+  if (!key) return null;
+  if (collection instanceof Map) return collection.get(key) || null;
+  if (Array.isArray(collection)) return collection.find((item) => item && String(item.id) === key) || null;
+  return null;
+}
+
+/* ------------------------------ 参考标题归一化（R8-02 / R9-01，JS 与 SQL 同口径） ------------------------------ */
+/* ASCII 空白符集（b9421b5 规则）与完整 ECMAScript Unicode 空白符集（\s，兼容 13708b8 及历史生成器）：
+ * 空格、制表、换行、回车、换页、垂直制表；以及 U+00A0 NBSP、U+1680 欧甘空格、U+2000–U+200A 各类空格、
+ * U+2028/U+2029 行分隔符、U+202F 窄不换行空格、U+205F 中等数学空格、U+3000 全角空格、U+FEFF 零宽不换行空格。
+ * 连续空白折叠为单空格并 trim 首尾。 */
+const REFERENCE_TITLE_ASCII_WHITESPACE_RUN = /[ \t\r\n\f\v]+/g;
+const REFERENCE_TITLE_ASCII_WHITESPACE_EDGE = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g;
+const REFERENCE_TITLE_UNICODE_WHITESPACE_RUN = /\s+/g;
+const REFERENCE_TITLE_UNICODE_WHITESPACE_EDGE = /^\s+|\s+$/g;
+
+function trimReferenceTitle(value) {
+  return String(value ?? '').replace(REFERENCE_TITLE_ASCII_WHITESPACE_EDGE, '');
+}
+
+function trimReferenceTitleUnicode(value) {
+  return String(value ?? '').replace(REFERENCE_TITLE_UNICODE_WHITESPACE_EDGE, '');
+}
+
+/** 生成侧与脱敏匹配共用的参考标题归一化：完整 ECMAScript Unicode 空白折叠为单空格并 trim */
+export function normalizeReferenceTitle(value) {
+  return String(value ?? '').replace(REFERENCE_TITLE_UNICODE_WHITESPACE_RUN, ' ').trim();
+}
+
+/** 读取拆解模板 structure.meta 中记录的参考模板元数据（兼容旧版记录） */
+export function templateReferenceMeta(template) {
+  const structure = template?.structure;
+  const meta = structure && typeof structure === 'object' && !Array.isArray(structure) ? structure.meta : null;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { id: '', name: '' };
+  return {
+    id: String(meta.referenceTemplateId ?? '').trim(),
+    name: trimReferenceTitle(meta.referenceTemplateName ?? '')
+  };
+}
+
+const REFERENCE_ANNOTATION_PREFIX = '(?:[ \\t]*>[ \\t]*)*(?:[-*+][ \\t]+)?参考模板[：:][ \\t]*';
+const REFERENCE_ANNOTATION_LINE = /^(?:[ \t]*>[ \t]*)*(?:[-*+][ \t]+)?参考模板[：:]/;
+const REFERENCE_ANNOTATION_SUFFIX = '[｜|·•—–\\-,，;；:：/（(【\\[!！?？。.]';
+
+function escapeRegExpLiteral(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function referenceAnnotationNamePattern(name) {
+  return String(name).split(/\r\n|\r|\n/).map(escapeRegExpLiteral).join('(?:\\r\\n|\\r|\\n)');
+}
+
+/** R8-02 / R9-01：每项候选名称同时生成原始标题（兼容正文 LF/CRLF 换行）、ASCII 空白归一化标题（b9421b5）
+ *  与完整 ECMAScript Unicode 空白归一化标题（13708b8 及历史生成器），去重后按从长到短匹配，与 SQL 候选集合一致 */
+function referenceAnnotationTitleCandidates(referenceNames) {
+  const inputs = (Array.isArray(referenceNames) ? referenceNames : [referenceNames])
+    .map(trimReferenceTitle)
+    .filter(Boolean);
+  const candidates = [];
+  const seen = new Set();
+  const add = (title) => {
+    if (!title || seen.has(title)) return;
+    seen.add(title);
+    candidates.push(title);
+  };
+  for (const name of inputs) {
+    add(name);
+    add(trimReferenceTitle(name.replace(REFERENCE_TITLE_ASCII_WHITESPACE_RUN, ' ')));
+    add(normalizeReferenceTitle(name));
+  }
+  return candidates.sort((a, b) => b.length - a.length);
+}
+
+/** R7-01 / R8-02：按候选参考标题精确移除整条标注（支持多行、LF/CRLF、正则元字符与尾部标注后缀） */
+function stripKnownReferenceAnnotation(bodyMd, names) {
+  if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
+  let result = bodyMd;
+  for (const name of names) {
+    const pattern = new RegExp(
+      `^${REFERENCE_ANNOTATION_PREFIX}${referenceAnnotationNamePattern(name)}`
+        + `(?=[ \\t]*(?:$|\\r|\\n|${REFERENCE_ANNOTATION_SUFFIX}))[^\\r\\n]*(?:\\r\\n|\\r|\\n|$)`,
+      'gm'
+    );
+    result = result.replace(pattern, '');
+  }
+  return result;
+}
+
+function isReferenceAnnotationBoundary(trimmedLine) {
+  if (!trimmedLine) return true;
+  if (/^#{1,6}(?:\s|$)/.test(trimmedLine)) return true;
+  if (/^(?:[-*+]|\d+[.)])\s+/.test(trimmedLine)) return true;
+  if (/^(?:-{3,}|\*{3,}|_{3,}|={3,})$/.test(trimmedLine)) return true;
+  if (/^(?:```|~~~)/.test(trimmedLine)) return true;
+  if (trimmedLine.startsWith('|') || trimmedLine.startsWith('>')) return true;
+  return REFERENCE_ANNOTATION_LINE.test(trimmedLine);
+}
+
+/** R7-01 兜底：未知/已变更标题的历史落库文本，剥离标注行及其续行直到空行、标题、列表/分节边界或文末 */
+function stripFallbackReferenceAnnotation(bodyMd) {
+  if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
+  const kept = [];
+  let skipping = false;
+  for (const rawLine of bodyMd.split('\n')) {
+    // R8-01：判断空行/边界前先剥离行尾 \r，确保 CRLF 空行与 LF 空行行为一致
+    // R9-01：与 SQL 兜底 btrim 对齐完整 ECMAScript Unicode 空白符集（含 U+3000/U+00A0 视觉空行）
+    const trimmed = trimReferenceTitleUnicode(rawLine);
+    if (skipping) {
+      if (!isReferenceAnnotationBoundary(trimmed)) continue;
+      skipping = false;
+    }
+    if (REFERENCE_ANNOTATION_LINE.test(trimmed)) {
+      skipping = true;
+      continue;
+    }
+    kept.push(rawLine);
+  }
+  return kept.join('\n');
+}
+
+/**
+ * R7-01 / R8-02：清洗 body_md 中的参考模板标题标注行（`> 参考模板：…`）。
+ * referenceNames 可为单个标题或候选标题数组；每个标题同时尝试原始形式与归一化单行形式。
+ * 精确命中时仅删除该标注行及其换行符，不进入未知标题多行跳过逻辑，完整保留紧邻正文。
+ */
+export function stripTemplateReferenceAnnotation(bodyMd, referenceNames = '') {
+  if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
+  const candidates = referenceAnnotationTitleCandidates(referenceNames);
+  return stripFallbackReferenceAnnotation(candidates.length ? stripKnownReferenceAnnotation(bodyMd, candidates) : bodyMd);
+}
+
+/** 从参考上下文（{ referenceTemplate, referenceTopic } 或 { templates, topics }）解析参考模板当前标题 */
+function referenceTemplateTitleFromContext(template, referenceContext) {
+  const meta = templateReferenceMeta(template);
+  if (!meta.id || !referenceContext || typeof referenceContext !== 'object') return '';
+  if (Object.prototype.hasOwnProperty.call(referenceContext, 'referenceTemplate')) {
+    return trimReferenceTitle(referenceContext.referenceTemplate?.name ?? '');
+  }
+  if (referenceContext.templates) {
+    return trimReferenceTitle(marketingCollectionGet(referenceContext.templates, meta.id)?.name ?? '');
+  }
+  return '';
+}
+
+/** R8-02：模板精确匹配候选 = meta 记录标题 + 参考模板当前数据库标题（均可解析为原始与归一化单行形式） */
+function templateReferenceTitleCandidates(template, referenceContext = null) {
+  const meta = templateReferenceMeta(template);
+  return [meta.name, referenceTemplateTitleFromContext(template, referenceContext)];
+}
+
+/** 返回剥离 structure.meta.referenceTemplateId/referenceTemplateName 与正文参考标注的模板副本（不修改入参） */
+export function stripTemplateReference(template, referenceContext = null) {
+  if (!template || typeof template !== 'object') return template;
+  const next = { ...template };
+  if (template.structure && typeof template.structure === 'object' && !Array.isArray(template.structure)) {
+    const cloned = JSON.parse(JSON.stringify(template.structure));
+    if (cloned.meta && typeof cloned.meta === 'object' && !Array.isArray(cloned.meta)) {
+      delete cloned.meta.referenceTemplateId;
+      delete cloned.meta.referenceTemplateName;
+    }
+    next.structure = cloned;
+  }
+  if (typeof template.body_md === 'string') {
+    next.body_md = stripTemplateReferenceAnnotation(template.body_md, templateReferenceTitleCandidates(template, referenceContext));
+  }
+  return next;
+}
+
+/** 写入/分享到团队前的参考校验：参考模板本身及其关联选题（若 source_asset='topic:<id>'）必须仍为 team 可见 */
+export function isTemplateReferenceTeamValid(template, { templates = [], topics = [] } = {}) {
+  const meta = templateReferenceMeta(template);
+  if (!meta.id) return !meta.name;
+  const reference = marketingCollectionGet(templates, meta.id);
+  if (!reference || isPrivateMarketingItem(reference)) return false;
+  const asset = String(reference.source_asset || '');
+  if (!asset.startsWith('topic:')) return true;
+  const linkedTopic = marketingCollectionGet(topics, asset.slice('topic:'.length));
+  return Boolean(linkedTopic) && !isPrivateMarketingItem(linkedTopic);
+}
+
+/**
+ * 按当前读者权限判定模板记录的参考模板是否可见：参考模板对读者不可见（私有或关联选题已私有且读者非归属人/admin）时为 false。
+ * context 可传 { templates, topics }（Map 或数组）或已解析的 { referenceTemplate, referenceTopic }。
+ */
+export function isTemplateReferenceVisibleToActor(actor, template, context = {}) {
+  const meta = templateReferenceMeta(template);
+  if (!meta.id) return !meta.name;
+  let reference = null;
+  if (context && Object.prototype.hasOwnProperty.call(context, 'referenceTemplate')) {
+    reference = context.referenceTemplate || null;
+  } else if (context && context.templates) {
+    reference = marketingCollectionGet(context.templates, meta.id);
+  }
+  if (!reference) return false;
+  const linkedId = topicIdFromTemplate(reference);
+  let linkedTopic = null;
+  if (linkedId) {
+    if (context && Object.prototype.hasOwnProperty.call(context, 'referenceTopic')) {
+      linkedTopic = context.referenceTopic || null;
+    } else if (context && context.topics) {
+      linkedTopic = marketingCollectionGet(context.topics, linkedId);
+    }
+  }
+  return canActorViewTemplate(actor, reference, linkedTopic);
+}
+
+/**
+ * R6-02：模板更新合并阶段保护隐藏参考信息（编辑者对既有参考模板无查看权限时）。
+ * - 既有 structure.meta 中隐藏的 referenceTemplateId / referenceTemplateName 原样保留，不被脱敏表单提交值抹掉；
+ * - 提交正文与既有正文（或既有正文脱敏视图）归一化后一致时，视为仅改名/改标签等无关编辑，写回保留既有原始 body_md（含参考标注行）；
+ * - 正文被实质修改时保留新正文，仅保留隐藏参考元数据。
+ * 返回合并后的新载荷，不修改入参；编辑者响应仍由 decorateTemplateForActor 按读者权限清洗。
+ */
+export function preserveHiddenTemplateReference(validated, existing, actor, referenceContext = null) {
+  if (!validated || !existing) return validated;
+  const meta = templateReferenceMeta(existing);
+  if (!meta.id && !meta.name) return validated;
+  if (isTemplateReferenceVisibleToActor(actor, existing, referenceContext || {})) return validated;
+  const existingStructure = existing.structure && typeof existing.structure === 'object' && !Array.isArray(existing.structure)
+    ? existing.structure : null;
+  const existingMeta = existingStructure?.meta && typeof existingStructure.meta === 'object' && !Array.isArray(existingStructure.meta)
+    ? existingStructure.meta : null;
+  const hiddenKeys = ['referenceTemplateId', 'referenceTemplateName']
+    .filter((key) => existingMeta && Object.prototype.hasOwnProperty.call(existingMeta, key));
+  const next = { ...validated };
+  if (hiddenKeys.length) {
+    const nextStructure = validated.structure && typeof validated.structure === 'object' && !Array.isArray(validated.structure)
+      ? JSON.parse(JSON.stringify(validated.structure)) : {};
+    const nextMeta = nextStructure.meta && typeof nextStructure.meta === 'object' && !Array.isArray(nextStructure.meta)
+      ? nextStructure.meta : {};
+    for (const key of hiddenKeys) nextMeta[key] = existingMeta[key];
+    nextStructure.meta = nextMeta;
+    next.structure = nextStructure;
+  }
+  if (typeof existing.body_md === 'string') {
+    const normalizeBody = (text) => String(text ?? '').replace(/\r\n?/g, '\n').trim();
+    const submittedBody = normalizeBody(validated.body_md);
+    const existingBody = normalizeBody(existing.body_md);
+    const sanitizedExistingBody = normalizeBody(stripTemplateReferenceAnnotation(
+      existing.body_md, templateReferenceTitleCandidates(existing, referenceContext)
+    ));
+    if (submittedBody === existingBody || submittedBody === sanitizedExistingBody) {
+      next.body_md = existing.body_md;
+    }
+  }
+  return next;
+}
+
+export function decorateTemplateForActor(actor, template, linkedTopic = null, referenceContext = null) {
+  if (!template) return template;
+  const privateView = isPrivateMarketingItem(template) || Boolean(linkedTopic && isPrivateMarketingItem(linkedTopic));
+  const meta = templateReferenceMeta(template);
+  const hasReference = Boolean(meta.id || meta.name);
+  const needsStrip = referenceContext
+    ? hasReference && !isTemplateReferenceVisibleToActor(actor, template, referenceContext)
+    : (!meta.id && Boolean(meta.name));
+  const view = needsStrip ? stripTemplateReference(template, referenceContext) : template;
+  return {
+    ...view,
+    visibility: privateView ? 'private' : 'team',
+    owner_id: marketingItemOwnerId(template) || (linkedTopic ? marketingItemOwnerId(linkedTopic) : ''),
+    is_private: privateView,
+    visibility_label: privateView ? '私有 · 仅本人与张浩可见' : '团队可见'
+  };
 }
 
 /* ------------------------------ 数据校验 ------------------------------ */
@@ -506,7 +896,7 @@ export function validateBenchmarkPayload(payload, { existing = null, actor = nul
   };
 }
 
-export function validateTemplatePayload(payload, { existing = null, actor = null, nowMs = Date.now() } = {}) {
+export function validateTemplatePayload(payload, { existing = null, actor = null, nowMs = Date.now(), visibility = undefined, ownerId = undefined } = {}) {
   const body = payload && typeof payload === 'object' ? payload : {};
   const name = asString(pickDefined(body, existing, 'name', ''), 120, 'name', { required: true, label: '模板名称' });
   const platform = String(pickDefined(body, existing, 'platform', 'douyin')).trim() || 'douyin';
@@ -531,8 +921,14 @@ export function validateTemplatePayload(payload, { existing = null, actor = null
   const sourceAsset = asString(pickDefined(body, existing, 'source_asset', ''), 200, 'source_asset', { label: '来源资产' });
   const status = String(pickDefined(body, existing, 'status', 'active')).trim() || 'active';
   if (!['active', 'draft', 'archived'].includes(status)) throw invalid('模板状态无效', 'status');
+  // 可见范围与归属仅由服务端根据关联选题/操作者计算，忽略客户端传入值
+  const nextVisibility = visibility === 'private' || visibility === 'team'
+    ? visibility
+    : (existing?.visibility === 'private' ? 'private' : 'team');
+  const nextOwner = String(ownerId !== undefined ? ownerId : (existing?.owner_id || actor?.id || '')).trim().slice(0, 80);
   return {
     name, platform, format, business_line: businessLine, structure, body_md: bodyMd, source_asset: sourceAsset, status,
+    visibility: nextVisibility, owner_id: nextOwner,
     updated_by: String(actor?.name || actor?.id || existing?.updated_by || ''), updated_at: new Date(nowMs).toISOString()
   };
 }
@@ -636,7 +1032,8 @@ export const EXPORT_COLUMNS = Object.freeze({
     ['publish_date', '发布日期'], ['source_url', '来源链接'], ['captured_by_name', '采集人'], ['captured_at', '采集时点'],
     ['evidence_note', '证据备注'], ['fans_status', '粉丝状态'], ['low_fan_status', '低粉判定'], ['low_fan_label', '判定说明'],
     ['low_fan_verified', '是否核实低粉高赞'], ['low_fan_ratio', '赞粉比'], ['is_preferred', '优先关注'], ['business_line', '业务线'],
-    ['status', '选题状态'], ['score_total', '评分'], ['notes', '拆解要点'], ['created_by_name', '创建人'], ['created_at', '创建时间'], ['updated_at', '更新时间']
+    ['status', '选题状态'], ['visibility', '可见范围'], ['owner_id', '归属人ID'], ['shared_at', '分享时间'],
+    ['score_total', '评分'], ['notes', '拆解要点'], ['created_by_name', '创建人'], ['created_at', '创建时间'], ['updated_at', '更新时间']
   ],
   benchmarks: [
     ['id', '编号'], ['platform', '平台'], ['account_name', '账号名称'], ['account_id', '账号ID'], ['url', '主页链接'],
@@ -646,6 +1043,7 @@ export const EXPORT_COLUMNS = Object.freeze({
   ],
   templates: [
     ['id', '编号'], ['name', '模板名称'], ['platform', '平台'], ['format', '形式'], ['business_line', '业务线'], ['status', '状态'],
+    ['visibility', '可见范围'], ['owner_id', '归属人ID'],
     ['structure_json', '结构JSON'], ['body_md', '正文'], ['source_asset', '来源资产'], ['updated_by', '更新人'], ['updated_at', '更新时间']
   ],
   tasks: [

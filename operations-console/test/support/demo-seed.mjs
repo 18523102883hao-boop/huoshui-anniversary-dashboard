@@ -35,6 +35,7 @@ export function demoSeed() {
     { _id: 'demo_manager', name: '周经理', phone: '13800000004', role: 'manager' },
     { _id: 'demo_manager_m', name: '钱经理', phone: '13800000005', role: 'manager' },
     { _id: 'demo_marketing', name: '市场部示例', phone: '13800000006', role: 'marketing' },
+    { _id: 'demo_marketing_b', name: '市场部同事B', phone: '13800000007', role: 'marketing' },
     { _id: 'demo_parent', name: '家长示例', phone: '13900000000', role: 'parent' }
   ];
 
@@ -133,7 +134,8 @@ export const DEMO_ACCOUNTS = Object.freeze({
   coachB: { phone: '13800000002', password: '000002', name: '林教练' },
   manager: { phone: '13800000004', password: '000004', name: '周经理' },
   managerMobile: { phone: '13800000005', password: '000005', name: '钱经理' },
-  marketing: { phone: '13800000006', password: '000006', name: '市场部示例' }
+  marketing: { phone: '13800000006', password: '000006', name: '市场部示例' },
+  marketingB: { phone: '13800000007', password: '000007', name: '市场部同事B' }
 });
 
 export const DEMO_PROJECTS = CURRENT_PROJECTS;

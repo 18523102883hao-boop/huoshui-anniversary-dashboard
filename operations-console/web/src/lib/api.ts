@@ -19,17 +19,18 @@ export function apiUrl(path: string): string {
   return new URL(path.replace(/^\//, ''), base).toString();
 }
 
-type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; silent401?: boolean };
+type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; silent401?: boolean; signal?: AbortSignal };
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, silent401 = false } = options;
+  const { method = 'GET', body, silent401 = false, signal } = options;
   let response: Response;
   try {
     response = await fetch(apiUrl(path), {
       method,
       credentials: 'same-origin',
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(signal ? { signal } : {})
     });
   } catch {
     throw new ApiError('网络连接异常，请检查网络后重试', 'NETWORK_ERROR', 0);
@@ -119,6 +120,8 @@ export const marketingApi = {
   bootstrap: () => api.get<MarketingBootstrap>('/api/marketing/bootstrap'),
   createTopic: (payload: Record<string, unknown>) => api.post<{ topic: MarketingTopic; deduped: boolean }>('/api/marketing/topics', payload),
   updateTopic: (id: string, payload: Record<string, unknown>) => api.patch<{ topic: MarketingTopic }>(`/api/marketing/topics/${encodeURIComponent(id)}`, payload),
+  shareTopic: (id: string, shared: boolean) =>
+    api.post<{ topic: MarketingTopic; shared: boolean; templateIds: string[]; templatesUpdated: number }>(`/api/marketing/topics/${encodeURIComponent(id)}/share`, { shared }),
   aiBreakdown: (topicId: string, payload: { fallback?: boolean; regenerate?: boolean; manualTranscript?: string; targetBusinessLine?: import('./types').MarketingBusinessLine } = {}) =>
     api.post<MarketingAiBreakdownResponse>(`/api/marketing/topics/${encodeURIComponent(topicId)}/ai-breakdown`, payload),
   generateTaskDraft: (topicId: string, payload: { department: string; due_date?: string; channel_code: string; template_id?: string; request_id?: string }) =>
@@ -149,4 +152,58 @@ export const douyinApi = {
   bindBegin: () => api.post<import('./types').MarketingDouyinBindBegin>('/api/marketing/douyin/bind/begin', {}),
   bindComplete: () => api.post<import('./types').MarketingDouyinBindComplete>('/api/marketing/douyin/bind/complete', {}),
   syncFavorites: () => api.post<import('./types').MarketingDouyinSyncResult>('/api/marketing/douyin/favorites/sync', {})
+};
+
+/** 模块 4 · CRM 客户公海（员工端 / 管理看板 / 合成批次导入；服务端强制硬脱敏与权限隔离） */
+export const crmPoolApi = {
+  bootstrap: () => api.get<import('./types').CrmPoolBootstrap>('/api/crm-pool/bootstrap'),
+  pool: (query: { page?: number; pageSize?: number; source?: string; search?: string; status?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.page) params.set('page', String(query.page));
+    if (query.pageSize) params.set('pageSize', String(query.pageSize));
+    if (query.source) params.set('source', query.source);
+    if (query.search) params.set('search', query.search);
+    if (query.status) params.set('status', query.status);
+    const suffix = params.toString();
+    return api.get<import('./types').CrmPoolPageResponse>(`/api/crm-pool/pool${suffix ? `?${suffix}` : ''}`);
+  },
+  lead: (id: string, query: { followupsPage?: number; followupLimit?: number; followupOffset?: number; signal?: AbortSignal } = {}) => {
+    const params = new URLSearchParams();
+    if (query.followupsPage !== undefined) params.set('followupsPage', String(query.followupsPage));
+    if (query.followupLimit !== undefined) params.set('followupLimit', String(query.followupLimit));
+    if (query.followupOffset !== undefined) params.set('followupOffset', String(query.followupOffset));
+    const suffix = params.toString();
+    return api.get<import('./types').CrmPoolLeadDetail>(
+      `/api/crm-pool/leads/${encodeURIComponent(id)}${suffix ? `?${suffix}` : ''}`,
+      query.signal ? { signal: query.signal } : {}
+    );
+  },
+  claim: (id: string) => api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/claim`, {}),
+  followup: (id: string, payload: Record<string, unknown>) =>
+    api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/followups`, payload),
+  appointment: (id: string, payload: Record<string, unknown>) =>
+    api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/appointment`, payload),
+  returnLead: (id: string, reason: string) =>
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/return`, { reason }),
+  stopLead: (id: string, reason: string) =>
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/stop`, { reason }),
+  convertLead: (id: string, note = '') =>
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/convert`, { note }),
+  transferLead: (id: string, payload: { toOwnerId: string; toOwnerName?: string; note?: string }) =>
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/transfer`, payload),
+  adminReturnLead: (id: string, note = '') =>
+    api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/admin-return`, { note }),
+  adminOverview: () => api.get<import('./types').CrmPoolAdminOverview>('/api/crm-pool/admin/overview'),
+  ownerReturnAll: (ownerId: string, note = '') =>
+    api.post<{ owner_id: string; affected: number; leadIds: string[]; action: string }>(`/api/crm-pool/admin/owners/${encodeURIComponent(ownerId)}/return-all`, { note }),
+  ownerTransferAll: (ownerId: string, payload: { toOwnerId: string; toOwnerName?: string; note?: string }) =>
+    api.post<{ from_owner_id: string; to_owner_id: string; to_owner_name: string; affected: number; leadIds: string[]; action: string }>(`/api/crm-pool/admin/owners/${encodeURIComponent(ownerId)}/transfer-all`, payload),
+  recycle: () => api.post<{ recycled: number; leadIds: string[] }>('/api/crm-pool/admin/recycle', {}),
+  syntheticFixture: () => api.get<{ batchId: string; sourceName: string; rows: Record<string, unknown>[] }>('/api/crm-pool/admin/import/synthetic-fixture'),
+  importPrecheck: (payload: import('./types').CrmPoolImportBatchPayload) =>
+    api.post<import('./types').CrmPoolImportReport>('/api/crm-pool/import/precheck', payload),
+  importCommit: (payload: import('./types').CrmPoolImportBatchPayload) =>
+    api.post<import('./types').CrmPoolImportCommitResult>('/api/crm-pool/import/commit', payload),
+  importRollback: (batchId: string) =>
+    api.post<import('./types').CrmPoolImportRollbackResult>('/api/crm-pool/import/rollback', { batchId })
 };

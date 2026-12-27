@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#F2F2F7" />
+  <title>28度活水 · 企微员工客户跟进（隔离原型）</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main class="phone" aria-label="企微员工客户跟进原型">
+    <div class="prototype-note">隔离原型 · 合成数据 · 非真机实测</div>
+    <header class="topbar">
+      <div class="topbar-side"><button type="button" class="icon-btn" id="back-btn" aria-label="返回">‹</button></div>
+      <div class="topbar-title">
+        <strong id="page-title">今日跟进</strong>
+        <span id="page-subtitle">演示员工 · 会籍一组</span>
+      </div>
+      <div class="topbar-side right"><span class="wecom-dot" title="模拟企业微信工作台入口"></span></div>
+    </header>
+
+    <section class="capacity-strip" aria-label="在库与今日概览">
+      <div><span>在库</span><strong id="cap-held">18</strong><em>/ 20</em></div>
+      <div><span>今日待跟</span><strong id="stat-due">0</strong><em>人</em></div>
+      <div><span>预约到店</span><strong id="stat-appt">0</strong><em>个</em></div>
+    </section>
+
+    <div class="view-scroll" id="view-root"></div>
+
+    <nav class="tabbar" aria-label="底部导航">
+      <button type="button" data-tab="today" data-testid="tab-today" class="is-active"><span class="tab-ico">☑</span><span>今日跟进</span></button>
+      <button type="button" data-tab="pool" data-testid="tab-pool"><span class="tab-ico">◎</span><span>公海</span></button>
+      <button type="button" data-tab="mine" data-testid="tab-mine"><span class="tab-ico">☺</span><span>我的客户</span></button>
+    </nav>
+
+    <div class="overlay" id="sheet-overlay" hidden></div>
+    <div class="toast" id="toast" role="status" data-testid="toast" hidden></div>
+  </main>
+  <script src="./app.js"></script>
+</body>
+</html>

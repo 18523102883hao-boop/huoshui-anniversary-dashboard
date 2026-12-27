@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { buildMarketingSeed } from './marketing-seed.mjs';
+import { isAiGeneratedTemplate } from './marketing-ai-core.mjs';
+import { isTemplateReferenceTeamValid, stripTemplateReference } from './marketing-core.mjs';
 import { StoreError } from './store-utils.mjs';
 
 /**
@@ -25,8 +27,10 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
 
   function insert(collection, doc, prefix) {
     const id = doc.id || newId(prefix);
+    const topicOwner = (row) => String(row.owner_id || row.created_by || row.captured_by || '');
     const conflict = db[collection].some((row) => row.id === id ||
-      (collection === 'topics' && doc.platform_item_id && row.platform === doc.platform && row.platform_item_id === doc.platform_item_id));
+      (collection === 'topics' && doc.platform_item_id && row.platform === doc.platform && row.platform_item_id === doc.platform_item_id
+        && topicOwner(row) === topicOwner(doc)));
     if (conflict) throw new StoreError('CONFLICT', '数据已存在', 409);
     const record = { ...clone(doc), id };
     db[collection].push(record);
@@ -59,15 +63,102 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
     /* 选题 */
     listTopics: () => list('topics'),
     getTopic: (id) => get('topics', id),
-    findTopicByPlatformItem: (platform, platformItemId) => {
+    findTopicByPlatformItem: (platform, platformItemId, ownerId = null) => {
       const p = String(platform || '').toLowerCase();
       const key = String(platformItemId || '');
       if (!key) return null;
-      const found = db.topics.find((item) => item.platform === p && String(item.platform_item_id || '') === key);
+      const owner = ownerId === null || ownerId === undefined ? null : String(ownerId);
+      const found = db.topics.find((item) => item.platform === p && String(item.platform_item_id || '') === key
+        && (owner === null || String(item.owner_id || item.created_by || item.captured_by || '') === owner));
       return found ? clone(found) : null;
     },
     createTopic: (doc) => insert('topics', doc, 'mt'),
     updateTopic: (id, doc, expected) => update('topics', id, doc, expected),
+    /** 原子更新选题分享状态并同步所有关联 AI 拆解模板可见性（单步完成，无中间可见性窗口） */
+    setTopicShare: ({ topicId, topicPatch = {}, templateOwnerId = '', templateVisibility = 'team', nowIso = new Date().toISOString() } = {}) => {
+      const index = db.topics.findIndex((item) => String(item.id) === String(topicId));
+      if (index < 0) return null;
+      const current = db.topics[index];
+      const nextTopic = { ...current, ...clone(topicPatch), id: current.id };
+      const templateIndexes = [];
+      db.templates.forEach((template, idx) => {
+        if (String(template.source_asset || '') === `topic:${String(topicId)}`) templateIndexes.push(idx);
+      });
+      db.topics[index] = nextTopic;
+      const nextVisibility = templateVisibility === 'private' ? 'private' : 'team';
+      // R5-01：本次同步为 team 的模板按分享后的可见性快照校验参考模板，失效则剥离参考元数据/标题标注后持久化
+      const effectiveTemplates = db.templates.map((row, idx) => (
+        templateIndexes.includes(idx) ? { ...row, visibility: nextVisibility } : row
+      ));
+      const templates = [];
+      for (const idx of templateIndexes) {
+        const currentTemplate = db.templates[idx];
+        let nextTemplate = {
+          ...currentTemplate,
+          visibility: nextVisibility,
+          owner_id: currentTemplate.owner_id || nextTopic.owner_id || templateOwnerId,
+          updated_at: nowIso
+        };
+        if (nextVisibility === 'team' && !isTemplateReferenceTeamValid(nextTemplate, { templates: effectiveTemplates, topics: db.topics })) {
+          nextTemplate = stripTemplateReference(nextTemplate, { templates: effectiveTemplates, topics: db.topics });
+        }
+        db.templates[idx] = nextTemplate;
+        effectiveTemplates[idx] = nextTemplate;
+        templates.push(clone(nextTemplate));
+      }
+      return { topic: clone(nextTopic), templates };
+    },
+    /**
+     * N11：AI 拆解模板原子保存——先以当前选题最新 visibility/owner_id 复核调用方权限，
+     * 被撤回私有后非 admin/归属人一律 403 TOPIC_ACCESS_REVOKED；私有选题按当前归属人落库，绝不写过期 team。
+     */
+    saveBreakdownTemplate: ({ topicId, templateId, template = {}, actor = {} } = {}) => {
+      const topic = db.topics.find((item) => String(item.id) === String(topicId));
+      if (!topic) throw new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+      const topicOwner = String(topic.owner_id || topic.created_by || topic.captured_by || 'legacy_unassigned').trim() || 'legacy_unassigned';
+      const actorId = String(actor?.id || '');
+      const role = String(actor?.role || '').toLowerCase();
+      const isAdmin = actor?.isAdmin === true || role === 'admin';
+      const isManager = actor?.isManager === true || role === 'manager';
+      let allowed = false;
+      if (isAdmin) allowed = true;
+      else if (topic.visibility === 'private') allowed = Boolean(actorId) && topicOwner === actorId;
+      else if (role === 'marketing') allowed = true;
+      else if (isManager) allowed = ['general', String(actor?.department || '')].includes(String(topic.business_line || 'general'));
+      if (!allowed) throw new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+
+      // R3-06：仅更新同一选题的 AI 拆解模板（与 marketing-ai-core 同口径），绝不覆盖手写模板
+      const topicAsset = `topic:${String(topic.id)}`;
+      const isTopicAiTemplate = (row) => row && isAiGeneratedTemplate(row) && String(row.source_asset || '') === topicAsset;
+      let index = db.templates.findIndex((row) => isTopicAiTemplate(row));
+      if (index < 0) index = db.templates.findIndex((row) => String(row.id) === String(templateId) && isTopicAiTemplate(row));
+      const existing = index >= 0 ? db.templates[index] : null;
+      const isPrivate = topic.visibility === 'private';
+      const visibility = isPrivate ? 'private' : 'team';
+      const ownerId = isPrivate ? topicOwner : (existing?.owner_id || topicOwner || actorId);
+      const nowIso = new Date(now()).toISOString();
+      let resolvedId = existing?.id || String(templateId);
+      if (!existing && db.templates.some((row) => String(row.id) === resolvedId)) resolvedId = newId('ml_ai');
+      let templateDoc = template && typeof template === 'object' ? clone(template) : {};
+      // R5-03：团队可见写入边界复核参考模板及关联选题是否仍为 team；已撤回私有则彻底剥离参考元数据与正文标题标注
+      if (visibility === 'team' && !isTemplateReferenceTeamValid(templateDoc, { templates: db.templates, topics: db.topics })) {
+        templateDoc = stripTemplateReference(templateDoc, { templates: db.templates, topics: db.topics });
+      }
+      const doc = {
+        ...templateDoc,
+        id: resolvedId,
+        visibility,
+        owner_id: ownerId,
+        updated_at: template?.updated_at || nowIso,
+        created_at: existing?.created_at || template?.created_at || nowIso
+      };
+      if (existing) {
+        db.templates[index] = { ...existing, ...doc, id: existing.id };
+        return { template: clone(db.templates[index]), topic: clone(topic), created: false };
+      }
+      db.templates.push(doc);
+      return { template: clone(doc), topic: clone(topic), created: true };
+    },
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),
@@ -141,7 +232,7 @@ export function createUnavailableMarketingStore(cause = null) {
     : '营销数据持久化服务暂不可用，请稍后再试';
   const deny = async () => { throw new StoreError(cause?.code === 'NOT_CONFIGURED' ? 'NOT_CONFIGURED' : 'UPSTREAM_UNAVAILABLE', message, 503); };
   const methods = [
-    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic',
+    'listTopics', 'getTopic', 'findTopicByPlatformItem', 'createTopic', 'updateTopic', 'setTopicShare', 'saveBreakdownTemplate',
     'listBenchmarks', 'getBenchmark', 'createBenchmark', 'updateBenchmark',
     'listTemplates', 'getTemplate', 'createTemplate', 'updateTemplate',
     'listKnowledge', 'getKnowledge', 'createKnowledge', 'updateKnowledge',

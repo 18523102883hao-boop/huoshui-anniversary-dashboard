@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import {
   parseFansCount, parseLikesCount, evaluateLowFan, screenSamples, computeScoreBreakdown,
   validateScoringConfig, validateTopicPayload, defaultScoringConfig, canActorViewMarketingItem,
-  sliceMarketingItems, toCsv, WEIGHT_LABEL, LOW_FAN_LABELS
+  sliceMarketingItems, toCsv, WEIGHT_LABEL, LOW_FAN_LABELS,
+  preserveHiddenTemplateReference, stripTemplateReferenceAnnotation, stripTemplateReference,
+  normalizeReferenceTitle, decorateTemplateForActor
 } from '../src/marketing-core.mjs';
 import { TASK_SOURCE_TYPES } from '../src/tasks-core.mjs';
 import {
@@ -776,5 +778,360 @@ test('存量跨部门任务的关联和派生标题在经理所有读取入口�
     assert.equal(adminTasks.body.data.items.find((item) => item.id === id).template_name, template.name);
   } finally {
     await srv.close();
+  }
+});
+
+test('R6-02 preserveHiddenTemplateReference：隐藏参考元数据与未修改正文保留、实质改正文保存新正文、有查看权不干预', () => {
+  const owner = { id: 'demo_marketing', role: 'marketing' };
+  const peer = { id: 'demo_marketing_b', role: 'marketing' };
+  const admin = { id: 'demo_admin', role: 'admin', isAdmin: true };
+  const refId = 'ml_r6_unit_ref';
+  const refTitle = 'R6 单元私有参考标题';
+  const refTemplate = {
+    id: refId, name: refTitle, visibility: 'private', owner_id: 'demo_marketing',
+    structure: { hook: 'ref' }, body_md: 'R6 单元私有参考正文', source_asset: ''
+  };
+  const existing = {
+    id: 'ml_r6_unit_target', name: 'AI拆解·原标题', visibility: 'team', owner_id: 'demo_marketing',
+    structure: { hook3s: ['原钩子'], meta: { topicId: 'mt_r6_unit', referenceTemplateId: refId, referenceTemplateName: refTitle } },
+    body_md: `# AI 拆解 · 原标题\n\n> 生成方式：AI 生成（old）\n> 参考模板：${refTitle}\n\n## 正文\n`
+  };
+  const context = { referenceTemplate: refTemplate, referenceTopic: null };
+  const sanitizedStructure = { hook3s: ['原钩子'], meta: { topicId: 'mt_r6_unit' } };
+  const sanitizedBody = stripTemplateReferenceAnnotation(existing.body_md).trim();
+  const validatedRenameForm = {
+    name: 'AI拆解·新标题', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: sanitizedStructure, body_md: sanitizedBody, source_asset: '', visibility: 'team', owner_id: 'demo_marketing',
+    updated_by: '市场部同事B', updated_at: '2026-12-27T00:00:00.000Z'
+  };
+  // 无参考查看权的同事提交完整脱敏表单：恢复隐藏参考元数据并保留既有原始正文（含标注行）
+  const mergedRename = preserveHiddenTemplateReference(validatedRenameForm, existing, peer, context);
+  assert.notEqual(mergedRename, validatedRenameForm, '返回新合并载荷');
+  assert.equal(validatedRenameForm.structure.meta.referenceTemplateId, undefined, '不修改入参 structure');
+  assert.equal(mergedRename.structure.meta.referenceTemplateId, refId);
+  assert.equal(mergedRename.structure.meta.referenceTemplateName, refTitle);
+  assert.equal(mergedRename.structure.meta.topicId, 'mt_r6_unit');
+  assert.equal(mergedRename.structure.hook3s[0], '原钩子');
+  assert.equal(mergedRename.body_md, existing.body_md, '正文未实质修改时保留既有原始正文');
+  assert.equal(mergedRename.name, 'AI拆解·新标题');
+
+  // 仅传 {name}（body_md/structure 由校验器从既有行补齐）：同样保留既有原始正文
+  const mergedNameOnly = preserveHiddenTemplateReference({
+    ...validatedRenameForm, name: 'AI拆解·仅更名', structure: existing.structure, body_md: existing.body_md.trim()
+  }, existing, peer, context);
+  assert.equal(mergedNameOnly.body_md, existing.body_md);
+  assert.equal(mergedNameOnly.structure.meta.referenceTemplateId, refId);
+
+  // 实质修改正文：保存新正文，仍保留隐藏参考元数据
+  const mergedBodyEdit = preserveHiddenTemplateReference({
+    ...validatedRenameForm, body_md: `${sanitizedBody}\n\n## 同事改写正文`
+  }, existing, peer, context);
+  assert.equal(mergedBodyEdit.body_md.includes('## 同事改写正文'), true);
+  assert.equal(mergedBodyEdit.body_md.includes('参考模板：'), false);
+  assert.equal(mergedBodyEdit.structure.meta.referenceTemplateId, refId);
+  assert.equal(mergedBodyEdit.structure.meta.referenceTemplateName, refTitle);
+  assert.equal(mergedBodyEdit.structure.meta.topicId, 'mt_r6_unit');
+
+  // 归属人/管理员有参考查看权，按提交值原样合并（允许编辑参考信息）
+  const editable = { ...validatedRenameForm, structure: { ...sanitizedStructure, meta: { topicId: 'mt_r6_unit', referenceTemplateId: 'ml_new_ref' } } };
+  assert.equal(preserveHiddenTemplateReference(editable, existing, owner, context), editable, '归属人不触发隐藏参考保护');
+  assert.equal(preserveHiddenTemplateReference(editable, existing, admin, context), editable, '管理员不触发隐藏参考保护');
+  // 无参考元数据的模板不受影响
+  const plain = { ...existing, structure: { hook: 'plain' }, body_md: '普通正文' };
+  assert.equal(preserveHiddenTemplateReference(editable, plain, peer, null), editable);
+});
+
+test('R7-01 stripTemplateReferenceAnnotation：多行/CRLF/正则元字符参考标题完整移除且保留边界之后正文', () => {
+  const boundaries = '\n\n## 正文段落\n正文第一行\n正文第二行';
+  const matrix = [
+    ['单行标题回归', '单行参考标题', '单行参考标题'],
+    ['2 行标题', '两行参考资料\n续行 TWO-B', '两行参考资料\n续行 TWO-B'],
+    ['3 行标题', '三行参考资料\n续行 THREE-B\n续行 THREE-C', '三行参考资料\n续行 THREE-B\n续行 THREE-C'],
+    ['CRLF 标题', 'CRLF 参考资料\r\n续行 CRLF-B', 'CRLF 参考资料\r\n续行 CRLF-B'],
+    ['仅 CR 标题', 'CR 参考资料\r续行 CR-B', 'CR 参考资料\r续行 CR-B'],
+    ['正则元字符标题', '元字符 .*+?()[]{}^$|\\B\n续行 REGEX-B', '元字符 .*+?()[]{}^$|\\B\n续行 REGEX-B']
+  ];
+  for (const [label, name, annotationTitle] of matrix) {
+    const body = `# AI 拆解 · 目标\n\n> 生成方式：AI 生成（old）\n> 参考模板：${annotationTitle}${boundaries}`;
+    const stripped = stripTemplateReferenceAnnotation(body, name);
+    assert.equal(stripped.includes('参考模板：'), false, `${label} 应移除参考标注前缀`);
+    assert.equal(stripped.includes(name.split(/\r\n|\r|\n/)[0]), false, `${label} 应移除参考标题首行`);
+    for (const line of name.split(/\r\n|\r|\n/).slice(1)) {
+      assert.equal(stripped.includes(line), false, `${label} 不应遗留续行 ${line}`);
+    }
+    assert.equal(stripped.includes(boundaries), true, `${label} 应完整保留标注后的空行、标题与正文`);
+    assert.equal(stripped.includes('> 生成方式：AI 生成（old）'), true, `${label} 应保留相邻元数据行`);
+    // 未知/已变更标题时兜底仍剥离首行与续行，且保留边界之后正文
+    const fallbackStripped = stripTemplateReferenceAnnotation(body);
+    assert.equal(fallbackStripped.includes('参考模板：'), false, `${label} 无标题兜底应移除标注`);
+    // 未知标题兜底按边界停止：普通续行均被剥离
+    assert.equal(fallbackStripped.includes(name.split(/\r\n|\r|\n/)[0]), false, `${label} 无标题兜底应移除首行`);
+    assert.equal(fallbackStripped.includes(boundaries), true, `${label} 无标题兜底应完整保留边界之后正文`);
+  }
+
+  // 已知标题含 Markdown 标题/列表样式续行时按已知标题精确移除，不误判为边界
+  const trickyName = ' tricky 标题\n# 续行看似标题\n- 续行看似列表';
+  const trickyBody = `前文\n> 参考模板：${trickyName}\n\n后续正文段落`;
+  assert.equal(stripTemplateReferenceAnnotation(trickyBody, trickyName), '前文\n\n后续正文段落');
+  // 尾部标注后缀/分隔符一并移除
+  const suffixBody = '前文\n> 参考模板：后缀标题 ｜ 来源：参考库\n\n后续正文段落';
+  assert.equal(stripTemplateReferenceAnnotation(suffixBody, '后缀标题'), '前文\n\n后续正文段落');
+  // 前缀形式（无引用符 / 列表项）兜底剥离，续行至空行为止
+  for (const prefix of ['参考模板：', '- 参考模板：', '> 参考模板：']) {
+    const body = `前文\n${prefix}未知标题\n续行 ONE\n续行 TWO\n\n## 后续标题\n后续正文`;
+    assert.equal(stripTemplateReferenceAnnotation(body), '前文\n\n## 后续标题\n后续正文', `${prefix} 前缀兜底`);
+  }
+  // 列表/分节边界：续行后紧跟列表、标题、分隔线或文末均停止，不删除边界本身
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行\n- 列表项\n正文'), '- 列表项\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行\n## 标题\n正文'), '## 标题\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行\n---\n正文'), '---\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\n续行 ONE\n续行 TWO'), '');
+
+  // R7-01/R6-02：非归属同事提交已脱敏多行表单时，既有原多行标注正文与隐藏元数据逐字保留
+  const multiTitle = '多行参考标题\n续行敏感内容';
+  const multiBody = `# AI 拆解 · 多行目标\n\n> 参考模板：${multiTitle}\n\n## 正文段落\n正文内容`;
+  const existing = {
+    id: 'ml_r7_unit_target', name: 'AI拆解·多行目标', visibility: 'team', owner_id: 'demo_marketing',
+    structure: { meta: { topicId: 'mt_r7_unit', referenceTemplateId: 'ml_r7_unit_ref', referenceTemplateName: multiTitle } },
+    body_md: multiBody
+  };
+  const refTemplate = { id: 'ml_r7_unit_ref', name: multiTitle, visibility: 'private', owner_id: 'demo_marketing', structure: {}, body_md: '私有正文', source_asset: '' };
+  const context = { referenceTemplate: refTemplate, referenceTopic: null };
+  const sanitizedView = stripTemplateReferenceAnnotation(multiBody, multiTitle);
+  assert.equal(sanitizedView.includes('续行敏感内容'), false);
+  assert.equal(sanitizedView.includes('## 正文段落\n正文内容'), true);
+  const validatedForm = {
+    name: 'AI拆解·多行目标改名', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { meta: { topicId: 'mt_r7_unit' } }, body_md: sanitizedView, source_asset: '', visibility: 'team', owner_id: 'demo_marketing',
+    updated_by: '市场部同事B', updated_at: '2026-12-27T00:00:00.000Z'
+  };
+  const merged = preserveHiddenTemplateReference(validatedForm, existing, { id: 'demo_marketing_b', role: 'marketing' }, context);
+  assert.equal(merged.body_md, multiBody, '脱敏表单与既有脱敏视图一致时保留原多行标注正文');
+  assert.equal(merged.structure.meta.referenceTemplateName, multiTitle, '保留原多行参考标题元数据');
+  assert.equal(merged.structure.meta.referenceTemplateId, 'ml_r7_unit_ref');
+});
+
+test('R8-01 stripTemplateReferenceAnnotation：LF/CRLF 空行边界一致且完整保留空行与后续正文', () => {
+  // CRLF 已知标题 + CRLF 空行
+  const crlfName = 'R8 CRLF 参考标题第一行\r\nR8 CRLF 第二行';
+  const crlfBody = `# AI 拆解 · R8\r\n\r\n> 生成方式：旧版\r\n> 参考模板：${crlfName}\r\n\r\n普通正文第一段\r\n\r\n## 后续分节\r\n普通正文第二段`;
+  const crlfExpected = '# AI 拆解 · R8\r\n\r\n> 生成方式：旧版\r\n\r\n普通正文第一段\r\n\r\n## 后续分节\r\n普通正文第二段';
+  assert.equal(stripTemplateReferenceAnnotation(crlfBody, crlfName), crlfExpected);
+  // LF 相同结构行为一致
+  const lfName = crlfName.replace(/\r\n/g, '\n');
+  const lfBody = crlfBody.replace(/\r\n/g, '\n');
+  assert.equal(stripTemplateReferenceAnnotation(lfBody, lfName), crlfExpected.replace(/\r\n/g, '\n'));
+  // 历史缺失标题/未知标题兜底：CRLF 空行同样立即结束跳过并逐字保留空行与后续正文
+  const fallbackBody = '前文\r\n> 参考模板：历史旧标题\r\n历史续行\r\n\r\n普通正文段落\r\n\r\n## 后续标题\r\n后续正文';
+  const fallbackExpected = '前文\r\n\r\n普通正文段落\r\n\r\n## 后续标题\r\n后续正文';
+  assert.equal(stripTemplateReferenceAnnotation(fallbackBody), fallbackExpected);
+  assert.equal(stripTemplateReferenceAnnotation(fallbackBody, ''), fallbackExpected);
+  assert.equal(stripTemplateReferenceAnnotation(fallbackBody.replace(/\r\n/g, '\n'), ''), fallbackExpected.replace(/\r\n/g, '\n'));
+  // CRLF 下标题/列表/分隔线/引用边界仍立即终止跳过且保留边界行
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\r\n续行\r\n## 标题\r\n正文'), '## 标题\r\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\r\n续行\r\n- 列表项\r\n正文'), '- 列表项\r\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\r\n续行\r\n---\r\n正文'), '---\r\n正文');
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\r\n续行\r\n> 引用\r\n正文'), '> 引用\r\n正文');
+  // 空行本身逐字保留（含 \r\n）
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：未知\r\n续行\r\n\r\n下段'), '\r\n下段');
+  // 已知标题位于文末时仅移除标注行及其行尾换行，保留前文换行
+  assert.equal(stripTemplateReferenceAnnotation('前文\r\n> 参考模板：结尾标题', '结尾标题'), '前文\r\n');
+});
+
+test('R8-02 stripTemplateReferenceAnnotation：原始/归一化单行标题精确匹配且紧邻正文逐字保留', () => {
+  // 共享归一化规则：同一 ASCII 空白符集折叠为单空格并 trim
+  assert.equal(normalizeReferenceTitle('  R8  单行\t标题\r\n续行  '), 'R8 单行 标题 续行');
+  assert.equal(normalizeReferenceTitle('R8 单行 标题'), 'R8 单行 标题');
+
+  // 单行标题含连续内部空格：生成侧归一化单行标注与原始标注均精确命中
+  const singleTitle = 'R8 单行  多空格   标题';
+  const singleNormalized = normalizeReferenceTitle(singleTitle);
+  assert.equal(singleNormalized, 'R8 单行 多空格 标题');
+  const prose = '紧跟正文段落\n第二行\n## 后续分节\n分节正文';
+  assert.equal(stripTemplateReferenceAnnotation(`> 参考模板：${singleNormalized}\n${prose}`, singleTitle), prose);
+  assert.equal(stripTemplateReferenceAnnotation(`> 参考模板：${singleTitle}\n${prose}`, singleTitle), prose);
+  const crlfProse = '紧跟正文段落\r\n第二行\r\n## 后续分节\r\n分节正文';
+  assert.equal(stripTemplateReferenceAnnotation(`前文\r\n> 参考模板：${singleNormalized}\r\n${crlfProse}`, singleTitle), `前文\r\n${crlfProse}`);
+
+  // 多行标题：原始多行标注（LF/CRLF 正文）与生成侧归一化单行标注均精确命中，紧邻普通正文不被兜底吞掉
+  const multiTitle = 'R8 多行参考标题\n第二行   多空格\n第三行';
+  const multiNormalized = normalizeReferenceTitle(multiTitle);
+  assert.equal(multiNormalized, 'R8 多行参考标题 第二行 多空格 第三行');
+  for (const nl of ['\n', '\r\n']) {
+    const adjacent = ['紧跟正文段落', '第二段', '## 后续分节', '分节正文'].join(nl);
+    const normalizedAnnotation = `> 参考模板：${multiNormalized}${nl}${adjacent}`;
+    assert.equal(stripTemplateReferenceAnnotation(normalizedAnnotation, multiTitle), adjacent, `${JSON.stringify(nl)} 归一化单行标注`);
+    const originalAnnotation = `> 参考模板：${multiTitle.split('\n').join(nl)}${nl}${adjacent}`;
+    assert.equal(stripTemplateReferenceAnnotation(originalAnnotation, multiTitle), adjacent, `${JSON.stringify(nl)} 原始多行标注`);
+    assert.equal(stripTemplateReferenceAnnotation(originalAnnotation, multiTitle.replace(/\n/g, '\r\n')), adjacent, `${JSON.stringify(nl)} 原始标题换行风格交叉兼容`);
+  }
+  // 尾部后缀一并删除且仅删除标注行
+  assert.equal(
+    stripTemplateReferenceAnnotation(`前文\n> 参考模板：${multiNormalized} ｜ 来源：参考库\n紧跟正文`, multiTitle),
+    '前文\n紧跟正文'
+  );
+
+  // 候选数组（meta 记录标题与参考模板当前数据库标题不同/缺失）：均纳入精确匹配
+  const dbTitle = 'R8 数据库  当前标题\r\n续行';
+  const dbNormalized = normalizeReferenceTitle(dbTitle);
+  const dbBody = `> 参考模板：${dbNormalized}\n紧跟正文\n## 后续分节\n分节正文`;
+  const dbExpected = '紧跟正文\n## 后续分节\n分节正文';
+  assert.equal(stripTemplateReferenceAnnotation(dbBody, ['旧标题\n旧续行', dbTitle]), dbExpected);
+  assert.equal(stripTemplateReferenceAnnotation(dbBody, ['', dbTitle]), dbExpected);
+  // 真正未知标题仍按兜底处理
+  assert.equal(stripTemplateReferenceAnnotation('> 参考模板：完全未知标题\n普通续行\n## 后续分节\n分节正文', multiTitle), '## 后续分节\n分节正文');
+});
+
+test('R8-02 参考上下文补充：meta 标题与参考模板当前数据库标题不同或缺失时仍精确剥离并保留紧邻正文', () => {
+  const refId = 'ml_r8_unit_ref';
+  const dbTitle = 'R8 数据库  当前参考标题\n续行二';
+  const dbNormalized = normalizeReferenceTitle(dbTitle);
+  const adjacent = '紧跟正文段落\n## 后续分节\n分节正文';
+  const body = `# AI 拆解\n\n> 生成方式：旧版\n> 参考模板：${dbNormalized}\n${adjacent}`;
+  const expectedBody = `# AI 拆解\n\n> 生成方式：旧版\n${adjacent}`;
+  const referenceTemplate = {
+    id: refId, name: dbTitle, visibility: 'private', owner_id: 'demo_marketing', structure: {}, body_md: '私有参考正文'
+  };
+  const context = { referenceTemplate, referenceTopic: null };
+  for (const metaName of ['旧参考标题\n旧续行', undefined]) {
+    const template = {
+      id: 'ml_r8_unit_target', name: 'AI拆解·R8', visibility: 'team', owner_id: 'demo_marketing',
+      structure: { meta: { topicId: 'mt_r8_unit', referenceTemplateId: refId, ...(metaName ? { referenceTemplateName: metaName } : {}) } },
+      body_md: body
+    };
+    const stripped = stripTemplateReference(template, context);
+    assert.equal(stripped.body_md, expectedBody, `参考模板当前标题候选（meta=${metaName ?? '缺失'}）`);
+    assert.equal('referenceTemplateId' in stripped.structure.meta, false);
+    assert.equal('referenceTemplateName' in stripped.structure.meta, false);
+    const strippedMap = stripTemplateReference(template, {
+      templates: new Map([[refId, referenceTemplate]]),
+      topics: new Map()
+    });
+    assert.equal(strippedMap.body_md, expectedBody);
+    const view = decorateTemplateForActor({ id: 'demo_marketing_b', role: 'marketing' }, template, null, context);
+    assert.equal(view.body_md, expectedBody);
+  }
+  // 历史记录缺失 referenceTemplateName 但保留 referenceTemplateId：同事脱敏表单提交保留既有原始标注正文
+  const existing = {
+    id: 'ml_r8_unit_legacy', name: 'AI拆解·R8 历史', visibility: 'team', owner_id: 'demo_marketing',
+    structure: { meta: { referenceTemplateId: refId, topicId: 'mt_r8_legacy' } },
+    body_md: body
+  };
+  const sanitized = stripTemplateReference(existing, context);
+  assert.equal(sanitized.body_md, expectedBody);
+  const validated = {
+    name: existing.name + '-rename', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { meta: { topicId: 'mt_r8_legacy' } }, body_md: sanitized.body_md, source_asset: '', visibility: 'team',
+    owner_id: 'demo_marketing', updated_by: '市场部同事B', updated_at: '2026-12-27T00:00:00.000Z'
+  };
+  const merged = preserveHiddenTemplateReference(validated, existing, { id: 'demo_marketing_b', role: 'marketing' }, context);
+  assert.equal(merged.body_md, body, '脱敏表单与既有脱敏视图一致时保留既有原始标注正文');
+  assert.equal(merged.structure.meta.referenceTemplateId, refId);
+});
+
+test('R9-01 参考标题归一化与候选集对齐完整 ECMAScript Unicode 空白（旧生成器折叠标注不误删紧邻正文）', () => {
+  // 完整 ECMAScript \s 空白符集：ASCII 空白 + U+00A0/U+1680/U+2000–U+200A/U+2028/U+2029/U+202F/U+205F/U+3000/U+FEFF
+  const unicodeSpaces = [
+    '\t', '\n', '\v', '\f', '\r', ' ', '\u00A0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003',
+    '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A', '\u2028', '\u2029',
+    '\u202F', '\u205F', '\u3000', '\uFEFF'
+  ];
+  for (const ws of unicodeSpaces) {
+    const hex = ws.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+    assert.equal(normalizeReferenceTitle(` α${ws}β `), 'α β', `U+${hex} 应折叠为单空格`);
+    assert.equal(normalizeReferenceTitle(`${ws}R9${ws}`), 'R9', `U+${hex} 首尾应 trim`);
+  }
+  // 非 ECMAScript 空白的零宽字符不折叠
+  assert.equal(normalizeReferenceTitle('R9\u200B标题'), 'R9\u200B标题');
+
+  const specimens = [
+    { key: 'u3000-inner', title: 'R9甲\u3000乙', folded: 'R9甲 乙', nl: '\n' },
+    { key: 'nbsp-inner', title: 'R9\u00A0NBSP\u00A0参考标题', folded: 'R9 NBSP 参考标题', nl: '\r\n' },
+    { key: 'u3000-edges', title: '\u3000R9 首尾全角\u3000', folded: 'R9 首尾全角', nl: '\n' },
+    { key: 'u2003-u2028', title: 'R9\u2003EM\u2028LS\u2029PS', folded: 'R9 EM LS PS', nl: '\r\n' },
+    { key: 'raw-u3000', title: 'R9原样\u3000未折叠\u3000标题', folded: 'R9原样 未折叠 标题', nl: '\n' },
+    { key: 'raw-nbsp-crlf', title: 'R9原样\u00A0NBSP\u00A0标题', folded: 'R9原样 NBSP 标题', nl: '\r\n' }
+  ];
+  for (const { key, title, folded, nl } of specimens) {
+    const lineLabel = nl === '\n' ? 'LF' : 'CRLF';
+    assert.equal(normalizeReferenceTitle(title), folded, `${key} 归一化等于旧生成器折叠结果`);
+    const prose = ['标注后普通正文第一行', '标注后普通正文第二行', '', '## R9 后续分节', '分节正文'].join(nl);
+    const prefix = `# AI 拆解 · ${key}${nl}${nl}> 生成方式：旧版${nl}`;
+    const expectedBody = `${prefix}${prose}`;
+    const rawBody = `${prefix}> 参考模板：${folded}${nl}${prose}`;
+    for (const annotation of [folded, title]) {
+      const body = `${prefix}> 参考模板：${annotation}${nl}${prose}`;
+      const kind = annotation === folded ? '旧生成器折叠' : '原始未折叠';
+      assert.equal(stripTemplateReferenceAnnotation(body, title), expectedBody, `${key} ${lineLabel} ${kind}标注`);
+      assert.equal(stripTemplateReferenceAnnotation(body, [title]), expectedBody, `${key} ${lineLabel} ${kind}候选数组`);
+      assert.equal(stripTemplateReferenceAnnotation(body, ['R9 旧 meta 标题', title]), expectedBody, `${key} ${lineLabel} ${kind}双候选`);
+      assert.equal(body.includes('参考模板：'), true);
+    }
+    if (key === 'u3000-inner') {
+      // b9421b5 规则（仅 ASCII 折叠）产物仍作为第三类候选兼容
+      const mixed = 'R9甲\u3000乙  多空格';
+      const b9421b5Style = 'R9甲\u3000乙 多空格';
+      assert.equal(stripTemplateReferenceAnnotation(`> 参考模板：${b9421b5Style}${nl}${prose}`, mixed), prose);
+      assert.equal(stripTemplateReferenceAnnotation(`> 参考模板：R9甲 乙 多空格${nl}${prose}`, mixed), prose);
+    }
+    // 读取脱敏路径：meta 与库内参考标题保留原 Unicode 空白，正文逐字保留紧邻两行普通正文与空行/分节
+    const refId = `ml_r9_unit_ref_${key}`;
+    const template = {
+      id: `ml_r9_unit_${key}`, name: `AI拆解·${key}`, visibility: 'team', owner_id: 'demo_marketing',
+      structure: { meta: { topicId: 'mt_r9_unit', referenceTemplateId: refId, referenceTemplateName: title } },
+      body_md: rawBody
+    };
+    const referenceTemplate = { id: refId, name: title, visibility: 'private', owner_id: 'demo_marketing', structure: {}, body_md: '私有参考正文', source_asset: '' };
+    const context = { referenceTemplate, referenceTopic: null };
+    const stripped = stripTemplateReference(template, context);
+    assert.equal(stripped.body_md, expectedBody, `${key} 读取脱敏正文逐字保留`);
+    assert.equal('referenceTemplateId' in stripped.structure.meta, false);
+    assert.equal('referenceTemplateName' in stripped.structure.meta, false);
+    assert.equal(decorateTemplateForActor({ id: 'demo_marketing_b', role: 'marketing' }, template, null, context).body_md, expectedBody);
+  }
+  // 非归属同事提交脱敏表单（正文与剥离结果一致）时保留原始含 Unicode 折叠标注的正文与元数据
+  const unicodeTitle = 'R9甲\u3000乙';
+  const raw = '# AI 拆解\n\n> 生成方式：旧版\n> 参考模板：R9甲 乙\n紧邻正文一\n紧邻正文二\n\n## R9 分节\n分节正文';
+  const expected = '# AI 拆解\n\n> 生成方式：旧版\n紧邻正文一\n紧邻正文二\n\n## R9 分节\n分节正文';
+  const existing = {
+    id: 'ml_r9_unit_legacy', name: 'AI拆解·R9 历史', visibility: 'team', owner_id: 'demo_marketing',
+    structure: { meta: { topicId: 'mt_r9_legacy', referenceTemplateId: 'ml_r9_unit_ref', referenceTemplateName: unicodeTitle } },
+    body_md: raw
+  };
+  const ref = { id: 'ml_r9_unit_ref', name: unicodeTitle, visibility: 'private', owner_id: 'demo_marketing', structure: {}, body_md: '私有参考正文', source_asset: '' };
+  const ctx = { referenceTemplate: ref, referenceTopic: null };
+  const sanitized = stripTemplateReference(existing, ctx);
+  assert.equal(sanitized.body_md, expected);
+  const validated = {
+    name: 'AI拆解·R9 历史改名', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { meta: { topicId: 'mt_r9_legacy' } }, body_md: sanitized.body_md, source_asset: '', visibility: 'team',
+    owner_id: 'demo_marketing', updated_by: '市场部同事B', updated_at: '2026-12-27T00:00:00.000Z'
+  };
+  const merged = preserveHiddenTemplateReference(validated, existing, { id: 'demo_marketing_b', role: 'marketing' }, ctx);
+  assert.equal(merged.body_md, raw, '脱敏表单与既有脱敏视图一致时保留原正文');
+  assert.equal(merged.structure.meta.referenceTemplateId, 'ml_r9_unit_ref');
+  assert.equal(merged.structure.meta.referenceTemplateName, unicodeTitle);
+});
+
+test('R9-01 兜底路径：仅含 U+3000/NBSP 等 Unicode 空白的视觉空行与 JS 空行边界一致且逐字保留', () => {
+  for (const nl of ['\n', '\r\n']) {
+    const lineLabel = nl === '\n' ? 'LF' : 'CRLF';
+    for (const visual of ['\u3000', '\u00A0', '\u3000\u00A0\u2003', '\u2028', '\uFEFF']) {
+      const body = ['前文', '> 参考模板：R9 未知历史标题', '历史续行', visual, '普通正文第一行', '普通正文第二行', '', '## R9 后续分节', '分节正文'].join(nl);
+      const expected = ['前文', visual, '普通正文第一行', '普通正文第二行', '', '## R9 后续分节', '分节正文'].join(nl);
+      assert.equal(stripTemplateReferenceAnnotation(body), expected, `${JSON.stringify(visual)} ${lineLabel} 兜底视觉空行`);
+      assert.equal(stripTemplateReferenceAnnotation(body, ''), expected, `${JSON.stringify(visual)} ${lineLabel} 空标题兜底视觉空行`);
+    }
+    // 仅含普通字符的视觉续行仍按未知标注续行剥离，直到空行/## 边界才保留后续分节
+    assert.equal(
+      stripTemplateReferenceAnnotation(['> 参考模板：R9 未知历史标题', '\u3000续行文字', '普通正文', '', '## 分节', '分节正文'].join(nl)),
+      ['', '## 分节', '分节正文'].join(nl),
+      `${lineLabel} 视觉空白开头的普通续行仍剥离`
+    );
+    assert.equal(
+      stripTemplateReferenceAnnotation(['> 参考模板：R9 未知历史标题', '历史续行', '\u00A0', '普通正文'].join(nl)),
+      ['\u00A0', '普通正文'].join(nl),
+      `${lineLabel} 视觉空行终止跳过并保留空行`
+    );
   }
 });

@@ -1,8 +1,8 @@
 const prefix = /^\/(?:assessment|console)(?=\/|$)/;
-const operations = /^\/(?:ops-assets|performance|tasks|manager-reports|social-media|marketing|report|tv-control|tv)(?:\/|$)/;
+const operations = /^\/(?:ops-assets|performance|tasks|manager-reports|social-media|marketing|crm-pool|report|tv-control|tv)(?:\/|$)/;
 const assessment = /^\/(?:assessment-assets|overview|assessment|students|coaches)(?:\/|$)/;
 // 账号登录/退出/当前账号/改密由经营端统一承接：需要营销角色白名单（市场部同事）与经营端权限口径。
-const operationsApi = /^\/api\/(?:(?:performance|tasks|manager-reports|advisor|marketing|report|tv)(?:\/|$)|auth\/(?:wecom(?:\/|$)|(?:login|logout|me|change-password)$))/;
+const operationsApi = /^\/api\/(?:(?:performance|tasks|manager-reports|advisor|marketing|crm-pool|report|tv)(?:\/|$)|auth\/(?:wecom(?:\/|$)|(?:login|logout|me|change-password)$))/;
 const assessmentApi = /^\/api\/(?:health$|hub(?:\/|$)|assessment(?:\/|$))/;
 
 export function routeOwner(pathname) {

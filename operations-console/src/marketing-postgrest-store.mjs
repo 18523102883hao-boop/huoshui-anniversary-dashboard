@@ -22,7 +22,9 @@ const RPC = Object.freeze({
   remove: 'marketing_delete',
   getScoringConfig: 'marketing_get_scoring_config',
   setScoringConfig: 'marketing_set_scoring_config',
-  seedIfEmpty: 'marketing_seed_if_empty'
+  seedIfEmpty: 'marketing_seed_if_empty',
+  shareTopic: 'marketing_topic_share',
+  saveBreakdown: 'marketing_save_breakdown'
 });
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -33,6 +35,9 @@ const ID_PREFIX = Object.freeze({ topics: 'mt', benchmarks: 'mb', templates: 'ml
 function mapRpcError(errorBody, httpStatus) {
   const code = String(errorBody?.code ?? '').trim();
   const message = String(errorBody?.message ?? '').trim();
+  if (message.includes('TOPIC_ACCESS_REVOKED')) {
+    return new StoreError('TOPIC_ACCESS_REVOKED', '选题已收回为私有，当前账号无权继续生成 AI 拆解', 403);
+  }
   const safeChinese = /^[\u4e00-\u9fa5][\u4e00-\u9fa5\w，。、：；（）()·\s\-]{2,160}$/.test(message) && !/[;{}\n\r]/.test(message);
   if (code === '23505') return new StoreError('CONFLICT', '数据已存在（唯一键冲突），请刷新后重试', 409);
   if (code === '23514' || code === '23502' || code === '22P02' || code === '22007' || code === '22008') {
@@ -61,6 +66,15 @@ function normalizeRow(row) {
 function normalizeRows(rows) {
   return Array.isArray(rows) ? rows.map(normalizeRow) : [];
 }
+function normalizeValueDeep(value) {
+  if (Array.isArray(value)) return value.map(normalizeValueDeep);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = normalizeValueDeep(item);
+    return out;
+  }
+  return normalizeValue(value);
+}
 function normalizeConfig(config) {
   if (!config || typeof config !== 'object') return config;
   return { ...config, updatedAt: normalizeValue(config.updatedAt) };
@@ -78,7 +92,8 @@ function defaultsFor(resource, nowIso) {
         low_fan_label: '优秀内容候选·粉丝待核', low_fan_reasons: [], low_fan_ratio: null,
         is_preferred: false, is_zero_fans: false, fans_value: null, likes_value: null, days_since_publish: null,
         business_line: 'general', status: 'idea', scores: null, score_total: 0, score_breakdown: null,
-        weight_label: WEIGHT_LABEL, count_history: [], created_by: '', created_by_name: '', created_at: nowIso, updated_at: nowIso
+        weight_label: WEIGHT_LABEL, count_history: [], visibility: 'team', owner_id: '', shared_by: '', shared_at: null,
+        created_by: '', created_by_name: '', created_at: nowIso, updated_at: nowIso
       };
     case 'benchmarks':
       return {
@@ -90,7 +105,7 @@ function defaultsFor(resource, nowIso) {
     case 'templates':
       return {
         platform: 'douyin', format: '口播', business_line: 'general', status: 'active', structure: {},
-        body_md: '', source_asset: '', updated_by: '', updated_at: nowIso, created_at: nowIso
+        body_md: '', source_asset: '', visibility: 'team', owner_id: '', updated_by: '', updated_at: nowIso, created_at: nowIso
       };
     case 'tasks':
       return {
@@ -261,11 +276,18 @@ export function createMarketingPostgrestStore({
     /* 选题 */
     listTopics: () => list('topics'),
     getTopic: (id) => get('topics', id),
-    findTopicByPlatformItem: async (platform, platformItemId) => {
+    findTopicByPlatformItem: async (platform, platformItemId, ownerId = null) => {
       const keyText = String(platformItemId || '');
       if (!keyText) return null;
       await ensureSeeded();
-      const result = await callRpc(RPC.findTopic, { p_platform: String(platform || '').toLowerCase(), p_item_id: keyText });
+      const p = String(platform || '').toLowerCase();
+      if (ownerId !== null && ownerId !== undefined) {
+        const owner = String(ownerId);
+        const rows = await list('topics');
+        return rows.find((row) => row.platform === p && String(row.platform_item_id || '') === keyText
+          && String(row.owner_id || row.created_by || row.captured_by || '') === owner) || null;
+      }
+      const result = await callRpc(RPC.findTopic, { p_platform: p, p_item_id: keyText });
       return result ? normalizeRow(result) : null;
     },
     createTopic: async (doc) => {
@@ -273,6 +295,36 @@ export function createMarketingPostgrestStore({
       return create('topics', record);
     },
     updateTopic: (id, doc, expected) => update('topics', id, expected ? { ...doc, _capture_guard: expected } : doc),
+    /** 原子分享/收回：单 RPC 事务更新选题与关联 AI 拆解模板可见性 */
+    setTopicShare: async ({ topicId, topicPatch = {}, templateOwnerId = '', templateVisibility = 'team', nowIso } = {}) => {
+      const result = await callRpc(RPC.shareTopic, {
+        p_topic_id: String(topicId || ''),
+        p_topic_patch: topicPatch && typeof topicPatch === 'object' ? topicPatch : {},
+        p_template_patch: {
+          visibility: templateVisibility === 'private' ? 'private' : 'team',
+          owner_id: String(templateOwnerId || ''),
+          updated_at: nowIso || new Date(now()).toISOString()
+        }
+      });
+      return result ? normalizeValueDeep(result) : null;
+    },
+    /** N11：同一事务内锁定关联选题并复核可见性/归属人，原子写入 AI 拆解模板 */
+    saveBreakdownTemplate: async ({ topicId, templateId, template = {}, actor = {} } = {}) => {
+      const result = await callRpc(RPC.saveBreakdown, {
+        p_topic_id: String(topicId || ''),
+        p_template_id: String(templateId || ''),
+        p_template_doc: template && typeof template === 'object' ? template : {},
+        p_actor: {
+          id: String(actor.id || ''), role: String(actor.role || ''), department: String(actor.department || ''),
+          isAdmin: actor.isAdmin === true, isManager: actor.isManager === true
+        }
+      });
+      const out = result ? normalizeValueDeep(result) : null;
+      if (!out || !out.template) {
+        throw new StoreError('UPSTREAM_UNAVAILABLE', 'AI 拆解保存服务响应异常，请稍后再试', 502);
+      }
+      return { template: normalizeRow(out.template), topic: out.topic ? normalizeRow(out.topic) : null, created: out.created === true };
+    },
     /* 对标账号 */
     listBenchmarks: () => list('benchmarks'),
     getBenchmark: (id) => get('benchmarks', id),

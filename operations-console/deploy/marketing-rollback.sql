@@ -7,6 +7,8 @@
 
 BEGIN;
 
+DROP FUNCTION IF EXISTS public.marketing_topic_share(text, jsonb, jsonb);
+DROP FUNCTION IF EXISTS public.marketing_save_breakdown(text, text, jsonb, jsonb);
 DROP FUNCTION IF EXISTS public.marketing_seed_if_empty(jsonb);
 DROP FUNCTION IF EXISTS public.marketing_set_scoring_config(jsonb);
 DROP FUNCTION IF EXISTS public.marketing_get_scoring_config();
@@ -22,7 +24,12 @@ DROP FUNCTION IF EXISTS marketing_private.resource_table(text);
 DROP FUNCTION IF EXISTS marketing_private.resource_pk(text);
 DROP FUNCTION IF EXISTS marketing_private.resource_columns(text);
 DROP FUNCTION IF EXISTS marketing_private.resource_defaults(text);
+DROP FUNCTION IF EXISTS marketing_private.strip_reference_annotation(text, text);
+DROP FUNCTION IF EXISTS marketing_private.strip_reference_annotation_names(text, text[]);
 
+DROP TABLE IF EXISTS marketing_private.marketing_topics_privacy_rollback_backup;
+DROP TABLE IF EXISTS marketing_private.marketing_topics_privacy_backup;
+DROP TABLE IF EXISTS marketing_private.marketing_templates_privacy_backup;
 DROP TABLE IF EXISTS marketing_private.marketing_meta;
 DROP TABLE IF EXISTS marketing_private.marketing_hotspots;
 DROP TABLE IF EXISTS marketing_private.marketing_scoring_config;

@@ -1,5 +1,5 @@
 import { StoreError } from './store-utils.mjs';
-import { BUSINESS_LINE_LABELS, PLATFORM_LABELS } from './marketing-core.mjs';
+import { BUSINESS_LINE_LABELS, PLATFORM_LABELS, normalizeReferenceTitle } from './marketing-core.mjs';
 
 /**
  * 新媒体营销中心 · AI 拆解与脚本生成（纯逻辑 + 本机 AI 桥客户端）。
@@ -135,7 +135,10 @@ export function createMarketingAiBridgeClient({ baseUrl = '', timeoutMs = MARKET
 
 /** 选取最适合当前选题的参考内容模板：抖音 + 分镜/口播 + 同业务线/通用优先，按 id 兜底保证确定性 */
 export function selectReferenceTemplate(topic = {}, templates = []) {
-  const active = (Array.isArray(templates) ? templates : []).filter((item) => item && item.status !== 'archived' && item.status !== 'draft' && !isAiGeneratedTemplate(item));
+  // R4-03 纵深防御：私有模板永不作为 AI 拆解参考模板（业务层参考池同样只取团队可见模板）
+  const active = (Array.isArray(templates) ? templates : []).filter((item) => item
+    && item.visibility !== 'private'
+    && item.status !== 'archived' && item.status !== 'draft' && !isAiGeneratedTemplate(item));
   if (!active.length) return null;
   const score = (item) => {
     let total = 0;
@@ -495,7 +498,11 @@ function modeText(meta = {}) {
 export function buildBreakdownBodyMd({ topic = {}, result = {}, meta = {}, maxChars = MARKETING_AI_BODY_MD_MAX } = {}) {
   const lines = [`# AI 拆解 · ${clipText(String(topic.title || '未命名选题'), 120)}`, ''];
   lines.push(`> 生成方式：${modeText(meta)} ｜ 生成人：${meta.generatedByName || meta.generatedBy || '—'} ｜ 时间：${meta.generatedAt || '—'}`);
-  if (meta.referenceTemplateName) lines.push(`> 参考模板：${meta.referenceTemplateName}`);
+  if (meta.referenceTemplateName) {
+    // R7-01 / R8-02：生成侧写入标注行时按共享规则归一化标题为单行；读取/写入脱敏同时精确匹配原始与归一化标题
+    const referenceName = normalizeReferenceTitle(meta.referenceTemplateName);
+    if (referenceName) lines.push(`> 参考模板：${referenceName}`);
+  }
   if (result.sourceMaterial) {
     const source = result.sourceMaterial;
     lines.push('', '## 素材来源', SOURCE_MATERIAL_LABELS[source.mode] || '仅标题');

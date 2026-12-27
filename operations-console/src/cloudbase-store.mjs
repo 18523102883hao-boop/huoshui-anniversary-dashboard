@@ -124,6 +124,7 @@ export function createCloudbaseStore(config = {}) {
     const auth = await getAuthRecord(id);
     return {
       exists: true, role: member.role, isAdmin: member.isAdmin, isManager: member.role === 'manager',
+      accountRole: String(user.role || member.role || ''),
       webRole: String(auth?.webRole || ''), name: member.name, phone: member.phone,
       disabled: auth?.disabled === true, tokenVersion: Number(auth?.tokenVersion) || 0, isDefaultPassword: auth?.isDefaultPassword === true
     };
