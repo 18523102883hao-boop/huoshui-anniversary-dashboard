@@ -3,14 +3,14 @@
  * 监督用途：为 role=crm_pool_bff 签发 Supabase 兼容 HS256 JWT（仅本机运行，不落盘到仓库、不打印令牌）。
  *
  * 用法（在受控终端交互输入；绝不把密钥写入命令行参数/仓库/日志）：
- *   node deploy/crm-pool/mint-crm-pool-rpc-token.mjs --env-out ~/.config/crm-pool-bff/crm-pool.env
+ *   node deploy/crm-pool/mint-crm-pool-rpc-token.mjs --env-out <受控配置目录>/crm-pool-bff/crm-pool.env
  *
  * 输入（任选其一，优先级从低到高）：
  *   - 终端隐藏输入 Supabase 项目 Settings → API → JWT Secret；
  *   - 环境变量 SUPABASE_JWT_SECRET_FILE 指向 root-only 密钥文件；
  *   - 环境变量 SUPABASE_JWT_SECRET（不推荐，避免进入 shell 历史/进程环境列表）。
  *
- * 输出：仅把最小权限令牌写入 0600 文件（默认 ~/.config/crm-pool-bff/crm-pool.env）：
+ * 输出：仅把最小权限令牌写入 0600 文件（默认 <受控配置目录>/crm-pool-bff/crm-pool.env）：
  *   CRM_POOL_STORE_MODE=postgrest
  *   CRM_POOL_UPSTREAM_TOKEN=<role=crm_pool_bff 的 JWT>
  * 标准输出只打印布尔/过期时间/目标路径，绝不打印令牌或 JWT Secret。

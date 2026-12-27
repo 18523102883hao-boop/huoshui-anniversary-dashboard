@@ -3,13 +3,14 @@
  * 模块 4 · 企微员工客户公海原型自动验收（Playwright Chromium · iPhone 13 390×844 触屏/移动 UA 仿真；隔离原型，不发起真实外呼）。
  * 说明：本机 Playwright WebKit 启动挂起，改用 Chromium iPhone 13 设备仿真；真机 iPhone / 企微内置浏览器仍未实测。
  * 运行：node scripts/verify-crm-prototype.mjs
- * 截图目录：PROTO_SHOT_DIR（默认外接盘 /Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-prototype-shots，目录不存在时回退 docs/crm-pool/evidence）
+ * 截图目录：PROTO_SHOT_DIR（默认写入仓库 docs/crm-pool/evidence；自定义位置请经环境变量传入）
  */
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { chromium, devices } from '@playwright/test';
 
 const BASE = String(process.env.PROTO_URL || 'http://127.0.0.1:45961/').replace(/\/?$/, '/');
-const SHOTS = process.env.PROTO_SHOT_DIR || '/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-prototype-shots';
+const SHOTS = process.env.PROTO_SHOT_DIR || fileURLToPath(new URL('../docs/crm-pool/evidence', import.meta.url));
 try { mkdirSync(SHOTS, { recursive: true }); } catch { mkdirSync(SHOTS, { recursive: true }); }
 
 const results = [];
@@ -21,7 +22,7 @@ function check(name, ok, detail = '') {
 }
 const phone = devices['iPhone 13'];
 
-const chromePath = process.env.LOCAL_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chromePath = process.env.LOCAL_CHROME || '';
 const browser = await chromium.launch({
   ...(existsSync(chromePath) ? { executablePath: chromePath } : {}),
   args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']

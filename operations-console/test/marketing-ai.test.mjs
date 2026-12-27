@@ -1191,3 +1191,227 @@ test('R4-03 团队 AI 拆解参考池严守团队可见边界：归属人私有�
     await srv.close();
   }
 });
+
+test('R5-03 生成期间参考选题被撤回：正常与降级路径下新团队拆解均零私有参考标题/ID/正文泄露', async () => {
+  const generated = generateTemplateFallback({ topic: { business_line: 'general' } });
+  let gate = null;
+  let bridgeMode = 'result';
+  let generateCalls = 0;
+  let storeRef = null;
+  const makeGate = () => {
+    let signal;
+    let release;
+    const arrived = new Promise((resolve) => { signal = resolve; });
+    const promise = new Promise((resolve) => { release = resolve; });
+    gate = { arrived, signal, release, promise };
+    return gate;
+  };
+  const srv = await startServer({
+    wrapMarketingStore: (base) => { storeRef = base; return base; },
+    configOverrides: {
+      marketingAiBridge: {
+        async generate() {
+          generateCalls += 1;
+          const current = gate;
+          if (current) { current.signal(); await current.promise; }
+          if (bridgeMode === 'throw') throw new Error('R5-03 synthetic upstream down');
+          return { result: generated };
+        }
+      }
+    }
+  });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const assertNoMarkers = (surfaces, markers, label) => {
+      for (const surface of surfaces) {
+        for (const marker of markers) {
+          assert.equal(String(surface).includes(marker), false, `${label} 不得出现私有参考标记 ${marker}`);
+        }
+      }
+    };
+    async function createReference(suffix, title, body) {
+      const topicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: `R5-03 参考选题 ${suffix}`, source_type: 'collection', platform: 'douyin',
+        platform_item_id: `r5-03-ref-${suffix}`, source_url: `https://example.com/r5/03/ref/${suffix}`, business_line: 'general'
+      } });
+      assert.equal(topicRes.status, 200, JSON.stringify(topicRes.body).slice(0, 200));
+      const refTopicId = topicRes.body.data.topic.id;
+      const shared = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: true } });
+      assert.equal(shared.status, 200, JSON.stringify(shared.body).slice(0, 200));
+      const tplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+        name: title, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+        source_asset: `topic:${refTopicId}`, body_md: body, structure: { hook: `${suffix} 参考结构` }
+      } });
+      assert.equal(tplRes.status, 200, JSON.stringify(tplRes.body).slice(0, 200));
+      const template = tplRes.body.data.template;
+      assert.equal(template.visibility, 'team');
+      return { refTopicId, template };
+    }
+    async function runScenario(suffix, title, body, { degraded }) {
+      const reference = await createReference(suffix, title, body);
+      const peerBefore = await peer.request('/api/marketing/templates');
+      assert.equal((peerBefore.body.data.items || []).some((item) => item.id === reference.template.id), true, '撤回前参考模板应对同事可见');
+      const targetRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: `R5-03 团队目标选题 ${suffix}`, source_type: 'manual', platform: 'douyin', business_line: 'general'
+      } });
+      assert.equal(targetRes.status, 200, JSON.stringify(targetRes.body).slice(0, 200));
+      const targetTopicId = targetRes.body.data.topic.id;
+      bridgeMode = degraded ? 'throw' : 'result';
+      const g = makeGate();
+      const pending = owner.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, {
+        method: 'POST', body: { manualTranscript: `R5-03 ${suffix} 口播文本`, ...(degraded ? { fallback: true } : {}) }
+      });
+      await Promise.race([g.arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('R5-03 bridge not reached')), 4000))]);
+      const unshare = await owner.request(`/api/marketing/topics/${reference.refTopicId}/share`, { method: 'POST', body: { shared: false } });
+      assert.equal(unshare.status, 200, JSON.stringify(unshare.body).slice(0, 200));
+      assert.equal(unshare.body.data.topic.visibility, 'private');
+      const peerAfterRetract = await peer.request('/api/marketing/templates');
+      assert.equal((peerAfterRetract.body.data.items || []).some((item) => item.id === reference.template.id), false, '参考选题撤回后参考模板应从同事列表消失');
+      gate = null;
+      g.release();
+      const res = await pending;
+      assert.equal(res.status, 200, JSON.stringify(res.body).slice(0, 240));
+      const tpl = res.body.data.template;
+      assert.equal(tpl.visibility, 'team');
+      if (degraded) assert.equal(res.body.data.degraded, true);
+      const markers = [reference.template.id, title, body];
+      assertNoMarkers([res.text, JSON.stringify(tpl.structure), String(tpl.body_md || '')], markers, `R5-03 ${suffix} 生成响应`);
+      assert.equal('referenceTemplateId' in tpl.structure.meta, false);
+      assert.equal('referenceTemplateName' in tpl.structure.meta, false);
+      assert.equal(String(tpl.body_md || '').includes('参考模板'), false);
+      assert.equal(tpl.structure.meta.topicId, targetTopicId, '其他元数据保持完整');
+      const raw = storeRef.getTemplate(tpl.id);
+      assertNoMarkers([JSON.stringify(raw)], markers, `R5-03 ${suffix} 持久化记录`);
+      const peerList = await peer.request('/api/marketing/templates');
+      const peerBoot = await peer.request('/api/marketing/bootstrap');
+      const peerReuse = await peer.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(peerReuse.status, 200, JSON.stringify(peerReuse.body).slice(0, 200));
+      assertNoMarkers([peerList.text, peerBoot.text, peerReuse.text], markers, `R5-03 ${suffix} 同事读取`);
+      const peerTpl = (peerList.body.data.items || []).find((item) => item.id === tpl.id);
+      assert.ok(peerTpl && peerTpl.visibility === 'team');
+      assert.equal('referenceTemplateId' in peerTpl.structure.meta, false);
+      assert.equal('referenceTemplateName' in peerTpl.structure.meta, false);
+      assert.equal(String(peerTpl.body_md || '').includes(title), false);
+    }
+    await runScenario('normal', 'R5-03 私有参考标题·正常路径', 'R5-03 私有参考正文·正常路径', { degraded: false });
+    await runScenario('fallback', 'R5-03 私有参考标题·降级路径', 'R5-03 私有参考正文·降级路径', { degraded: true });
+    assert.equal(generateCalls, 2);
+  } finally {
+    if (gate) gate.release();
+    await srv.close();
+  }
+});
+
+test('R5-01 旧版跨引用记录在列表、复用、主动分享出口按读者权限脱敏且不影响归属人/admin', async () => {
+  let storeRef = null;
+  const srv = await startServer({ wrapMarketingStore: (base) => { storeRef = base; return base; } });
+  try {
+    const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+    const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+    const admin = await loginClient(srv.base, DEMO_ACCOUNTS.admin.phone, DEMO_ACCOUNTS.admin.password);
+    const refTopicId = 'mt_r501_ref_topic';
+    const refId = 'ml_r501_private_ref';
+    const refTitle = 'R5-01 私有参考标题哨兵';
+    const refBody = 'R5-01 私有参考正文哨兵';
+    const oldTeamTopicId = 'mt_r501_old_team_topic';
+    const oldPrivateTopicId = 'mt_r501_old_private_topic';
+    const oldTeamTplId = 'ml_r501_old_team_tpl';
+    const oldPrivateTplId = 'ml_r501_old_private_tpl';
+    const stamp = '2026-12-26T00:00:00.000Z';
+    const oldBody = (title) => [
+      `# AI 拆解 · ${title}`, '',
+      '> 生成方式：AI 生成（old） ｜ 生成人：市场部示例 ｜ 时间：2026-12-26T00:00:00.000Z',
+      `> 参考模板：${refTitle}`, '',
+      '## 抖音口播与分镜脚本', '', '### 标题', '旧版生成标题', ''
+    ].join('\n');
+    const oldMeta = (topicId, topicTitle) => ({
+      mode: 'ai', degraded: false, provider: 'old', model: 'old', topicId, topicTitle, targetBusinessLine: 'general', sourceKey: 'old',
+      referenceTemplateId: refId, referenceTemplateName: refTitle,
+      generatedAt: stamp, generatedBy: 'demo_marketing', generatedByName: '市场部示例'
+    });
+    const oldStructure = (topicId, topicTitle) => ({
+      breakdown: { hook3s: ['旧版生成钩子'], structure: ['旧版生成结构'] },
+      script: { title: '旧版生成标题', oralScript: '旧版生成口播', storyboard: [], cta: '' },
+      meta: oldMeta(topicId, topicTitle)
+    });
+    storeRef._db.topics.push(
+      { id: refTopicId, title: 'R5-01 私有参考关联选题', source_type: 'collection', platform: 'douyin', platform_item_id: 'r5-01-ref-item', owner_id: 'demo_marketing', visibility: 'private', captured_by: 'demo_marketing', captured_by_name: '市场部示例', created_by: 'demo_marketing', created_by_name: '市场部示例', business_line: 'general', status: 'idea', shared_by: '', shared_at: null, captured_at: stamp, created_at: stamp, updated_at: stamp },
+      { id: oldTeamTopicId, title: 'R5-01 旧团队选题', source_type: 'manual', platform: 'douyin', platform_item_id: '', owner_id: 'demo_marketing', visibility: 'team', captured_by: 'demo_marketing', captured_by_name: '市场部示例', created_by: 'demo_marketing', created_by_name: '市场部示例', business_line: 'general', status: 'idea', shared_by: 'demo_marketing', shared_at: stamp, captured_at: stamp, created_at: stamp, updated_at: stamp },
+      { id: oldPrivateTopicId, title: 'R5-01 旧私有选题', source_type: 'collection', platform: 'douyin', platform_item_id: 'r5-01-old-private-item', source_url: 'https://example.com/r5/01/old-private', owner_id: 'demo_marketing', visibility: 'private', captured_by: 'demo_marketing', captured_by_name: '市场部示例', created_by: 'demo_marketing', created_by_name: '市场部示例', business_line: 'general', status: 'idea', shared_by: '', shared_at: null, captured_at: stamp, created_at: stamp, updated_at: stamp }
+    );
+    storeRef._db.templates.push(
+      { id: refId, name: refTitle, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active', structure: { hook: 'R5-01 私有结构哨兵' }, body_md: refBody, source_asset: `topic:${refTopicId}`, visibility: 'private', owner_id: 'demo_marketing', updated_by: '市场部示例', created_at: stamp, updated_at: stamp },
+      { id: oldTeamTplId, name: 'AI拆解·R5-01 旧团队记录', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active', structure: oldStructure(oldTeamTopicId, 'R5-01 旧团队选题'), body_md: oldBody('R5-01 旧团队选题'), source_asset: `topic:${oldTeamTopicId}`, visibility: 'team', owner_id: 'demo_marketing', updated_by: '市场部示例', created_at: stamp, updated_at: stamp },
+      { id: oldPrivateTplId, name: 'AI拆解·R5-01 旧私有记录', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active', structure: oldStructure(oldPrivateTopicId, 'R5-01 旧私有选题'), body_md: oldBody('R5-01 旧私有选题'), source_asset: `topic:${oldPrivateTopicId}`, visibility: 'private', owner_id: 'demo_marketing', updated_by: '市场部示例', created_at: stamp, updated_at: stamp }
+    );
+    const markers = [refId, refTitle, refBody];
+    const assertNoMarkers = (surfaces, label) => {
+      for (const surface of surfaces) {
+        for (const marker of markers) assert.equal(String(surface).includes(marker), false, `${label} 不得出现私有参考标记 ${marker}`);
+      }
+    };
+    const assertClean = (tpl, label) => {
+      assert.ok(tpl, `${label} 模板应存在`);
+      assert.equal('referenceTemplateId' in tpl.structure.meta, false, `${label} 应剥离 referenceTemplateId`);
+      assert.equal('referenceTemplateName' in tpl.structure.meta, false, `${label} 应剥离 referenceTemplateName`);
+      assert.equal(String(tpl.body_md || '').includes('参考模板：'), false, `${label} 应清洗正文参考标注`);
+      assert.equal(tpl.structure.meta.topicId, tpl.source_asset.slice('topic:'.length), `${label} 其他元数据保留`);
+    };
+
+    // 出口 1：列表/导出（bootstrap、templates）
+    const peerList = await peer.request('/api/marketing/templates');
+    const peerBoot = await peer.request('/api/marketing/bootstrap');
+    assert.equal(peerList.status, 200);
+    const peerOldTeam = (peerList.body.data.items || []).find((item) => item.id === oldTeamTplId);
+    assertClean(peerOldTeam, '同事列表读取旧团队记录');
+    assert.equal(peerOldTeam.visibility, 'team');
+    assertNoMarkers([peerList.text, peerBoot.text], '同事列表/bootstrap');
+    const peerExport = await peer.request('/api/marketing/export?resource=templates&format=json');
+    assert.equal(peerExport.status, 200);
+    assertNoMarkers([peerExport.text], '同事模板导出');
+    const ownerList = await owner.request('/api/marketing/templates');
+    const ownerOldTeam = (ownerList.body.data.items || []).find((item) => item.id === oldTeamTplId);
+    assert.equal(ownerOldTeam.structure.meta.referenceTemplateId, refId, '归属人仍可查看自己的私有参考元数据');
+    assert.equal(ownerOldTeam.structure.meta.referenceTemplateName, refTitle);
+    assert.equal(ownerOldTeam.body_md.includes(`> 参考模板：${refTitle}`), true);
+    const adminList = await admin.request('/api/marketing/templates');
+    const adminOldTeam = (adminList.body.data.items || []).find((item) => item.id === oldTeamTplId);
+    assert.equal(adminOldTeam.structure.meta.referenceTemplateId, refId, 'admin 仍可查看私有参考元数据');
+
+    // 出口 2：复用已有拆解
+    const peerReuse = await peer.request(`/api/marketing/topics/${oldTeamTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(peerReuse.status, 200, JSON.stringify(peerReuse.body).slice(0, 200));
+    const peerReuseTpl = peerReuse.body.data.template;
+    assertClean(peerReuseTpl, '同事复用旧团队记录');
+    assertNoMarkers([peerReuse.text], '同事复用旧团队记录');
+    const ownerReuse = await owner.request(`/api/marketing/topics/${oldTeamTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(ownerReuse.status, 200, JSON.stringify(ownerReuse.body).slice(0, 200));
+    assert.equal(ownerReuse.body.data.template.structure.meta.referenceTemplateId, refId, '归属人复用仍可看到私有参考元数据');
+
+    // 出口 3：主动分享到团队时持久化清洗 + 分享后同事读取
+    const shared = await owner.request(`/api/marketing/topics/${oldPrivateTopicId}/share`, { method: 'POST', body: { shared: true } });
+    assert.equal(shared.status, 200, JSON.stringify(shared.body).slice(0, 200));
+    assert.equal(shared.body.data.topic.visibility, 'team');
+    for (const row of [storeRef.getTemplate(oldPrivateTplId)]) {
+      assert.equal(row.visibility, 'team');
+      assertClean(row, '主动分享后持久化记录');
+      assertNoMarkers([JSON.stringify(row)], '主动分享后持久化记录');
+    }
+    const peerAfterShare = await peer.request('/api/marketing/templates');
+    const peerBootAfter = await peer.request('/api/marketing/bootstrap');
+    const peerSharedTpl = (peerAfterShare.body.data.items || []).find((item) => item.id === oldPrivateTplId);
+    assertClean(peerSharedTpl, '分享后同事列表读取旧私有记录');
+    assert.equal(peerSharedTpl.visibility, 'team');
+    assertNoMarkers([peerAfterShare.text, peerBootAfter.text], '分享后同事列表/bootstrap');
+    const peerSharedReuse = await peer.request(`/api/marketing/topics/${oldPrivateTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+    assert.equal(peerSharedReuse.status, 200, JSON.stringify(peerSharedReuse.body).slice(0, 200));
+    assertClean(peerSharedReuse.body.data.template, '分享后同事复用旧私有记录');
+    assertNoMarkers([peerSharedReuse.text], '分享后同事复用旧私有记录');
+    const ownerAfterShare = await owner.request('/api/marketing/templates');
+    const ownerSharedTpl = (ownerAfterShare.body.data.items || []).find((item) => item.id === oldPrivateTplId);
+    assertClean(ownerSharedTpl, '分享持久化清洗后归属人读取');
+  } finally {
+    await srv.close();
+  }
+});

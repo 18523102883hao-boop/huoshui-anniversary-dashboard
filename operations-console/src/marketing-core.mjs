@@ -519,11 +519,100 @@ export function decorateTopicForActor(actor, topic) {
   };
 }
 
-export function decorateTemplateForActor(actor, template, linkedTopic = null) {
+/* ------------------------------ 参考模板元数据脱敏（R5-01 / R5-03） ------------------------------ */
+
+function marketingCollectionGet(collection, id) {
+  const key = String(id ?? '');
+  if (!key) return null;
+  if (collection instanceof Map) return collection.get(key) || null;
+  if (Array.isArray(collection)) return collection.find((item) => item && String(item.id) === key) || null;
+  return null;
+}
+
+/** 读取拆解模板 structure.meta 中记录的参考模板元数据（兼容旧版记录） */
+export function templateReferenceMeta(template) {
+  const structure = template?.structure;
+  const meta = structure && typeof structure === 'object' && !Array.isArray(structure) ? structure.meta : null;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { id: '', name: '' };
+  return {
+    id: String(meta.referenceTemplateId ?? '').trim(),
+    name: String(meta.referenceTemplateName ?? '').trim()
+  };
+}
+
+/** 清洗 body_md 中的参考模板标题标注行（`> 参考模板：…`） */
+export function stripTemplateReferenceAnnotation(bodyMd) {
+  if (typeof bodyMd !== 'string' || !bodyMd) return bodyMd;
+  return bodyMd.split('\n')
+    .filter((line) => !/^>\s*参考模板[：:]/.test(line.replace(/\r$/, '').trim()))
+    .join('\n');
+}
+
+/** 返回剥离 structure.meta.referenceTemplateId/referenceTemplateName 与正文参考标注的模板副本（不修改入参） */
+export function stripTemplateReference(template) {
+  if (!template || typeof template !== 'object') return template;
+  const next = { ...template };
+  if (template.structure && typeof template.structure === 'object' && !Array.isArray(template.structure)) {
+    const cloned = JSON.parse(JSON.stringify(template.structure));
+    if (cloned.meta && typeof cloned.meta === 'object' && !Array.isArray(cloned.meta)) {
+      delete cloned.meta.referenceTemplateId;
+      delete cloned.meta.referenceTemplateName;
+    }
+    next.structure = cloned;
+  }
+  if (typeof template.body_md === 'string') next.body_md = stripTemplateReferenceAnnotation(template.body_md);
+  return next;
+}
+
+/** 写入/分享到团队前的参考校验：参考模板本身及其关联选题（若 source_asset='topic:<id>'）必须仍为 team 可见 */
+export function isTemplateReferenceTeamValid(template, { templates = [], topics = [] } = {}) {
+  const meta = templateReferenceMeta(template);
+  if (!meta.id) return !meta.name;
+  const reference = marketingCollectionGet(templates, meta.id);
+  if (!reference || isPrivateMarketingItem(reference)) return false;
+  const asset = String(reference.source_asset || '');
+  if (!asset.startsWith('topic:')) return true;
+  const linkedTopic = marketingCollectionGet(topics, asset.slice('topic:'.length));
+  return Boolean(linkedTopic) && !isPrivateMarketingItem(linkedTopic);
+}
+
+/**
+ * 按当前读者权限判定模板记录的参考模板是否可见：参考模板对读者不可见（私有或关联选题已私有且读者非归属人/admin）时为 false。
+ * context 可传 { templates, topics }（Map 或数组）或已解析的 { referenceTemplate, referenceTopic }。
+ */
+export function isTemplateReferenceVisibleToActor(actor, template, context = {}) {
+  const meta = templateReferenceMeta(template);
+  if (!meta.id) return !meta.name;
+  let reference = null;
+  if (context && Object.prototype.hasOwnProperty.call(context, 'referenceTemplate')) {
+    reference = context.referenceTemplate || null;
+  } else if (context && context.templates) {
+    reference = marketingCollectionGet(context.templates, meta.id);
+  }
+  if (!reference) return false;
+  const linkedId = topicIdFromTemplate(reference);
+  let linkedTopic = null;
+  if (linkedId) {
+    if (context && Object.prototype.hasOwnProperty.call(context, 'referenceTopic')) {
+      linkedTopic = context.referenceTopic || null;
+    } else if (context && context.topics) {
+      linkedTopic = marketingCollectionGet(context.topics, linkedId);
+    }
+  }
+  return canActorViewTemplate(actor, reference, linkedTopic);
+}
+
+export function decorateTemplateForActor(actor, template, linkedTopic = null, referenceContext = null) {
   if (!template) return template;
   const privateView = isPrivateMarketingItem(template) || Boolean(linkedTopic && isPrivateMarketingItem(linkedTopic));
+  const meta = templateReferenceMeta(template);
+  const hasReference = Boolean(meta.id || meta.name);
+  const needsStrip = referenceContext
+    ? hasReference && !isTemplateReferenceVisibleToActor(actor, template, referenceContext)
+    : (!meta.id && Boolean(meta.name));
+  const view = needsStrip ? stripTemplateReference(template) : template;
   return {
-    ...template,
+    ...view,
     visibility: privateView ? 'private' : 'team',
     owner_id: marketingItemOwnerId(template) || (linkedTopic ? marketingItemOwnerId(linkedTopic) : ''),
     is_private: privateView,

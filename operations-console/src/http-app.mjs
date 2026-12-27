@@ -23,7 +23,8 @@ import {
   validateScoringConfig, validateManagerSubmit, validateDirectorReview, canActorViewMarketingItem, sliceMarketingItems,
   parseMarketingAiPhones, canUseMarketingAiBreakdown, isMarketingAdmin, isMarketingItemOwner, marketingItemOwnerId,
   canActorViewTemplate, sliceMarketingTemplates, canActorManageTopicShare, topicIdFromTemplate, decorateTopicForActor,
-  decorateTemplateForActor, isPrivateMarketingItem, TOPIC_VISIBILITIES, VISIBILITY_LABELS,
+  decorateTemplateForActor, isPrivateMarketingItem, templateReferenceMeta, isTemplateReferenceTeamValid,
+  TOPIC_VISIBILITIES, VISIBILITY_LABELS,
   exportRowsFor, toCsv, EXPORT_COLUMNS, BUSINESS_LINES, BUSINESS_LINE_LABELS, PLATFORMS, PLATFORM_LABELS,
   TEMPLATE_PLATFORMS, TEMPLATE_FORMATS, KNOWLEDGE_CATEGORIES, TOPIC_SOURCE_TYPES, TOPIC_STATUSES, TOPIC_STATUS_LABELS,
   SCORE_DIMENSIONS, WEIGHT_LABEL, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, BENCHMARK_SOURCES, COMMENT_TARGET_TYPES, isValidHttpUrl
@@ -1795,8 +1796,12 @@ export function createHandler({ store, initError = null, config = {} }) {
   }
   function visibleTemplatesForActor(actor, allTemplates, allTopics) {
     const topicMap = new Map(allTopics.map((item) => [String(item.id), item]));
+    const templateMap = new Map(allTemplates.map((item) => [String(item.id), item]));
+    // R5-01：按当前读者权限动态复核 structure.meta.referenceTemplateId，参考模板不可见时实时剥离私有参考元数据/标题标注
     return sliceMarketingTemplates(actor, allTemplates, topicMap)
-      .map((template) => decorateTemplateForActor(actor, template, topicMap.get(String(topicIdFromTemplate(template))) || null));
+      .map((template) => decorateTemplateForActor(actor, template, topicMap.get(String(topicIdFromTemplate(template))) || null, {
+        templates: templateMap, topics: topicMap
+      }));
   }
   function visibleTopicsForActor(actor, allTopics) {
     return sliceMarketingItems(actor, allTopics, 'business_line').map((topic) => decorateTopicForActor(actor, topic));
@@ -2365,12 +2370,30 @@ export function createHandler({ store, initError = null, config = {} }) {
     if (!latestTopic || !canActorViewMarketingItem(actor, latestTopic, 'business_line')) throw breakdownAccessRevokedError();
     return latestTopic;
   }
+  /** R5-01：按最新持久化状态解析模板参考对象及其关联选题，用于交付/复用边界的逐读者可见性复核 */
+  async function loadTemplateReferenceContext(template) {
+    const meta = templateReferenceMeta(template);
+    if (!meta.id) return null;
+    const referenceTemplate = await marketingStore.getTemplate(meta.id);
+    const linkedId = referenceTemplate ? topicIdFromTemplate(referenceTemplate) : '';
+    const referenceTopic = linkedId ? await marketingStore.getTopic(linkedId) : null;
+    return { referenceTemplate, referenceTopic };
+  }
+  /** R5-03：生成期间参考模板或其关联选题被撤回私有时，BFF 在构建结果前复核并按无参考交付（落库边界另有原子复验） */
+  async function isReferenceTemplateStillTeamVisible(referenceTemplate) {
+    if (!referenceTemplate?.id) return false;
+    const [freshTemplates, freshTopics] = await Promise.all([marketingStore.listTemplates(), marketingStore.listTopics()]);
+    return isTemplateReferenceTeamValid({
+      structure: { meta: { referenceTemplateId: referenceTemplate.id, referenceTemplateName: referenceTemplate.name || '' } }
+    }, { templates: freshTemplates, topics: freshTopics });
+  }
   /** R3-01：共享/复用的拆解结果必须对每个独立请求者按最新选题状态重新鉴权后再交付（撤回后非归属人 403 且无正文） */
   async function deliverBreakdownForActor(actor, topicId, result) {
     const latestTopic = await reviewBreakdownTopicForActor(actor, topicId);
     if (!result || !result.template) throw new StoreError('UPSTREAM_UNAVAILABLE', 'AI 拆解保存服务响应异常，请稍后再试', 502);
     if (!canActorViewTemplate(actor, result.template, latestTopic)) throw breakdownAccessRevokedError();
-    return breakdownResponse(decorateTemplateForActor(actor, result.template, latestTopic), {
+    const referenceContext = await loadTemplateReferenceContext(result.template);
+    return breakdownResponse(decorateTemplateForActor(actor, result.template, latestTopic, referenceContext), {
       updated: result.updated === true, warning: result.warning || ''
     });
   }
@@ -2449,7 +2472,9 @@ export function createHandler({ store, initError = null, config = {} }) {
       // R3-01：复用已有拆解同样按最新选题状态复核，撤回为私有后非归属人不得读到旧正文
       const latestTopic = await reviewBreakdownTopicForActor(actor, topic.id);
       if (!canActorViewTemplate(actor, existingTemplate, latestTopic)) throw breakdownAccessRevokedError();
-      return breakdownResponse(decorateTemplateForActor(actor, existingTemplate, latestTopic));
+      // R5-01：旧版记录复用出口同样按当前读者权限动态剥离不可见参考模板元数据与正文标题标注
+      const referenceContext = await loadTemplateReferenceContext(existingTemplate);
+      return breakdownResponse(decorateTemplateForActor(actor, existingTemplate, latestTopic, referenceContext));
     }
     const target = targetBusinessLine || existingTemplate?.structure?.meta?.targetBusinessLine || topic.business_line;
     // R4-03：参考模板严格遵守团队可见边界——仅从 visibility='team' 且未关联私有选题的模板中选取，
@@ -2480,9 +2505,11 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
     const sourceMaterial = normalizeSourceMaterial(source, topic.notes);
     const knowledge = await marketingStore.listKnowledge();
-    const { system, prompt, referenceTemplate } = buildBreakdownPrompt({
+    const promptResult = buildBreakdownPrompt({
       topic, templates: referencePool, knowledge, sourceMaterial, targetBusinessLine: target
     });
+    const { system, prompt } = promptResult;
+    let referenceTemplate = promptResult.referenceTemplate || null;
 
     let result = null;
     let provider = '';
@@ -2554,6 +2581,10 @@ export function createHandler({ store, initError = null, config = {} }) {
     }
 
     result.sourceMaterial = sourceMaterial;
+    // R5-03：生成/降级期间参考模板或其关联选题可能已被撤回为私有；返回与落库前复核最新状态，失效则无参考交付
+    if (referenceTemplate && !(await isReferenceTemplateStillTeamVisible(referenceTemplate))) {
+      referenceTemplate = null;
+    }
     const nowIso = new Date(nowMs).toISOString();
     const meta = {
       mode: degraded ? 'template_fallback' : 'ai',
@@ -2561,7 +2592,7 @@ export function createHandler({ store, initError = null, config = {} }) {
       ...(degraded ? { degradedLabel: MARKETING_AI_FALLBACK_LABEL, fallbackReason } : {}),
       provider, model, elapsedMs,
       topicId: topic.id, topicTitle: topic.title, targetBusinessLine: target, sourceKey,
-      referenceTemplateId: referenceTemplate?.id || '', referenceTemplateName: referenceTemplate?.name || '',
+      ...(referenceTemplate ? { referenceTemplateId: referenceTemplate.id || '', referenceTemplateName: referenceTemplate.name || '' } : {}),
       generatedAt: nowIso, generatedBy: actor.id, generatedByName: actor.name || actor.id || ''
     };
     const structure = buildTemplateStructure(result, meta, MARKETING_AI_STRUCTURE_BUDGET);
@@ -2595,7 +2626,8 @@ export function createHandler({ store, initError = null, config = {} }) {
       throw new StoreError('UPSTREAM_UNAVAILABLE', 'AI 拆解保存服务响应异常，请稍后再试', 502);
     }
     const latestTopic = saved.topic || topic;
-    return breakdownResponse(decorateTemplateForActor(actor, saved.template, latestTopic), { updated: saved.created !== true, warning });
+    const responseReferenceContext = await loadTemplateReferenceContext(saved.template);
+    return breakdownResponse(decorateTemplateForActor(actor, saved.template, latestTopic, responseReferenceContext), { updated: saved.created !== true, warning });
   }
 
   /**

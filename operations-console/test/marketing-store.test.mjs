@@ -596,3 +596,130 @@ test('R3-06 内存 store saveBreakdownTemplate 仅匹配同选题 AI 拆解模�
   assert.match(created.template.id, /^ml_ai_/);
   assert.deepEqual(store.getTemplate(collidingManual.id), collidingBefore, '占用主键的手写模板逐字段不变');
 });
+
+test('R5-03 内存 store saveBreakdownTemplate 团队写入边界剥离已撤回私有参考元数据与正文标题标注', () => {
+  const store = createMarketingStore();
+  store.createTopic({
+    id: 'mt_r503_ref_topic', title: 'R5-03 参考选题', source_type: 'manual', platform: 'douyin',
+    business_line: 'general', status: 'idea', visibility: 'team', owner_id: 'u_owner'
+  });
+  store.createTemplate({
+    id: 'ml_r503_ref', name: 'R5-03 私有参考标题', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { hook: '参考结构' }, body_md: 'R5-03 私有参考正文', source_asset: 'topic:mt_r503_ref_topic',
+    visibility: 'team', owner_id: 'u_owner'
+  });
+  store.createTopic({
+    id: 'mt_r503_target', title: 'R5-03 目标团队选题', source_type: 'manual', platform: 'douyin',
+    business_line: 'general', status: 'idea', visibility: 'team', owner_id: 'u_owner'
+  });
+  const buildDoc = () => ({
+    name: 'AI拆解·R5-03 目标', source_asset: 'topic:mt_r503_target',
+    structure: {
+      breakdown: { hook3s: ['R5-03 目标钩子'] },
+      meta: { topicId: 'mt_r503_target', referenceTemplateId: 'ml_r503_ref', referenceTemplateName: 'R5-03 私有参考标题', generatedAt: '2026-12-27T00:00:00.000Z' }
+    },
+    body_md: '# AI 拆解 · R5-03 目标团队选题\n\n> 生成方式：AI 生成（x） ｜ 生成人：u_owner ｜ 时间：t\n> 参考模板：R5-03 私有参考标题\n\n## 抖音口播与分镜脚本\n'
+  });
+  const assertStripped = (tpl, label) => {
+    assert.equal('referenceTemplateId' in tpl.structure.meta, false, `${label} 应移除 referenceTemplateId`);
+    assert.equal('referenceTemplateName' in tpl.structure.meta, false, `${label} 应移除 referenceTemplateName`);
+    assert.equal(tpl.structure.meta.topicId, 'mt_r503_target', `${label} 其他元数据保留`);
+    assert.equal(tpl.body_md.includes('R5-03 私有参考标题'), false, `${label} 正文不得含私有参考标题`);
+    assert.equal(tpl.body_md.includes('参考模板：'), false, `${label} 正文不得含参考模板标注行`);
+    assert.equal(tpl.body_md.includes('# AI 拆解 · R5-03 目标团队选题'), true, `${label} 正文其余内容保留`);
+    assert.equal(tpl.body_md.includes('## 抖音口播与分镜脚本'), true, `${label} 正文分节保留`);
+  };
+
+  // 参考模板及关联选题均为 team：保留参考元数据
+  const kept = store.saveBreakdownTemplate({
+    topicId: 'mt_r503_target', templateId: 'ml_ai_r503_a', template: buildDoc(), actor: { id: 'u_owner', role: 'marketing' }
+  });
+  assert.equal(kept.template.structure.meta.referenceTemplateId, 'ml_r503_ref');
+  assert.equal(kept.template.structure.meta.referenceTemplateName, 'R5-03 私有参考标题');
+  assert.equal(kept.template.body_md.includes('> 参考模板：R5-03 私有参考标题'), true);
+  // 参考模板被撤回私有：写入前剥离并返回清洗结果
+  store.updateTemplate('ml_r503_ref', { visibility: 'private' });
+  const strippedByTemplate = store.saveBreakdownTemplate({
+    topicId: 'mt_r503_target', templateId: 'ml_ai_r503_a', template: buildDoc(), actor: { id: 'u_owner', role: 'marketing' }
+  });
+  assertStripped(strippedByTemplate.template, '参考模板私有');
+  assertStripped(store.getTemplate(strippedByTemplate.template.id), '参考模板私有落库');
+  // 参考模板仍为 team 但其关联选题已私有：同样剥离
+  store.updateTemplate('ml_r503_ref', { visibility: 'team' });
+  store.updateTopic('mt_r503_ref_topic', { visibility: 'private' });
+  const strippedByTopic = store.saveBreakdownTemplate({
+    topicId: 'mt_r503_target', templateId: 'ml_ai_r503_a', template: buildDoc(), actor: { id: 'u_owner', role: 'marketing' }
+  });
+  assertStripped(strippedByTopic.template, '关联选题私有');
+  assertStripped(store.getTemplate(strippedByTopic.template.id), '关联选题私有落库');
+});
+
+test('R5-01 内存 store setTopicShare 分享到 team 时持久化剥离仍私有参考元数据与标题标注', () => {
+  const store = createMarketingStore();
+  store.createTopic({
+    id: 'mt_r501_ref', title: 'R5-01 私有参考选题', source_type: 'manual', platform: 'douyin',
+    business_line: 'general', status: 'idea', visibility: 'private', owner_id: 'u_owner'
+  });
+  store.createTemplate({
+    id: 'ml_r501_ref', name: 'R5-01 私有参考标题', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { hook: 'R5-01 私有参考结构' }, body_md: 'R5-01 私有参考正文', source_asset: 'topic:mt_r501_ref',
+    visibility: 'private', owner_id: 'u_owner'
+  });
+  store.createTopic({
+    id: 'mt_r501_collection', title: 'R5-01 旧私有收藏', source_type: 'collection', platform: 'douyin',
+    platform_item_id: 'r5-01-store-item', business_line: 'general', status: 'idea', visibility: 'private', owner_id: 'u_owner'
+  });
+  store.createTemplate({
+    id: 'ml_r501_old_tpl', name: 'AI拆解·R5-01 旧私有记录', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: {
+      breakdown: { hook3s: ['旧私有钩子'] },
+      meta: { topicId: 'mt_r501_collection', referenceTemplateId: 'ml_r501_ref', referenceTemplateName: 'R5-01 私有参考标题' }
+    },
+    body_md: '# AI 拆解 · R5-01 旧私有收藏\n\n> 生成方式：AI 生成（x） ｜ 生成人：u_owner ｜ 时间：t\n> 参考模板：R5-01 私有参考标题\n\n## 正文\n',
+    source_asset: 'topic:mt_r501_collection', visibility: 'private', owner_id: 'u_owner'
+  });
+  const shared = store.setTopicShare({
+    topicId: 'mt_r501_collection',
+    topicPatch: { visibility: 'team', owner_id: 'u_owner', shared_by: 'u_owner', shared_at: '2026-12-27T00:00:00.000Z' },
+    templateOwnerId: 'u_owner', templateVisibility: 'team', nowIso: '2026-12-27T00:00:00.000Z'
+  });
+  assert.equal(shared.topic.visibility, 'team');
+  assert.equal(shared.templates.length, 1);
+  for (const tpl of [shared.templates[0], store.getTemplate('ml_r501_old_tpl')]) {
+    assert.equal(tpl.visibility, 'team');
+    assert.equal('referenceTemplateId' in tpl.structure.meta, false);
+    assert.equal('referenceTemplateName' in tpl.structure.meta, false);
+    assert.equal(tpl.structure.meta.topicId, 'mt_r501_collection');
+    assert.equal(tpl.body_md.includes('R5-01 私有参考标题'), false);
+    assert.equal(tpl.body_md.includes('参考模板：'), false);
+    assert.equal(tpl.body_md.includes('## 正文'), true);
+  }
+
+  // 参考模板及其关联选题同为 team（同批分享）时保留参考元数据
+  store.createTopic({
+    id: 'mt_r501_team_ref', title: 'R5-01 团队参考选题', source_type: 'manual', platform: 'douyin',
+    business_line: 'general', status: 'idea', visibility: 'team', owner_id: 'u_owner'
+  });
+  store.createTemplate({
+    id: 'ml_r501_team_ref', name: 'R5-01 团队参考标题', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: {}, body_md: 'R5-01 团队参考正文', source_asset: 'topic:mt_r501_team_ref',
+    visibility: 'team', owner_id: 'u_owner'
+  });
+  store.createTopic({
+    id: 'mt_r501_collection2', title: 'R5-01 旧私有收藏二', source_type: 'collection', platform: 'douyin',
+    platform_item_id: 'r5-01-store-item-2', business_line: 'general', status: 'idea', visibility: 'private', owner_id: 'u_owner'
+  });
+  store.createTemplate({
+    id: 'ml_r501_old_tpl2', name: 'AI拆解·R5-01 旧私有记录二', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+    structure: { meta: { topicId: 'mt_r501_collection2', referenceTemplateId: 'ml_r501_team_ref', referenceTemplateName: 'R5-01 团队参考标题' } },
+    body_md: '# AI 拆解 · R5-01 旧私有收藏二\n\n> 参考模板：R5-01 团队参考标题\n',
+    source_asset: 'topic:mt_r501_collection2', visibility: 'private', owner_id: 'u_owner'
+  });
+  const shared2 = store.setTopicShare({
+    topicId: 'mt_r501_collection2',
+    topicPatch: { visibility: 'team', owner_id: 'u_owner', shared_by: 'u_owner', shared_at: '2026-12-27T00:00:00.000Z' },
+    templateOwnerId: 'u_owner', templateVisibility: 'team', nowIso: '2026-12-27T00:00:00.000Z'
+  });
+  assert.equal(shared2.templates[0].structure.meta.referenceTemplateId, 'ml_r501_team_ref');
+  assert.equal(shared2.templates[0].body_md.includes('> 参考模板：R5-01 团队参考标题'), true);
+});

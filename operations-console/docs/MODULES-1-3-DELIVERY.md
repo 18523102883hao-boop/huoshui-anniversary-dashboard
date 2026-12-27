@@ -2,7 +2,7 @@
 
 > 范围：① 经营首页部门切换与口径联动；② 新媒体 AI 拆解 5 人白名单；③ 抖音收藏/拆解默认私有、主动分享进团队选题、保留分配接收与后端隔离。
 > 状态：**仅本地开发与隔离验证，未 push、未部署、未执行任何生产迁移或生产配置改动，未连接真实客户数据或生产库**。
-> 工作区：`/Users/Zhuanz/orca/workspaces/anniversary-dashboard/ops-crm-pool`（分支 `18523102883hao-boop/ops-crm-pool`，基线 `ccc95df` = 本地 `origin/main` 引用）。
+> 工作区：`<本地工作区>`（分支 `18523102883hao-boop/ops-crm-pool`，基线 `ccc95df` = 本地 `origin/main` 引用）。
 > 基线核实：`git fetch origin main` 返回 `Empty reply from server`（本环境无法访问 GitHub），故“最新 origin/main”只能核对到本地跟踪引用 `ccc95df`（含 PR #7 合并）；未 push、未建 PR。CRM 公海口径按协调者指示暂缓建表/业务编码，另见 `docs/CRM-POOL-REUSE-AND-PROTOTYPE.md`。
 
 ---
@@ -136,10 +136,10 @@
 |---|---|---|
 | 类型检查 | `npm run typecheck` | 通过（0 error） |
 | 单元/接口测试（含构建） | `npm test` | **221/221 通过**（0 失败 0 跳过；含 R1 新增 CRM/权限/营销回归） |
-| PGlite 真实 SQL + 适配器全链路 | `PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs` | **ALL PASSED: 245 checks**（rpc calls 322；含 R1：M9 无归属兜底/重复收藏回滚备份与引用归并、B3 同作品手动采集保持私有、M13 原子分享部分失败回滚/模板联动/任务模板反查隐藏与点评统一授权） |
-| 双端实测（Chromium mock-server） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<free> LOCAL_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ASSESSMENT_SCREENSHOT_DIR=/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2 npx playwright test --config e2e/playwright.config.ts e2e/crm-pool.spec.ts e2e/marketing.spec.ts e2e/s4-home.spec.ts` | **17 通过 / 11 跳过 / 0 失败**（营销 6 通过 4 跳过；S4 首页 5 通过 3 跳过；CRM 6 通过 4 跳过；日志与截图见 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/`） |
+| PGlite 真实 SQL + 适配器全链路 | `PGLITE_MODULE=<本机 PGlite 模块入口> node test/marketing-db.mjs` | **ALL PASSED: 245 checks**（rpc calls 322；含 R1：M9 无归属兜底/重复收藏回滚备份与引用归并、B3 同作品手动采集保持私有、M13 原子分享部分失败回滚/模板联动/任务模板反查隐藏与点评统一授权） |
+| 双端实测（Chromium mock-server） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<free> LOCAL_CHROME="<本机 Chrome 可执行文件>" ASSESSMENT_SCREENSHOT_DIR=<外置盘证据目录>/crm-pool-e2e-shots-r2 npx playwright test --config e2e/playwright.config.ts e2e/crm-pool.spec.ts e2e/marketing.spec.ts e2e/s4-home.spec.ts` | **17 通过 / 11 跳过 / 0 失败**（营销 6 通过 4 跳过；S4 首页 5 通过 3 跳过；CRM 6 通过 4 跳过；日志与截图见 `<外置盘证据目录>/crm-pool-e2e-shots-r2/`） |
 
-> 说明：`/tmp/s4-pglite` 原先缺少 `dist/index.js`，本轮用 `npm install @electric-sql/pglite@0.6.3` 在 `/tmp/s4-pglite` 恢复后执行；不影响仓库依赖。`node_modules` 链接到外接盘 `/Volumes/28AQUATICSCENTRE2T-DATA/ops-crm-pool-nm/node_modules`（已加入本 worktree 的 git exclude，不提交）。
+> 说明：`<本机临时 PGlite 目录>` 原先缺少 `dist/index.js`，本轮用 `npm install @electric-sql/pglite@0.6.3` 在 `<本机临时 PGlite 目录>` 恢复后执行；不影响仓库依赖。`node_modules` 链接到外接盘 `<外置盘共享依赖目录>/node_modules`（已加入本 worktree 的 git exclude，不提交）。
 
 ### 5.1 备份 / 发布 / 回滚方案（未执行，待审批）
 
@@ -188,10 +188,10 @@
 
 | 项 | 整改内容 | 回归证据 |
 |---|---|---|
-| N2 营销回滚私有隔离且可逆 | `deploy/marketing-privacy-share-rollback.sql` 删列前将全部私有/无主选题（含 `legacy_unassigned` 与私有重复行）及私有/关联私有模板完整隔离到 `marketing_private.marketing_topics_privacy_backup` / `marketing_templates_privacy_backup`（RLS 开启零 policy、撤销 PUBLIC/anon/authenticated/service_role/marketing_bff），并从活跃表移除，删列前强断言零残留；正向迁移 `sql/20261226_marketing_privacy_share.sql` 在撤旧全局索引后从备份表幂等无损恢复（原 `owner_id`/`visibility`/来源关联字段原样）并清理已还原行，再建按归属人唯一索引；`deploy/marketing-rollback.sql` 同步清理新增备份表与 `marketing_save_breakdown` | PGlite `test/marketing-db.mjs`：`privacy_rollback_quarantines_private_duplicate_to_backup`、`privacy_rollback_quarantines_private_template_and_keeps_history_refs`、`privacy_rollback_backup_private_tables`、`privacy_rollback_old_rpc_has_zero_private_or_unowned_content`、`privacy_migration_restores_quarantined_private_duplicate_losslessly`、`privacy_migration_restores_duplicate_owner_pair`；原生 PG：`n2_rollback_quarantines_private_unowned_and_old_rpc_zero`、`n2_reapply_restores_both_owner_duplicates_and_private_template`（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify.log`） |
+| N2 营销回滚私有隔离且可逆 | `deploy/marketing-privacy-share-rollback.sql` 删列前将全部私有/无主选题（含 `legacy_unassigned` 与私有重复行）及私有/关联私有模板完整隔离到 `marketing_private.marketing_topics_privacy_backup` / `marketing_templates_privacy_backup`（RLS 开启零 policy、撤销 PUBLIC/anon/authenticated/service_role/marketing_bff），并从活跃表移除，删列前强断言零残留；正向迁移 `sql/20261226_marketing_privacy_share.sql` 在撤旧全局索引后从备份表幂等无损恢复（原 `owner_id`/`visibility`/来源关联字段原样）并清理已还原行，再建按归属人唯一索引；`deploy/marketing-rollback.sql` 同步清理新增备份表与 `marketing_save_breakdown` | PGlite `test/marketing-db.mjs`：`privacy_rollback_quarantines_private_duplicate_to_backup`、`privacy_rollback_quarantines_private_template_and_keeps_history_refs`、`privacy_rollback_backup_private_tables`、`privacy_rollback_old_rpc_has_zero_private_or_unowned_content`、`privacy_migration_restores_quarantined_private_duplicate_losslessly`、`privacy_migration_restores_duplicate_owner_pair`；原生 PG：`n2_rollback_quarantines_private_unowned_and_old_rpc_zero`、`n2_reapply_restores_both_owner_duplicates_and_private_template`（`<外置盘证据目录>/crm-pool-r3-native/verify.log`） |
 | N11 AI 拆解保存与选题撤回原子鉴权 | 正向迁移新增单事务 RPC `public.marketing_save_breakdown(p_topic_id,p_template_id,p_template_doc,p_actor)`（`SECURITY DEFINER` 固定 `search_path`，仅 `marketing_bff` EXECUTE；回滚移除）：先 `SELECT ... FOR UPDATE` 锁定关联选题，按最新 `visibility`/`owner_id` 与调用方角色/部门复核，撤回为私有后非 admin/归属人抛 `TOPIC_ACCESS_REVOKED`（403）且不写库；有权且当前为私有按当前归属人写 `visibility='private'`，绝不写过期 `team`。内存 `createMarketingStore.saveBreakdownTemplate` 同口径；`persistMarketingBreakdown` 改走原子保存 | 单元：`N11 进行中的 AI 拆解跨越选题撤回边界…`（Mock 桥暂停期间归属人收回 200，恢复后 403 `TOPIC_ACCESS_REVOKED`、无模板落库、无生成正文）；PGlite：`n11_private_topic_save_revoked_for_non_owner`、`n11_owner_save_writes_current_private_and_owner`、`n11_admin_save_never_writes_stale_team`；原生 PG：`n11_native_withdraw_race_403_no_write`（观测 `transactionid` 行锁等待） |
 | N9 顾问/销售一线业绩上报能力（跨模块能力口径） | `src/rbac-core.mjs` 新增独立 `canAccessReport`（admin/manager 与全部 `coach` 口径含 advisor/sales/staff）；`publicUser.capabilities` 增补 `report`；`resolveReportActor` 与企微持久上报会话改用 `canAccessReport`，`/api/report`、`/assessment/report` 不再被 `canAccessAssessment` 连带 403 | 单元：`N9 顾问/销售等非教练一线账号保留业绩上报能力…`；顾问 capabilities 为 `{crmPool:true,assessment:false,report:true}`，`/api/report` 200，普通教练 200，市场部 403 |
-| N13 弹层清场旧 toast（共享 Toast 组件） | `ToastProvider` 监听 `crm-sheet-open` 清空旧 toast；CRM `BottomSheet` 打开时派发事件且 `.crm-sheet-overlay` 层级 1300 高于 toast 1200；错误继续在弹层内展示 | 单元：`N13 弹层打开自动清场旧 toast…`；Playwright CRM 双端回归；截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/` |
+| N13 弹层清场旧 toast（共享 Toast 组件） | `ToastProvider` 监听 `crm-sheet-open` 清空旧 toast；CRM `BottomSheet` 打开时派发事件且 `.crm-sheet-overlay` 层级 1300 高于 toast 1200；错误继续在弹层内展示 | 单元：`N13 弹层打开自动清场旧 toast…`；Playwright CRM 双端回归；截图目录 `<外置盘证据目录>/crm-pool-e2e-shots-r3/` |
 | N12 Unicode 成交摘要（CRM/营销一致口径） | CRM 内存 store 使用 Unicode 码点截取 160 与 SQL `left(text,160)` 严格一致（详见 `MODULE-4-CRM-POOL-DELIVERY.md §12`） | 单元/PGlite/原生 PG：`pg_unicode_summary_160_code_points`、`n12_native_unicode_160_code_points` |
 
 ### 8.1 真实网关角色白名单待验说明
@@ -200,9 +200,9 @@
 
 ### 8.2 R3 验证摘要（模块 1–3）
 - `npm run typecheck` 通过；`npm test` **232/232 通过**。
-- PGlite `test/marketing-db.mjs`：**257 checks（rpc calls 321）**；原生 PG 同套件：**257 checks（rpc calls 321）**（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/native-marketingdb.log`）。
-- 原生 PG 自建 R3 验证脚本 19/19 通过（含 M1/N2/N11 等），日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify.log`；临时 PG 17.12 实例测完已停止并清理数据目录与 socket。
-- Playwright 完整套件：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志与截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/`（见 `MODULE-4-CRM-POOL-DELIVERY.md §12.1`）。
+- PGlite `test/marketing-db.mjs`：**257 checks（rpc calls 321）**；原生 PG 同套件：**257 checks（rpc calls 321）**（`<外置盘证据目录>/crm-pool-r3-native/native-marketingdb.log`）。
+- 原生 PG 自建 R3 验证脚本 19/19 通过（含 M1/N2/N11 等），日志 `<外置盘证据目录>/crm-pool-r3-native/verify.log`；临时 PG 17.12 实例测完已停止并清理数据目录与 socket。
+- Playwright 完整套件：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志与截图目录 `<外置盘证据目录>/crm-pool-e2e-shots-r3/`（见 `MODULE-4-CRM-POOL-DELIVERY.md §12.1`）。
 
 ---
 
@@ -210,7 +210,7 @@
 
 | 编号 | 整改内容 | 回归证据 |
 |---|---|---|
-| R3-01 / N11（BLOCKER） | `operations-console/src/http-app.mjs` AI 拆解并发合并与复用路径改为“共享执行、不共享鉴权结论”：每个等待者及执行者在交付前经 `marketingStore.getTopic` 最新 `visibility`/`owner_id` 复核选题与模板可见性（`deliverBreakdownForActor` / `reviewBreakdownTopicForActor`），撤回为私有后非归属人/非管理员一律 `403 TOPIC_ACCESS_REVOKED` 且不返回模板/正文；执行保存者因撤回被拒时归属人/管理员等待者以自身身份重试一次；初始请求命中已撤回私有选题同样 `403 TOPIC_ACCESS_REVOKED` | 单元 `test/marketing-ai.test.mjs`：`R3-01 归属人与非归属同事并发合并同一 AI 拆解…`、`R3-01 复用已有拆解返回路径…`；PGlite `test/marketing-db.mjs`：`r3_01_pglite_overlap_revoke_peer_403_no_body_owner_200_private`；原生 PG 17.12：`native-r4.mjs` 归属人先发/同事先发/事务内撤回（`transactionid` 等待）4 项 PASS，日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/native-r4.log` |
+| R3-01 / N11（BLOCKER） | `operations-console/src/http-app.mjs` AI 拆解并发合并与复用路径改为“共享执行、不共享鉴权结论”：每个等待者及执行者在交付前经 `marketingStore.getTopic` 最新 `visibility`/`owner_id` 复核选题与模板可见性（`deliverBreakdownForActor` / `reviewBreakdownTopicForActor`），撤回为私有后非归属人/非管理员一律 `403 TOPIC_ACCESS_REVOKED` 且不返回模板/正文；执行保存者因撤回被拒时归属人/管理员等待者以自身身份重试一次；初始请求命中已撤回私有选题同样 `403 TOPIC_ACCESS_REVOKED` | 单元 `test/marketing-ai.test.mjs`：`R3-01 归属人与非归属同事并发合并同一 AI 拆解…`、`R3-01 复用已有拆解返回路径…`；PGlite `test/marketing-db.mjs`：`r3_01_pglite_overlap_revoke_peer_403_no_body_owner_200_private`；原生 PG 17.12：`native-r4.mjs` 归属人先发/同事先发/事务内撤回（`transactionid` 等待）4 项 PASS，日志 `<外置盘证据目录>/crm-pool-review-r4-verify/native-r4.log` |
 | R3-02 / N2 | `sql/20261226_marketing_privacy_share.sql` 恢复隔离备份时协调业务唯一键 `(platform, platform_item_id, owner_id)`（`platform_item_id <> ''`）：活跃行优先（回滚期同归属人重收藏的同作品保留活跃行，未分享强制 `private`），冲突旧备份选题标记 `restore_conflict_kept_active` 留存备份表，多条备份同键仅保留最新一条（`restore_conflict_superseded_backup`），关联旧备份模板标记 `restore_conflict_archived_template` 归档并记录 `kept_topic_id`；新唯一索引 `marketing_topics_platform_item_owner_uidx` 100% 可建，备份表保持 RLS 零 policy + 全撤权 | PGlite：`r3_02_rollback_quarantines_and_old_version_recollects_same_item`、`r3_02_reapply_keeps_active_recollection_and_archives_old_backup`；原生 PG：`r3_02_native_rollback_quarantine_and_old_version_recollect`、`r3_02_native_reapply_keeps_active_archives_old_backup_and_index_builds` |
 | R3-06（新引入） | `marketing_save_breakdown` 更新既有模板仅匹配同选题 AI 拆解模板（`source_asset = 'topic:' || p_topic_id AND left(name,5) = 'AI拆解·'`），主键回查同样限定；目标主键被手写模板占用时自动生成新 `ml_ai_*` 主键新建；`src/marketing-store.mjs` 内存 `saveBreakdownTemplate` 使用 `isAiGeneratedTemplate` + 同选题 `source_asset` 同口径并处理主键占用 | 单元：`R3-06 同选题已有手写模板时触发 AI 拆解…`（HTTP，逐字段 deepEqual）、`R3-06 内存 store saveBreakdownTemplate…`；PGlite：`r3_06_ai_save_creates_new_ai_template_not_overwrite_manual`、`r3_06_ai_redo_updates_ai_template_only_manual_unchanged`、`r3_06_ai_save_pk_collision_with_manual_creates_new_pk`；原生 PG（真实 BFF + 适配器）：`r3_06_native_bff_*` 3 项 PASS |
 | R3-05 / N9（跨模块共享登录/报单会话） | `src/http-app.mjs` `resolveActor` 持久报单会话复验改用 `canAccessReport`（与签发同口径），顾问企微 UA 快捷报单首次/后续 `/api/report` 均 200；市场部仍不签发且 403 | 单元 `test/crm-pool-r1.test.mjs`：`R3-05 顾问企微 UA 快捷报单…` |
@@ -220,7 +220,7 @@
 - `npm run typecheck` 通过；`npm test` **239/239 通过**（0 失败 0 跳过）。
 - PGlite `test/marketing-db.mjs`：**ALL PASSED: 263 checks（rpc calls 342）**（含 R3-01/R3-02/R3-06 真实 SQL/适配器/BFF 回归）；`test/crm-pool-db.mjs`：**198 checks（rpc calls 196）**。
 - 原生 PG 17.12 外盘临时实例：`native-r4.mjs` **10/10 PASS**、`native-base.mjs`（B1/M1/ACL）通过、`verify-r3.mjs` 回归 **19/19 PASS**；测完已停库并清理 data/sock。
-- Playwright 五套件：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；含新增移动端 R3-04 历史记录加载更多用例通过）**，日志 `playwright.log` 与 35 张截图见 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/`、`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r4/` 与 `MODULE-4-CRM-POOL-DELIVERY.md §13.1`。
+- Playwright 五套件：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；含新增移动端 R3-04 历史记录加载更多用例通过）**，日志 `playwright.log` 与 35 张截图见 `<外置盘证据目录>/crm-pool-review-r4-verify/`、`<外置盘证据目录>/crm-pool-e2e-shots-r4/` 与 `MODULE-4-CRM-POOL-DELIVERY.md §13.1`。
 - `git diff --check ccc95df..HEAD` 零输出；未 `npm install`、未碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/配置/部署，未推远端未建 PR。
 
 ---
@@ -234,6 +234,23 @@
 
 ### 10.1 R4 复验摘要（模块 1–3；全部隔离/合成数据，未执行 `npm install`）
 - `npm run typecheck` 通过（0 error）；`npm test` **241 tests / 241 pass / 0 fail / 0 skipped**。
-- PGlite `PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs`：**ALL PASSED: 266 checks（rpc calls 376）**；`test/crm-pool-db.mjs`：**ALL PASSED: 198 checks（rpc calls 196）**。
-- 原生 PostgreSQL 17.12 外盘临时实例（`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/pg-local`，Unix socket 45998，数据库 `r5marketing`/`r5crm`/`r5verify3`）：`native-r5.mjs` **12/12 PASS**（迁移幂等、R3-01 4 项、R3-06 3 项、R3-02 2 项、R4-01、R4-03）；`native-base.mjs`（B1 四路径、M1、ACL/RLS、m6）通过；`verify-r3.mjs` 回归 **19/19 PASS**（N1 5 条行锁路径、M1、N2、N3、N7、N8、N11、N12）；营销最小权限复核 11 个 RPC 全部 `SECURITY DEFINER` + `search_path=pg_catalog` + 仅 `marketing_bff`、12 张 `marketing_private` 表（含 3 张隐私备份表）RLS 开/0 policy/0 非所有者授权、schema USAGE 泄露 0；日志均在 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/`。测完已 `pg_ctl stop`（status 确认 no server running）并删除 `pg-local/data` 与 socket 目录。
+- PGlite `PGLITE_MODULE=<本机 PGlite 模块入口> node test/marketing-db.mjs`：**ALL PASSED: 266 checks（rpc calls 376）**；`test/crm-pool-db.mjs`：**ALL PASSED: 198 checks（rpc calls 196）**。
+- 原生 PostgreSQL 17.12 外盘临时实例（`<外置盘证据目录>/crm-pool-review-r5-verify/pg-local`，Unix socket 45998，数据库 `r5marketing`/`r5crm`/`r5verify3`）：`native-r5.mjs` **12/12 PASS**（迁移幂等、R3-01 4 项、R3-06 3 项、R3-02 2 项、R4-01、R4-03）；`native-base.mjs`（B1 四路径、M1、ACL/RLS、m6）通过；`verify-r3.mjs` 回归 **19/19 PASS**（N1 5 条行锁路径、M1、N2、N3、N7、N8、N11、N12）；营销最小权限复核 11 个 RPC 全部 `SECURITY DEFINER` + `search_path=pg_catalog` + 仅 `marketing_bff`、12 张 `marketing_private` 表（含 3 张隐私备份表）RLS 开/0 policy/0 非所有者授权、schema USAGE 泄露 0；日志均在 `<外置盘证据目录>/crm-pool-review-r5-verify/`。测完已 `pg_ctl stop`（status 确认 no server running）并删除 `pg-local/data` 与 socket 目录。
 - CRM 归属的 R4-02（跟进分页代际/中止）与 R4-04（回收 CLI 严格参数解析）见 `MODULE-4-CRM-POOL-DELIVERY.md §14` 与 §14.1；Playwright 五套件结果详见该文档 §14.1。
+
+## 11. R5 独立终审整改记录（模块 1–3 相关：R5-01、R5-02、R5-03，2026-12-27）
+
+> 来源：R5 独立终审报告（固定提交 `09d2f61`，2 MAJOR + 1 MINOR），浩哥在工单 event `e1461` 拍板先清理文档本机路径并补齐最后 3 处边缘项再更新 PR；本轮仅本地提交（未 push、未改 PR #9、未合并、未部署）。
+
+| 编号 | 级别 | 整改内容 | 回归证据 |
+|---|---|---|---|
+| R5-03（本提交关闭） | MAJOR | 生成团队 AI 拆解期间参考选题被撤回私有时，在写入/保存边界与交付边界同时执行参考可见性一致性校验：① `sql/20261226_marketing_privacy_share.sql` `marketing_save_breakdown` 在目标选题 `FOR UPDATE` 事务锁内、最终可见性为 `team` 时，按“先关联选题 `FOR SHARE`、再参考模板行 `FOR SHARE`”顺序核查 `structure.meta.referenceTemplateId` 对应参考模板本身及其关联选题（`source_asset='topic:<id>'`）当前是否仍为 `visibility='team'`；若已撤回私有则在落库前彻底移除 `structure.meta.referenceTemplateId/referenceTemplateName` 与 `body_md` 中 `> 参考模板：` 标注行，返回行即清洗后的写入结果。② `src/marketing-store.mjs` `saveBreakdownTemplate` 在内存 team 写入边界执行同一校验/剥离。③ `src/http-app.mjs` `persistMarketingBreakdown` 在 AI 生成成功与模板降级两条路径完成后按最新持久化状态复核参考模板，失效则以无参考元数据/无参考标注行重建 `meta` 与 `body_md` 再落库并返回 | 单元 `test/marketing-ai.test.mjs`：`R5-03 生成期间参考选题被撤回：正常与降级路径下新团队拆解均零私有参考标题/ID/正文泄露`；`test/marketing-store.test.mjs`：`R5-03 内存 store saveBreakdownTemplate 团队写入边界剥离已撤回私有参考元数据与正文标题标注`；PGlite `test/marketing-db.mjs`：`r5_03_pglite_normal_and_fallback_retract_strip_private_reference`、`r5_03_pglite_sql_save_breakdown_strips_retracted_linked_topic_reference`；原生 PG 17.12：`r5_03_native_normal_retract_strips_private_reference`、`r5_03_native_fallback_retract_strips_private_reference`、`r5_03_native_sql_save_boundary_strips_retracted_linked_topic_reference` |
+| R5-01（本提交关闭） | MAJOR | 旧版跨引用记录在列表/复用/主动分享出口按当前读者权限零私有参考泄露：① `src/marketing-core.mjs` 新增参考模板元数据解析/清洗/团队有效性/读者可见性辅助函数，并扩展 `decorateTemplateForActor` 接收参考上下文——若 `structure.meta.referenceTemplateId` 对应参考模板对当前读者不可见（私有或关联选题已私有且读者非归属人/admin），输出 DTO 实时剥离 `referenceTemplateId/referenceTemplateName` 并清洗 `body_md` 的 `> 参考模板：` 标题标注行，归属人/admin 自身查看权限不变；② `src/http-app.mjs` 模板列表/bootstrap/导出（`visibleTemplatesForActor`）传入模板/选题映射，拆解复用、共享交付与保存响应经 `loadTemplateReferenceContext` 按最新持久化状态逐读者复核；③ `sql/20261226_marketing_privacy_share.sql` `marketing_topic_share` 在同步关联模板为 `team` 时将指向仍私有/不可见参考的元数据与标题标注清洗持久化，`src/marketing-store.mjs` `setTopicShare` 同步清洗，双重防御 | 单元 `test/marketing-ai.test.mjs`：`R5-01 旧版跨引用记录在列表、复用、主动分享出口按读者权限脱敏且不影响归属人/admin`；`test/marketing-store.test.mjs`：`R5-01 内存 store setTopicShare 分享到 team 时持久化剥离仍私有参考元数据与标题标注`；PGlite：`r5_01_pglite_legacy_records_list_reuse_share_zero_private_reference`（模拟 R4 旧团队+旧私有记录后重跑当前迁移升级，非归属同事在列表/复用/分享后均零私有参考标题、ID、正文）；原生 PG 17.12：`r5_01_native_legacy_records_list_reuse_share_zero_private_reference` |
+| R5-02（本提交关闭） | MINOR | `sql/20261226_marketing_privacy_share.sql` 备份模板真实选题冲突归档条件由仅 `restore_conflict_kept_active` 扩展为 `backup_reason IN ('restore_conflict_kept_active', 'restore_conflict_superseded_backup')`，`kept_topic_id` 追溯与 `EXISTS` 判定同步覆盖备份间业务键冲突（重复回滚/多次重迁），使冲突选题的关联模板与 `kept_topic_id` 分类在二次及多次回滚重迁后完全一致；R4-01 三种无冲突独立私有模板恢复活跃条件不变 | PGlite：`r5_02_pglite_first_rollback_recollect_reapply_archives_template`、`r5_02_pglite_second_rollback_reapply_superseded_backup_keeps_template_archived`、`r5_02_pglite_repeated_rollback_recollect_reapply_consistent_and_r401_restored`；原生 PG 17.12：`r5_02_native_first_rollback_recollect_reapply_archives_template`、`r5_02_native_second_rollback_reapply_superseded_backup_keeps_template_archived`、`r5_02_native_repeated_rollback_recollect_reapply_consistent_and_r401_restored`；静态契约 `test/marketing-sql.test.mjs` 已同步断言 |
+| 路径清理 | — | 分支内交付文档与脚本中的本机绝对路径（用户主目录、外置盘、临时目录等）全部替换为仓库相对路径或脱敏占位（`<本地工作区>`、`<外置盘证据目录>`、`<外置盘共享依赖目录>`、`<本机临时目录>`、`<本机试点状态目录>`、`<本机 PGlite 模块入口>`、`<本机 Chrome 可执行文件>` 等）；`scripts/crm-reuse-probe.mjs` 移除用户主目录默认值改为显式 `PILOT_STATE` 环境变量失败关闭 | `git diff ccc95df..HEAD` 中全部 `.md` 与非测试源码文件的本机用户主目录、外置盘路径命中数 0；全部改动文件扩展路径模式扫描命中数 0 |
+
+### 11.1 R5 复验摘要（模块 1–3；全部隔离/合成数据，未执行 `npm install`）
+- `npm run typecheck` 通过（0 error）；`npm test` **245 tests / 245 pass / 0 fail / 0 skipped**。
+- PGlite `PGLITE_MODULE=<本机 PGlite 模块入口> node test/marketing-db.mjs`：**ALL PASSED: 272 checks（rpc calls in BFF runs: 520）**；`test/crm-pool-db.mjs`：**ALL PASSED: 198 checks（rpc calls 196）**。
+- 原生 PostgreSQL 17.12 外盘临时实例（`<外置盘证据目录>/crm-pool-review-r6-verify/pg-local`，Unix socket 45998，数据库 `r5marketing`/`r5crm`/`r5verify3`/`r6marketing`，日志目录 `<外置盘证据目录>/crm-pool-review-r6-verify/`）：新增 `native-r6.mjs` **10/10 PASS**（R5-01/R5-02/R5-03 + 营销 11 RPC 最小权限 + 全表 RLS 零退化）；既有 `native-r5.mjs` 回归 **12/12 PASS**、`native-base.mjs` 通过、`verify-r3.mjs` 回归 **19/19 PASS**；23 个公开 RPC（CRM 12 + 营销 11）与全表 RLS 零退化；临时实例测完已停止并删除 `pg-local/data` 与 socket。
+- Playwright 完整五套件与其余证据见 `MODULE-4-CRM-POOL-DELIVERY.md §15.1`。

@@ -149,15 +149,16 @@ BEGIN
       UPDATE marketing_private.marketing_templates_privacy_backup b
         SET backup_reason = 'private_template', kept_topic_id = ''
         WHERE b.backup_reason = 'restore_conflict_archived_template';
-      -- R3-02 / R4-01：仅当模板 source_asset 指向真实发生业务键冲突（restore_conflict_kept_active）的备份选题且该选题未能恢复活跃时，
-      -- 才标记归档留存并记录可追溯的活跃选题 id；无冲突私有模板（含 source_asset 为空、自定义文本或指向不存在选题）一律恢复活跃。
+      -- R3-02 / R4-01 / R5-02：仅当模板 source_asset 指向备份中真实发生业务键冲突的选题（restore_conflict_kept_active 或
+      -- 多次回滚后备份间冲突的 restore_conflict_superseded_backup）且该选题未能恢复活跃时，才标记归档留存并记录可追溯的活跃选题 id；
+      -- 无冲突私有模板（含 source_asset 为空、自定义文本或指向不存在选题）一律恢复活跃。
       IF to_regclass('marketing_private.marketing_topics_privacy_backup') IS NOT NULL THEN
         UPDATE marketing_private.marketing_templates_privacy_backup b
           SET backup_reason = 'restore_conflict_archived_template',
               kept_topic_id = COALESCE((
                 SELECT k.kept_topic_id FROM marketing_private.marketing_topics_privacy_backup k
                  WHERE k.id = substr(b.source_asset, 7)
-                   AND k.backup_reason = 'restore_conflict_kept_active'
+                   AND k.backup_reason IN ('restore_conflict_kept_active', 'restore_conflict_superseded_backup')
                    AND k.kept_topic_id <> ''
                  ORDER BY k.backup_seq DESC LIMIT 1), '')
           WHERE left(b.source_asset, 6) = 'topic:' AND length(b.source_asset) > 6
@@ -165,7 +166,7 @@ BEGIN
             AND EXISTS (
               SELECT 1 FROM marketing_private.marketing_topics_privacy_backup k
                WHERE k.id = substr(b.source_asset, 7)
-                 AND k.backup_reason = 'restore_conflict_kept_active'
+                 AND k.backup_reason IN ('restore_conflict_kept_active', 'restore_conflict_superseded_backup')
             );
       END IF;
       EXECUTE format(
@@ -300,6 +301,7 @@ REVOKE ALL ON FUNCTION
 FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 
 -- 6.1 原子分享/收回 RPC（M13）：在同一事务内更新选题可见性并同步关联 AI 拆解模板可见性
+-- R5-01：同步改为 team 的关联模板若仍指向私有/不可见参考模板，落库前剥离 structure.meta 参考字段与 body_md 标题标注
 CREATE OR REPLACE FUNCTION public.marketing_topic_share(p_topic_id text, p_topic_patch jsonb, p_template_patch jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -311,6 +313,16 @@ DECLARE
   v_topic_id text := btrim(coalesce(p_topic_id, ''));
   v_topic jsonb;
   v_templates jsonb := '[]'::jsonb;
+  v_tpl marketing_private.marketing_templates%ROWTYPE;
+  v_next_visibility text;
+  v_next_owner text;
+  v_next_updated timestamptz;
+  v_structure jsonb;
+  v_meta jsonb;
+  v_body_md text;
+  v_ref_id text;
+  v_ref_name text;
+  v_ref_valid boolean;
 BEGIN
   IF v_topic_id = '' THEN
     RAISE EXCEPTION '营销选题编号无效' USING ERRCODE = '22023';
@@ -323,11 +335,56 @@ BEGIN
     RETURN NULL;
   END IF;
   IF p_template_patch IS NOT NULL AND jsonb_typeof(p_template_patch) = 'object' THEN
-    UPDATE marketing_private.marketing_templates t
-    SET visibility = CASE WHEN p_template_patch->>'visibility' IN ('private', 'team') THEN p_template_patch->>'visibility' ELSE t.visibility END,
-        owner_id = COALESCE(NULLIF(btrim(t.owner_id), ''), NULLIF(btrim(coalesce(p_template_patch->>'owner_id', '')), ''), t.owner_id),
-        updated_at = COALESCE((p_template_patch->>'updated_at')::timestamptz, t.updated_at)
-    WHERE t.source_asset = 'topic:' || v_topic_id;
+    FOR v_tpl IN
+      SELECT t.* FROM marketing_private.marketing_templates t
+       WHERE t.source_asset = 'topic:' || v_topic_id
+       ORDER BY t.id
+       FOR UPDATE
+    LOOP
+      v_next_visibility := CASE WHEN p_template_patch->>'visibility' IN ('private', 'team') THEN p_template_patch->>'visibility' ELSE v_tpl.visibility END;
+      v_next_owner := COALESCE(NULLIF(btrim(v_tpl.owner_id), ''), NULLIF(btrim(coalesce(p_template_patch->>'owner_id', '')), ''), v_tpl.owner_id);
+      v_next_updated := COALESCE((p_template_patch->>'updated_at')::timestamptz, v_tpl.updated_at);
+      v_structure := v_tpl.structure;
+      v_body_md := v_tpl.body_md;
+      IF v_next_visibility = 'team' THEN
+        v_meta := CASE WHEN jsonb_typeof(v_structure) = 'object' AND jsonb_typeof(v_structure->'meta') = 'object' THEN v_structure->'meta' ELSE '{}'::jsonb END;
+        v_ref_id := btrim(coalesce(v_meta->>'referenceTemplateId', ''));
+        v_ref_name := btrim(coalesce(v_meta->>'referenceTemplateName', ''));
+        IF v_ref_id <> '' OR v_ref_name <> '' THEN
+          v_ref_valid := false;
+          IF v_ref_id <> '' THEN
+            SELECT true INTO v_ref_valid
+              FROM marketing_private.marketing_templates r
+             WHERE r.id = v_ref_id
+               AND (r.visibility = 'team' OR (r.source_asset = 'topic:' || v_topic_id AND v_topic->>'visibility' = 'team'))
+               AND (
+                 left(coalesce(r.source_asset, ''), 6) <> 'topic:'
+                 OR EXISTS (
+                   SELECT 1 FROM marketing_private.marketing_topics lt
+                    WHERE lt.id = substr(r.source_asset, 7)
+                      AND (lt.visibility = 'team' OR (lt.id = v_topic_id AND v_topic->>'visibility' = 'team'))
+                 )
+               )
+             LIMIT 1;
+            v_ref_valid := COALESCE(v_ref_valid, false);
+          END IF;
+          IF NOT v_ref_valid THEN
+            IF jsonb_typeof(v_structure) <> 'object' THEN
+              v_structure := '{}'::jsonb;
+            END IF;
+            v_structure := jsonb_set(v_structure, '{meta}', v_meta - 'referenceTemplateId' - 'referenceTemplateName');
+            v_body_md := regexp_replace(COALESCE(v_body_md, ''), '^> 参考模板[：:][^\n]*(\n|$)', '', 'gn');
+          END IF;
+        END IF;
+      END IF;
+      UPDATE marketing_private.marketing_templates
+         SET visibility = v_next_visibility,
+             owner_id = v_next_owner,
+             updated_at = v_next_updated,
+             structure = v_structure,
+             body_md = v_body_md
+       WHERE id = v_tpl.id;
+    END LOOP;
     SELECT coalesce(jsonb_agg(to_jsonb(t) - 'seq' ORDER BY t.id), '[]'::jsonb)
     INTO v_templates
     FROM marketing_private.marketing_templates t
@@ -342,6 +399,7 @@ FROM PUBLIC, anon, authenticated, service_role, marketing_bff;
 GRANT EXECUTE ON FUNCTION public.marketing_topic_share(text, jsonb, jsonb) TO marketing_bff;
 
 -- 6.2 N11：AI 拆解模板写入与选题撤回原子鉴权（先 FOR UPDATE 锁选题，再按最新 visibility/owner 授权与落库）
+-- R5-03：同一事务锁内复核 structure.meta.referenceTemplateId 对应参考模板及关联选题仍为 team；已撤回私有则剥离参考元数据与正文标题标注
 CREATE OR REPLACE FUNCTION public.marketing_save_breakdown(
   p_topic_id text, p_template_id text, p_template_doc jsonb, p_actor jsonb
 )
@@ -369,6 +427,14 @@ DECLARE
   v_created boolean := false;
   v_allowed boolean := false;
   v_structure jsonb;
+  v_body_md text;
+  v_meta jsonb;
+  v_ref_id text;
+  v_ref_name text;
+  v_ref_asset text;
+  v_ref_visibility text;
+  v_ref_topic_visibility text;
+  v_ref_ok boolean := false;
   v_now timestamptz := coalesce(nullif(btrim(coalesce(v_doc->>'updated_at', '')), '')::timestamptz, now());
 BEGIN
   IF v_topic_id = '' OR v_template_id = '' OR v_actor_id = '' OR jsonb_typeof(v_doc) <> 'object' THEN
@@ -423,6 +489,51 @@ BEGIN
   IF jsonb_typeof(v_structure) <> 'object' THEN
     v_structure := '{}'::jsonb;
   END IF;
+  v_body_md := coalesce(v_doc->>'body_md', CASE WHEN v_existing.id IS NOT NULL THEN v_existing.body_md ELSE '' END, '');
+  -- R5-03：团队可见写入边界复核参考模板本身及关联选题（source_asset='topic:<id>'）是否仍为 team；
+  -- 若生成期间参考已被撤回私有，则在落库前彻底剥离参考元数据与 body_md 标题引用，返回行同样来自清洗后的写入结果。
+  IF v_final_visibility = 'team' THEN
+    v_meta := CASE WHEN jsonb_typeof(v_structure->'meta') = 'object' THEN v_structure->'meta' ELSE '{}'::jsonb END;
+    v_ref_id := btrim(coalesce(v_meta->>'referenceTemplateId', ''));
+    v_ref_name := btrim(coalesce(v_meta->>'referenceTemplateName', ''));
+    IF v_ref_id <> '' OR v_ref_name <> '' THEN
+      v_ref_ok := false;
+      IF v_ref_id <> '' THEN
+        -- 与分享/收回事务保持一致的加锁顺序：先关联选题（FOR SHARE），再参考模板行（FOR SHARE），避免与撤回事务交叉死锁
+        SELECT r.source_asset INTO v_ref_asset FROM marketing_private.marketing_templates r WHERE r.id = v_ref_id;
+        IF FOUND THEN
+          IF left(coalesce(v_ref_asset, ''), 6) = 'topic:' THEN
+            SELECT lt.visibility INTO v_ref_topic_visibility
+              FROM marketing_private.marketing_topics lt
+             WHERE lt.id = substr(v_ref_asset, 7)
+             FOR SHARE;
+            v_ref_ok := FOUND AND v_ref_topic_visibility = 'team';
+          ELSE
+            v_ref_ok := true;
+          END IF;
+          IF v_ref_ok THEN
+            SELECT r.visibility, r.source_asset INTO v_ref_visibility, v_ref_asset
+              FROM marketing_private.marketing_templates r
+             WHERE r.id = v_ref_id
+             FOR SHARE;
+            IF NOT FOUND OR v_ref_visibility <> 'team' THEN
+              v_ref_ok := false;
+            ELSIF left(coalesce(v_ref_asset, ''), 6) = 'topic:' THEN
+              SELECT lt.visibility INTO v_ref_topic_visibility
+                FROM marketing_private.marketing_topics lt
+               WHERE lt.id = substr(v_ref_asset, 7)
+               FOR SHARE;
+              v_ref_ok := FOUND AND v_ref_topic_visibility = 'team';
+            END IF;
+          END IF;
+        END IF;
+      END IF;
+      IF NOT v_ref_ok THEN
+        v_structure := jsonb_set(v_structure, '{meta}', v_meta - 'referenceTemplateId' - 'referenceTemplateName');
+        v_body_md := regexp_replace(v_body_md, '^> 参考模板[：:][^\n]*(\n|$)', '', 'gn');
+      END IF;
+    END IF;
+  END IF;
   IF v_existing.id IS NULL THEN
     INSERT INTO marketing_private.marketing_templates (
       id, name, platform, format, business_line, status, structure, body_md, source_asset,
@@ -435,7 +546,7 @@ BEGIN
       coalesce(nullif(btrim(v_doc->>'business_line'), ''), 'general'),
       coalesce(nullif(btrim(v_doc->>'status'), ''), 'active'),
       v_structure,
-      coalesce(v_doc->>'body_md', ''),
+      v_body_md,
       coalesce(nullif(btrim(v_doc->>'source_asset'), ''), 'topic:' || v_topic_id),
       v_final_visibility, v_final_owner,
       left(coalesce(nullif(btrim(v_doc->>'updated_by'), ''), v_actor_id), 80),
@@ -451,7 +562,7 @@ BEGIN
       business_line = coalesce(nullif(btrim(v_doc->>'business_line'), ''), business_line),
       status = coalesce(nullif(btrim(v_doc->>'status'), ''), status),
       structure = v_structure,
-      body_md = coalesce(v_doc->>'body_md', body_md),
+      body_md = v_body_md,
       source_asset = coalesce(nullif(btrim(v_doc->>'source_asset'), ''), source_asset),
       visibility = v_final_visibility,
       owner_id = v_final_owner,

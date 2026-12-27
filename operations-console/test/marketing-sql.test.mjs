@@ -195,10 +195,19 @@ test('模块3 隐私/分享增量迁移：新增可见范围与归属列、旧�
   assert.match(sql, /restore_conflict_superseded_backup/);
   assert.match(sql, /restore_conflict_archived_template/);
   assert.match(sql, /SET visibility = 'private'\s+WHERE t\.shared_at IS NULL AND t\.visibility <> 'private'/);
-  // R4-01：仅关联真实业务键冲突备份选题（restore_conflict_kept_active）的模板才归档，无冲突私有模板一律恢复活跃
-  assert.match(sql, /AND EXISTS \(\s*SELECT 1 FROM marketing_private\.marketing_topics_privacy_backup k\s+WHERE k\.id = substr\(b\.source_asset, 7\)\s+AND k\.backup_reason = 'restore_conflict_kept_active'\s*\);/);
+  // R4-01 / R5-02：仅关联真实业务键冲突备份选题（含二次及以上回滚的 restore_conflict_superseded_backup）的模板才归档，无冲突私有模板一律恢复活跃
+  assert.match(sql, /AND EXISTS \(\s*SELECT 1 FROM marketing_private\.marketing_topics_privacy_backup k\s+WHERE k\.id = substr\(b\.source_asset, 7\)\s+AND k\.backup_reason IN \('restore_conflict_kept_active', 'restore_conflict_superseded_backup'\)\s*\);/);
+  assert.match(sql, /AND k\.backup_reason IN \('restore_conflict_kept_active', 'restore_conflict_superseded_backup'\)\s+AND k\.kept_topic_id <> ''/);
   assert.doesNotMatch(sql, /ELSE\s+UPDATE marketing_private\.marketing_templates_privacy_backup b\s+SET backup_reason = 'restore_conflict_archived_template'/);
   assert.match(sql, /WHERE NOT EXISTS \(SELECT 1 FROM marketing_private\.marketing_topics t WHERE t\.id = b\.id\)/);
+  // R5-01：主动分享到 team 时清洗指向私有参考模板的元数据与正文标注
+  assert.match(sql, /v_structure := jsonb_set\(v_structure, '\{meta\}', v_meta - 'referenceTemplateId' - 'referenceTemplateName'\);/);
+  assert.match(sql, /v_body_md := regexp_replace\(v_body_md, '\^> 参考模板\[：:\]\[\^\\n\]\*\(\\n\|\$\)', '', 'gn'\);/);
+  assert.match(sql, /AND \(r\.visibility = 'team' OR \(r\.source_asset = 'topic:' \|\| v_topic_id AND v_topic->>'visibility' = 'team'\)\)/);
+  // R5-03：团队拆解写入边界在同一事务锁内复核参考模板及关联选题（FOR SHARE）仍为 team
+  assert.match(sql, /FOR SHARE;\s+v_ref_ok := FOUND AND v_ref_topic_visibility = 'team';/);
+  assert.match(sql, /SELECT r\.visibility, r\.source_asset INTO v_ref_visibility, v_ref_asset\s+FROM marketing_private\.marketing_templates r\s+WHERE r\.id = v_ref_id\s+FOR SHARE;/);
+  assert.match(sql, /IF NOT v_ref_ok THEN\s+v_structure := jsonb_set\(v_structure, '\{meta\}', v_meta - 'referenceTemplateId' - 'referenceTemplateName'\);\s+v_body_md := regexp_replace\(v_body_md, '\^> 参考模板\[：:\]\[\^\\n\]\*\(\\n\|\$\)', '', 'gn'\);\s+END IF;/);
   assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
 
   // 增量回滚：恢复旧函数与旧索引并删除新列，幂等；M9 冲突重复收藏隔离备份 + 引用归并

@@ -7,17 +7,21 @@
  *       App/user 鉴权 → 新建合成客户 → 新建合成联系人 → 创建合成跟进记录 → 回读校验 → 清理删除。
  *
  * 用法（口令不写入仓库/日志/文档，由本机环境变量传入）：
- *   PILOT_STATE=~/Library/EmployeeBPilot/state \
+ *   PILOT_STATE=<本机试点状态目录> \
  *   PROBE_ESPO_AUTH='<合成夹具 Basic 账号:口令>' \
  *   node scripts/crm-reuse-probe.mjs
  *
  * 红线：只使用 `POOL-PROBE-` 前缀的合成数据，结束后逐个 DELETE 清理；不打印网关口令、Basic 口令或任何真实数据。
  */
-const stateDir = String(process.env.PILOT_STATE || `${process.env.HOME}/Library/EmployeeBPilot/state`);
+const stateDir = String(process.env.PILOT_STATE || '').trim();
 const espoBase = String(process.env.PROBE_ESPO_BASE || 'http://127.0.0.1:18877').replace(/\/+$/, '');
 const auth = String(process.env.PROBE_ESPO_AUTH || '').trim();
 if (!auth || !auth.includes(':')) {
   console.error('缺少 PROBE_ESPO_AUTH（本机合成夹具 Basic 账号:口令，见 EmployeeBPilot app/server.py，仅本地隔离环境）');
+  process.exit(2);
+}
+if (!stateDir) {
+  console.error('缺少 PILOT_STATE（本机试点状态目录，仅本地隔离环境）');
   process.exit(2);
 }
 

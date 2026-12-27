@@ -1,6 +1,6 @@
 /**
  * 模块 4 · CRM 客户公海 PGlite 隔离实测（不连接任何线上库；R1 复审修订）：
- *   PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/crm-pool-db.mjs
+ *   PGLITE_MODULE=<本机 PGlite 模块入口> node test/crm-pool-db.mjs
  * 覆盖迁移幂等/回滚、12 个 RPC 最小权限、约束、真实适配器→SQL RPC→BFF 全链路，以及 B1/B2/M2/M3/M5/M6/M7/m5/m6 反例。
  */
 import assert from 'node:assert/strict';

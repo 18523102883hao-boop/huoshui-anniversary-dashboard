@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { buildMarketingSeed } from './marketing-seed.mjs';
 import { isAiGeneratedTemplate } from './marketing-ai-core.mjs';
+import { isTemplateReferenceTeamValid, stripTemplateReference } from './marketing-core.mjs';
 import { StoreError } from './store-utils.mjs';
 
 /**
@@ -84,16 +85,25 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
         if (String(template.source_asset || '') === `topic:${String(topicId)}`) templateIndexes.push(idx);
       });
       db.topics[index] = nextTopic;
+      const nextVisibility = templateVisibility === 'private' ? 'private' : 'team';
+      // R5-01：本次同步为 team 的模板按分享后的可见性快照校验参考模板，失效则剥离参考元数据/标题标注后持久化
+      const effectiveTemplates = db.templates.map((row, idx) => (
+        templateIndexes.includes(idx) ? { ...row, visibility: nextVisibility } : row
+      ));
       const templates = [];
       for (const idx of templateIndexes) {
         const currentTemplate = db.templates[idx];
-        const nextTemplate = {
+        let nextTemplate = {
           ...currentTemplate,
-          visibility: templateVisibility === 'private' ? 'private' : 'team',
+          visibility: nextVisibility,
           owner_id: currentTemplate.owner_id || nextTopic.owner_id || templateOwnerId,
           updated_at: nowIso
         };
+        if (nextVisibility === 'team' && !isTemplateReferenceTeamValid(nextTemplate, { templates: effectiveTemplates, topics: db.topics })) {
+          nextTemplate = stripTemplateReference(nextTemplate);
+        }
         db.templates[idx] = nextTemplate;
+        effectiveTemplates[idx] = nextTemplate;
         templates.push(clone(nextTemplate));
       }
       return { topic: clone(nextTopic), templates };
@@ -129,8 +139,13 @@ export function createMarketingStore({ seed = null, now = () => Date.now() } = {
       const nowIso = new Date(now()).toISOString();
       let resolvedId = existing?.id || String(templateId);
       if (!existing && db.templates.some((row) => String(row.id) === resolvedId)) resolvedId = newId('ml_ai');
+      let templateDoc = template && typeof template === 'object' ? clone(template) : {};
+      // R5-03：团队可见写入边界复核参考模板及关联选题是否仍为 team；已撤回私有则彻底剥离参考元数据与正文标题标注
+      if (visibility === 'team' && !isTemplateReferenceTeamValid(templateDoc, { templates: db.templates, topics: db.topics })) {
+        templateDoc = stripTemplateReference(templateDoc);
+      }
       const doc = {
-        ...(template && typeof template === 'object' ? clone(template) : {}),
+        ...templateDoc,
         id: resolvedId,
         visibility,
         owner_id: ownerId,

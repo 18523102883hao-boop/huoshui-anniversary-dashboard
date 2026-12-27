@@ -1,6 +1,6 @@
 # 模块 4 · CRM 客户公海（方案 A 原生实现）交付说明
 
-> 日期：2026-12-27（含盲审 R1 复审一次性整改 §11、R2 复审一次性整改 N1–N13 §12、R3 终审一次性整改 R3-01～R3-06 §13、R4 终审整改 R4-02/R4-04 §14）｜基线：`ccc95df`（本地 `origin/main` 引用；本轮未 push、未建 PR、未部署、未改生产配置或生产库）｜分支：`18523102883hao-boop/ops-crm-pool`（工作区 `/Users/Zhuanz/orca/workspaces/anniversary-dashboard/ops-crm-pool`）
+> 日期：2026-12-27（含盲审 R1 复审一次性整改 §11、R2 复审一次性整改 N1–N13 §12、R3 终审一次性整改 R3-01～R3-06 §13、R4 终审整改 R4-02/R4-04 §14、R5 终审整改 R5-01～R5-03 §15）｜基线：`ccc95df`（本地 `origin/main` 引用；本轮未 push、未建 PR、未部署、未改生产配置或生产库）｜分支：`18523102883hao-boop/ops-crm-pool`（工作区 `<本地工作区>`）
 > 依据：浩哥在工单 event `e1429` 拍板三项决定（原型通过按方案 A 正式开发；入口 `/assessment/crm-pool/` 并同步 `route-owner.mjs`；确认市场部“湛娟”即“战娟”同一人，顺手更新 `docs/MODULES-1-3-DELIVERY.md` 为已确认）。
 > 红线遵守：**不碰真实客户数据/Excel（全部 100% 合成夹具与合成号段 1390001xxxx / 1390002xxxx）；不碰 `/assessment/crm-pilot/` 四人试点；不推远端、不建 PR、不改生产配置或部署上线；不复制 GPL/AGPL 源码、不引入 Java/PHP 重栈或新依赖**（`package.json` / `package-lock.json` 未改动；公海规则全部按行为原创实现）。
 
@@ -149,12 +149,12 @@
 |---|---|---|
 | 类型检查 | `npm run typecheck` | **0 error** |
 | 全量单测 + 接口测试（含 build:web） | `npm test` | **221 / 221 通过**（0 失败 0 跳过；含 `crm-pool.test.mjs`、`crm-pool-r1.test.mjs`、`crm-pool-sql.test.mjs`、`s4-home-scope.test.mjs` 等） |
-| PGlite 真实 SQL + PostgREST 适配器全链路 | `PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/crm-pool-db.mjs` | **ALL PASSED: 195 checks（rpc calls 246）**（含 R1 全部反例：B1 四类回滚受阻、B2 响应脱敏/枚举清洗、M2 跨部门 403、M3 可信目录/批量原子容量、M5 分页筛选/轻量聚合、M6 夹具受控、M7 指纹冲突/空批/幂等摘要、m5 当前 vs 累计、m6 夏令时 72h/预约 NULL/convert 160 字） |
+| PGlite 真实 SQL + PostgREST 适配器全链路 | `PGLITE_MODULE=<本机 PGlite 模块入口> node test/crm-pool-db.mjs` | **ALL PASSED: 195 checks（rpc calls 246）**（含 R1 全部反例：B1 四类回滚受阻、B2 响应脱敏/枚举清洗、M2 跨部门 403、M3 可信目录/批量原子容量、M5 分页筛选/轻量聚合、M6 夹具受控、M7 指纹冲突/空批/幂等摘要、m5 当前 vs 累计、m6 夏令时 72h/预约 NULL/convert 160 字） |
 | 既有营销 PGlite 回归 | 同上 `node test/marketing-db.mjs` | **ALL PASSED: 245 checks**（rpc calls 322；含 M9/B3/M13 回归） |
-| 双端 Playwright E2E（R2 最终三套件） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<free> LOCAL_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ASSESSMENT_SCREENSHOT_DIR=/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2 npx playwright test --config e2e/playwright.config.ts e2e/crm-pool.spec.ts e2e/marketing.spec.ts e2e/s4-home.spec.ts` | **17 passed / 11 skipped / 0 failed**（CRM 6 通过 4 跨项目跳过；营销 6 通过 4 跳过；S4 首页 5 通过 3 跳过；日志 `playwright-required-r2.log`）；另 mock 模式复核 admin/mobile 边界（admin 1 通过 6 边界跳过；mobile 1 通过 2 边界跳过；`playwright-admin-mobile-r2.log`） |
-| E2E 截图（外接盘 R2） | `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/` | 管理看板预检/导入/概览/动作、拨号弹层、退回弹层、冷却公海、手机端今日/公海脱敏/详情 .crm-meta-grid/拨号/退回弹层截图；日志 `typecheck-r2.log`、`npm-test-r2.log`、`crm-pool-db-r2.log`、`marketing-db-r2.log`、`native-pg-verify.log`、`playwright-required-r2.log` |
+| 双端 Playwright E2E（R2 最终三套件） | `E2E_USE_MOCK_SERVER=1 E2E_PORT=<free> LOCAL_CHROME="<本机 Chrome 可执行文件>" ASSESSMENT_SCREENSHOT_DIR=<外置盘证据目录>/crm-pool-e2e-shots-r2 npx playwright test --config e2e/playwright.config.ts e2e/crm-pool.spec.ts e2e/marketing.spec.ts e2e/s4-home.spec.ts` | **17 passed / 11 skipped / 0 failed**（CRM 6 通过 4 跨项目跳过；营销 6 通过 4 跳过；S4 首页 5 通过 3 跳过；日志 `playwright-required-r2.log`）；另 mock 模式复核 admin/mobile 边界（admin 1 通过 6 边界跳过；mobile 1 通过 2 边界跳过；`playwright-admin-mobile-r2.log`） |
+| E2E 截图（外接盘 R2） | `<外置盘证据目录>/crm-pool-e2e-shots-r2/` | 管理看板预检/导入/概览/动作、拨号弹层、退回弹层、冷却公海、手机端今日/公海脱敏/详情 .crm-meta-grid/拨号/退回弹层截图；日志 `typecheck-r2.log`、`npm-test-r2.log`、`crm-pool-db-r2.log`、`marketing-db-r2.log`、`native-pg-verify.log`、`playwright-required-r2.log` |
 
-运行说明：`node_modules` 链接到外接盘 `/Volumes/28AQUATICSCENTRE2T-DATA/ops-crm-pool-nm/node_modules`（已加入本 worktree git exclude，不提交）；`/tmp/s4-pglite` 的 PGlite 已恢复 `dist/index.js` 供 DB 测试使用；未改动仓库依赖清单。
+运行说明：`node_modules` 链接到外接盘 `<外置盘共享依赖目录>/node_modules`（已加入本 worktree git exclude，不提交）；`<本机临时 PGlite 目录>` 的 PGlite 已恢复 `dist/index.js` 供 DB 测试使用；未改动仓库依赖清单。
 
 ---
 
@@ -171,7 +171,7 @@
 
 1. 备份完成 → 执行迁移：`psql "$PROD_DB_URL" -v ON_ERROR_STOP=1 -f operations-console/sql/20261226_crm_pool_schema.sql`（单事务；失败自动回滚）。
 2. 迁移后只读核对：4 表存在且 `relrowsecurity=true`、`pg_policies` 0 条；12 个 `public.crm_pool_*` RPC 存在且仅 `crm_pool_bff` 可执行；`anon/authenticated/service_role/crm_pool_bff` 无 `crm_pool_private` USAGE、无表 SELECT/INSERT/UPDATE/DELETE；既有 `assessment_*`/`wecom_*` 对象与授权未变。
-3. 签发独立令牌：`node deploy/crm-pool/mint-crm-pool-rpc-token.mjs --env-out ~/.config/crm-pool-bff/crm-pool.env --days 180`（本机受控输入 JWT Secret；不打印令牌）；把 `CRM_POOL_STORE_MODE=postgrest`、`CRM_POOL_UPSTREAM_TOKEN=<role=crm_pool_bff JWT>`、`WEB_MANAGER_DEPARTMENTS`、`CRM_POOL_STAFF_DEPARTMENTS`、`CRM_POOL_STAFF_DIRECTORY`（工作日历/目录仅脱敏）与 `CRM_POOL_SYNTHETIC_ONLY=true` 写入 `/etc/coachmate-operations.env`（root-only 600）；上游 base/apikey 默认复用 `PERFORMANCE_UPSTREAM_BASE/API_KEY`（如需独立可配 `CRM_POOL_UPSTREAM_BASE/API_KEY`）。
+3. 签发独立令牌：`node deploy/crm-pool/mint-crm-pool-rpc-token.mjs --env-out <受控配置目录>/crm-pool-bff/crm-pool.env --days 180`（本机受控输入 JWT Secret；不打印令牌）；把 `CRM_POOL_STORE_MODE=postgrest`、`CRM_POOL_UPSTREAM_TOKEN=<role=crm_pool_bff JWT>`、`WEB_MANAGER_DEPARTMENTS`、`CRM_POOL_STAFF_DEPARTMENTS`、`CRM_POOL_STAFF_DIRECTORY`（工作日历/目录仅脱敏）与 `CRM_POOL_SYNTHETIC_ONLY=true` 写入 `/etc/coachmate-operations.env`（root-only 600）；上游 base/apikey 默认复用 `PERFORMANCE_UPSTREAM_BASE/API_KEY`（如需独立可配 `CRM_POOL_UPSTREAM_BASE/API_KEY`）。
 4. **顺序**：备份 → 迁移 → env → 发布新制品 → 重启 4179 → 核对启动日志 `"crmPoolStore":"postgrest"`（不打印令牌）。
 5. 发布：按既有 S4 发布流程构建打包（`npm run package`；`deploy/build-release.sh` 已随制品含 `sql/` 与 `deploy/`，本模块新增 `deploy/crm-pool/` 与 `deploy/crm-pool-rollback.sql` 位于 operations-console 下会随制品/仓库交付）；切换 `/opt/coachmate-operations-<rev>` 软链并重启；Nginx 现有 `/assessment/(ops-assets|performance|tasks|...|crm-pool)` 路由需按既有规则补 `crm-pool`（本轮未改生产 Nginx）。
 6. 上线冒烟（合成数据优先，切勿直接导入真实客户）：admin 登录 `/assessment/crm-pool` → 管理看板预检（报告计数应一致；若用合成夹具可得 689/544/518/118/400/325/400）→ 员工账号公海脱敏、领取、拨号、跟进、预约、成交/退回/停联 → 经理看板/转交/回池/自动回收。
@@ -233,8 +233,8 @@
   （脚本输出单行 JSON：`event=crm_pool.recycle_job`、`recycled`、`leadIds`、`durationMs`；退出码 0 成功 / 1 执行失败 / 2 配置缺失）。
 
 ### 本轮补充实测证据（外盘）
-- 独立原生 PostgreSQL 17.12 三连接复验：`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/native-pg-verify.log`（7 项通过；临时实例已 `pg_ctl stop` 并删除 data/sock 目录；PG 二进制复用审查机已有的外盘包，未新建依赖）。
-- Playwright 双端截图与结果：`/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r2/`（`crm-pool.spec.ts` / `marketing.spec.ts` / `s4-home.spec.ts`，手机端 390×844 与桌面 1440×900）。
+- 独立原生 PostgreSQL 17.12 三连接复验：`<外置盘证据目录>/crm-pool-e2e-shots-r2/native-pg-verify.log`（7 项通过；临时实例已 `pg_ctl stop` 并删除 data/sock 目录；PG 二进制复用审查机已有的外盘包，未新建依赖）。
+- Playwright 双端截图与结果：`<外置盘证据目录>/crm-pool-e2e-shots-r2/`（`crm-pool.spec.ts` / `marketing.spec.ts` / `s4-home.spec.ts`，手机端 390×844 与桌面 1440×900）。
 
 ---
 
@@ -261,10 +261,10 @@
 - `npm test`：**232 tests / 232 pass / 0 fail**。
 - PGlite：`test/crm-pool-db.mjs` **198 checks（rpc calls 196）**；`test/marketing-db.mjs` **257 checks（rpc calls 321）**。
 - 原生 PostgreSQL 17.12（外盘临时实例，Unix socket 45983，独立数据库 `r3verify`/`r3fullcrm`/`r3fullmkt`）：
-  - 自建 R3 验证脚本 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-r3-native/verify-r3.mjs` → `verify.log`：**19/19 PASS**，覆盖 N1 真实并发行锁等待（`transactionid`）与 BFF HTTP 竞态、M1 领取/转交并发目标容量 advisory lock（最终恰好 20 且失败方不落库）、N2 回滚隔离/旧 RPC 零私有/再正迁无损恢复、N3 双并发批次对账、N7 3,700 跟进详情 30,810 bytes 与 36,004 订单导入上下文 621/656 bytes、N8 超大页码 400、N11 撤回锁等待 403 `TOPIC_ACCESS_REVOKED` 且零模板、N12 160 码点/640 字节。
+  - 自建 R3 验证脚本 `<外置盘证据目录>/crm-pool-r3-native/verify-r3.mjs` → `verify.log`：**19/19 PASS**，覆盖 N1 真实并发行锁等待（`transactionid`）与 BFF HTTP 竞态、M1 领取/转交并发目标容量 advisory lock（最终恰好 20 且失败方不落库）、N2 回滚隔离/旧 RPC 零私有/再正迁无损恢复、N3 双并发批次对账、N7 3,700 跟进详情 30,810 bytes 与 36,004 订单导入上下文 621/656 bytes、N8 超大页码 400、N11 撤回锁等待 403 `TOPIC_ACCESS_REVOKED` 且零模板、N12 160 码点/640 字节。
   - 仓库回归套件经原生 PG 适配器复跑：`native-crmdb.log` **198 checks（196 RPC）**、`native-marketingdb.log` **257 checks（321 RPC）**；含 B1 回滚防误删、M1 库容并发、m6 跨夏令时 72h 等原 R1 反例不回归。
   - 临时实例测完已 `pg_ctl stop` 并清理数据目录与 socket。
-- Playwright 完整功能套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`）：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/playwright.log`；截图与结果目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r3/`（含桌面/手机 CRM 预检导入、脱敏公海、拨号/退回弹层、手机三 Tab/详情、营销私有与 AI 弹层等 34 张截图）。
+- Playwright 完整功能套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`）：**19 passed / 19 skipped / 0 failed（38 tests，11.3m）**，日志 `<外置盘证据目录>/crm-pool-e2e-shots-r3/playwright.log`；截图与结果目录 `<外置盘证据目录>/crm-pool-e2e-shots-r3/`（含桌面/手机 CRM 预检导入、脱敏公海、拨号/退回弹层、手机三 Tab/详情、营销私有与 AI 弹层等 34 张截图）。
 - `git diff --check ccc95df..HEAD`：零输出。
 - 红线复核：未触碰真实客户数据/Excel/生产库、未触碰 `/assessment/crm-pilot/`、未 `npm install`、未推远端、未建 PR、未改生产配置或部署；本地仅提交。
 
@@ -284,13 +284,13 @@
 ### 13.1 R3 复验证据（全部隔离/合成数据；未执行 `npm install`，复用外接盘 `node_modules` 软链）
 - `npm run typecheck`：通过（0 error）。
 - `npm test`（含 `build:web`）：**239 tests / 239 passed / 0 failed / 0 skipped**（R2 基线 232 + 本轮新增 7 项）。
-- PGlite：`PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/crm-pool-db.mjs` → **ALL PASSED: 198 checks（rpc calls 196）**；`node test/marketing-db.mjs` → **ALL PASSED: 263 checks（rpc calls 342）**（新增 R3-01/R3-02/R3-06 真实 SQL 回归）。
-- 原生 PostgreSQL 17.12（外盘临时实例 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/pg-local`，Unix socket 45996，独立数据库 `r4marketing`/`r4crm`/`r4verify`）：
+- PGlite：`PGLITE_MODULE=<本机 PGlite 模块入口> node test/crm-pool-db.mjs` → **ALL PASSED: 198 checks（rpc calls 196）**；`node test/marketing-db.mjs` → **ALL PASSED: 263 checks（rpc calls 342）**（新增 R3-01/R3-02/R3-06 真实 SQL 回归）。
+- 原生 PostgreSQL 17.12（外盘临时实例 `<外置盘证据目录>/crm-pool-review-r4-verify/pg-local`，Unix socket 45996，独立数据库 `r4marketing`/`r4crm`/`r4verify`）：
   - 自建 R4 脚本 `native-r4.mjs` → `native-r4.log`：**10/10 PASS**（R3-01 归属人先发/同事先发重叠撤回与事务内撤回 `transactionid` 等待、R3-06 三种手写模板保护、R3-02 回滚期重收藏后再正迁与备份/索引/权限）。
   - `native-base.mjs`（B1 四条回滚路径、M1 容量并发、ACL/RLS、m6）→ `native-base.log`：**通过**（B1 四路径均 `ROLLBACK_BLOCKED` 且保留主档/订单/孤立审计 0；M1 并发转交等 advisory 锁后拒绝、目标在库 20；CRM ACL 12 RPC 仅 `crm_pool_bff`、4 表 RLS 0 policy 0 暴露）。
   - `verify-r3.mjs` 回归（N1 行锁内部门授权 5 条路径、M1、N2、N3、N7、N8、N11、N12）→ `native-r3-regression.log`：**19/19 PASS**。
   - 临时实例测完已 `pg_ctl stop` 并清理 `pg-local/data` 与 socket 目录。
-- Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；新增 `[mobile] CRM公海·R3-04 手机端历史记录…` 通过，`[desktop]` 按设计跳过）**；日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r4-verify/playwright.log`；截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r4/`（共 35 张，含 R3-04 手机截图 `crm-pool-mobile-followups-total-load-more.png`、`crm-pool-mobile-followups-after-load-more.png`）。
+- Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**20 passed / 20 skipped / 0 failed（40 tests，11.9m；新增 `[mobile] CRM公海·R3-04 手机端历史记录…` 通过，`[desktop]` 按设计跳过）**；日志 `<外置盘证据目录>/crm-pool-review-r4-verify/playwright.log`；截图目录 `<外置盘证据目录>/crm-pool-e2e-shots-r4/`（共 35 张，含 R3-04 手机截图 `crm-pool-mobile-followups-total-load-more.png`、`crm-pool-mobile-followups-after-load-more.png`）。
 - `git diff --check ccc95df..HEAD`：零输出。
 - 红线复核：未触碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/生产配置/部署；未 `npm install`、未推远端、未建 PR；仅本地提交。
 
@@ -308,12 +308,38 @@
 - `npm run typecheck`：通过（0 error）。
 - `npm test`（含 `build:web`）：**241 tests / 241 passed / 0 failed / 0 skipped**（R3 基线 239 + 本轮新增 R4-03、R4-04 两项单测）。
 - PGlite：`test/crm-pool-db.mjs` **ALL PASSED: 198 checks（rpc calls 196）**；`test/marketing-db.mjs` **ALL PASSED: 266 checks（rpc calls 376）**（新增 R4-01 回滚重迁恢复活跃/归属人可见经理不可见、R4-03 团队拆解零私有参考真实 SQL 回归）。
-- 原生 PostgreSQL 17.12（外盘临时实例 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/pg-local`，Unix socket 45998，独立数据库 `r5marketing`/`r5crm`/`r5verify3`，日志目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/`）：
+- 原生 PostgreSQL 17.12（外盘临时实例 `<外置盘证据目录>/crm-pool-review-r5-verify/pg-local`，Unix socket 45998，独立数据库 `r5marketing`/`r5crm`/`r5verify3`，日志目录 `<外置盘证据目录>/crm-pool-review-r5-verify/`）：
   - `native-r5.mjs` → `native-r5.log`：**12/12 PASS**（迁移两次幂等；R3-01 归属人先发/同事先发重叠撤回与事务内撤回 `transactionid` 等待 403 零写入；R3-06 手写模板不被覆盖/重做/主键占用新建 3 项；R3-02 回滚期重收藏后再正迁保留活跃行/旧备份归档/唯一索引/备份表 RLS 零 policy 零授权；R4-01 无冲突私有模板回滚重迁逐字段恢复活跃、归属人列表可见非归属同事不可见；R4-03 私有手写模板不进入团队拆解参考池、引用模板库内 `visibility='team'`、同事读取团队拆解无私有标题/ID/正文）。
   - `native-base.mjs`（CRM B1/M1/ACL/m6）→ `native-base.log`：通过（B1 四路径 `ROLLBACK_BLOCKED` 且保留 1 主档/1 订单/0 孤立审计；M1 并发转交与批量转交等待 advisory 锁后 `CAPACITY_LIMIT_REACHED`、目标在库 20；CRM 12 个 RPC 仅 `crm_pool_bff` 可执行、4 张表 RLS 开启 0 policy 0 暴露；m6 DST/跟进结果 NULL/Unicode 160 码点一致）。
   - `verify-r3.mjs` 回归（N1 5 条行锁内部门授权路径、M1、N2、N3、N7、N8、N11、N12）→ `native-r3-regression.log`：**19/19 PASS**。
   - `native-marketing-acl.log`：11 个 `marketing_*` 公开 RPC 全部 `SECURITY DEFINER` + `search_path=pg_catalog` + 仅 `marketing_bff`；12 张 `marketing_private` 表（含 2 张隐私备份表与 1 张重复归并备份表）RLS 开启/0 policy/0 非所有者授权；非所有者 schema USAGE 泄露 0。
   - 临时实例测完已 `pg_ctl stop -m fast`（`pg_ctl status` 确认 no server running），并删除 `pg-local/data` 与 socket 目录。
-- Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**21 passed / 21 skipped / 0 failed（42 tests，12.5m，exit 0；新增 `[mobile] CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠…` 通过，`[desktop]` 按设计跳过）**；日志 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-review-r5-verify/playwright.log`；截图目录 `/Volumes/28AQUATICSCENTRE2T-DATA/crm-pool-e2e-shots-r5/`（共 37 张，含 R4-02 手机截图 `crm-pool-mobile-r4-02-before-overlap.png`、`crm-pool-mobile-r4-02-after-overlap.png` 与 R3-04 两张）。
+- Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**21 passed / 21 skipped / 0 failed（42 tests，12.5m，exit 0；新增 `[mobile] CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠…` 通过，`[desktop]` 按设计跳过）**；日志 `<外置盘证据目录>/crm-pool-review-r5-verify/playwright.log`；截图目录 `<外置盘证据目录>/crm-pool-e2e-shots-r5/`（共 37 张，含 R4-02 手机截图 `crm-pool-mobile-r4-02-before-overlap.png`、`crm-pool-mobile-r4-02-after-overlap.png` 与 R3-04 两张）。
 - `git diff --check ccc95df..HEAD`：零输出。
 - 红线复核：未触碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/生产配置/部署；未 `npm install`、未推远端、未建 PR；仅本地提交。
+
+## 15. R5 独立终审整改与分支路径清理（R5-01～R5-03，2026-12-27）
+
+> 来源：R5 独立终审报告（固定提交 `09d2f61`，结论 FAIL：2 MAJOR + 1 MINOR）。浩哥在工单 event `e1461` 拍板：先清理文档本机路径并补齐 R5 最后 3 处边缘项，更新 PR 后再合并。本轮仅做本地提交（未 push、未改 PR #9、未合并、未部署、未触碰真实数据与 `/assessment/crm-pilot/`）。
+
+| 编号 | 级别 | 整改落点 | 自动化与实测回归 |
+|---|---|---|---|
+| R5-03 | MAJOR | `sql/20261226_marketing_privacy_share.sql` `marketing_save_breakdown`：在锁定目标选题并确定最终可见性后，若目标选题当前为 `team` 且待写入模板携带 `structure.meta.referenceTemplateId` 或 `referenceTemplateName`，按与分享/撤回事务一致的加锁顺序（先关联选题 `FOR SHARE`，再参考模板行 `FOR SHARE`）核查参考模板本身及关联选题（`source_asset='topic:<id>'`）是否仍为 `visibility='team'`；失效则在落库前彻底移除 `structure.meta.referenceTemplateId/referenceTemplateName` 与 `body_md` 中 `> 参考模板：` 标注行，返回行直接来自清洗后的写入结果。`src/marketing-store.mjs` `saveBreakdownTemplate` 在内存 team 写入边界执行同一校验与剥离；`src/http-app.mjs` `persistMarketingBreakdown` 在 AI 生成或模板降级完成后按最新列表复核参考模板（`isReferenceTemplateStillTeamVisible`），失效则以无参考元数据/无参考标注行重建 `meta` 与 `body_md` 后再落库并返回 | 单元 `test/marketing-ai.test.mjs`：`R5-03 生成期间参考选题被撤回：正常与降级路径下新团队拆解均零私有参考标题/ID/正文泄露`（暂停 AI 桥期间撤回参考选题 → 恢复生成 → 落库/响应/同事列表/bootstrap/复用均零私有参考 ID、标题、正文）；`test/marketing-store.test.mjs`：`R5-03 内存 store saveBreakdownTemplate 团队写入边界剥离已撤回私有参考元数据与正文标题标注`；PGlite：`r5_03_pglite_normal_and_fallback_retract_strip_private_reference`、`r5_03_pglite_sql_save_breakdown_strips_retracted_linked_topic_reference`；原生 PG 17.12：`r5_03_native_normal_retract_strips_private_reference`、`r5_03_native_fallback_retract_strips_private_reference`、`r5_03_native_sql_save_boundary_strips_retracted_linked_topic_reference` |
+| R5-01 | MAJOR | `src/marketing-core.mjs` 新增 `templateReferenceMeta` / `stripTemplateReferenceAnnotation` / `stripTemplateReference` / `isTemplateReferenceTeamValid` / `isTemplateReferenceVisibleToActor`，并扩展 `decorateTemplateForActor(actor, template, linkedTopic, referenceContext)`：模板 `structure.meta.referenceTemplateId` 指向的参考模板对当前读者不可见（私有或关联选题已私有且读者非归属人/admin）时，对输出 DTO 实时剥离 `structure.meta.referenceTemplateId/referenceTemplateName` 并清洗 `body_md` 中 `> 参考模板：` 标题标注行；归属人与 admin 仍可读取本人有权查看的私有参考元数据。`src/http-app.mjs` `visibleTemplatesForActor` 传入模板/选题映射（覆盖 `/api/marketing/templates`、bootstrap、导出），`loadTemplateReferenceContext` 按最新持久化状态为拆解复用、共享交付与保存响应逐读者复核。`sql/20261226_marketing_privacy_share.sql` `marketing_topic_share` 在同步关联模板为 `team` 时校验参考模板及关联选题（含同批分享为 team 的模板）仍为 team，否则剥离元数据与标题标注并持久化；`src/marketing-store.mjs` `setTopicShare` 同步执行相同持久化清洗，双重防御 | 单元 `test/marketing-ai.test.mjs`：`R5-01 旧版跨引用记录在列表、复用、主动分享出口按读者权限脱敏且不影响归属人/admin`（旧团队/旧私有记录注入 → 同事列表/导出/复用/分享后列表与复用零私有参考 ID、标题、正文；归属人与 admin 旧团队记录仍可见参考元数据）；`test/marketing-store.test.mjs`：`R5-01 内存 store setTopicShare 分享到 team 时持久化剥离仍私有参考元数据与标题标注`；PGlite：`r5_01_pglite_legacy_records_list_reuse_share_zero_private_reference`（模拟 R4 旧记录后重跑当前迁移升级，列表/复用/主动分享三个出口均零泄露）；原生 PG 17.12：`r5_01_native_legacy_records_list_reuse_share_zero_private_reference` |
+| R5-02 | MINOR | `sql/20261226_marketing_privacy_share.sql` 备份模板恢复归档条件由仅 `restore_conflict_kept_active` 扩展为 `backup_reason IN ('restore_conflict_kept_active', 'restore_conflict_superseded_backup')`（`kept_topic_id` 追溯子查询与 `EXISTS` 判定同步扩展），使二次及以上回滚重迁在备份间业务键冲突分类下仍将真实冲突选题的关联模板归档留存并指向保留的活跃选题；无冲突私有模板（不存在选题/空来源/自定义来源）恢复活跃条件不变 | PGlite：`r5_02_pglite_first_rollback_recollect_reapply_archives_template`、`r5_02_pglite_second_rollback_reapply_superseded_backup_keeps_template_archived`、`r5_02_pglite_repeated_rollback_recollect_reapply_consistent_and_r401_restored`（三次回滚重迁后冲突模板稳定留在受 RLS+撤权保护备份区、active orphan=0、archive=1，R4-01 三条无冲突私有模板仍 3/3 逐字段恢复活跃）；原生 PG 17.12：`r5_02_native_first_rollback_recollect_reapply_archives_template`、`r5_02_native_second_rollback_reapply_superseded_backup_keeps_template_archived`、`r5_02_native_repeated_rollback_recollect_reapply_consistent_and_r401_restored`；静态契约 `test/marketing-sql.test.mjs` 同步更新 |
+| 文档与脚本路径清理 | — | 全量清理 `ccc95df..HEAD` 改动/新增 `.md` 与非测试源码/脚本中的本机绝对路径（用户主目录、外置盘、临时目录、浏览器可执行文件等）统一替换为仓库相对路径或脱敏占位（`<本地工作区>`、`<外置盘证据目录>`、`<外置盘共享依赖目录>`、`<本机临时目录>`、`<本机试点状态目录>`、`<本机临时 PGlite 目录>`、`<本机 PGlite 模块入口>`、`<本机 Chrome 可执行文件>`、`<受控配置目录>`）；`scripts/crm-pool-prototype-host.mjs` 改用 `os.tmpdir()`/`CRM_PROTO_PID_DIR`，`scripts/verify-crm-prototype.mjs` 截图默认落仓库 `docs/crm-pool/evidence` 且 `LOCAL_CHROME` 仅经环境变量传入，`scripts/crm-reuse-probe.mjs` 要求显式 `PILOT_STATE` 环境变量（失败关闭），`deploy/crm-pool/mint-crm-pool-rpc-token.mjs` 注释改为占位 | 扫描结果：`git diff ccc95df..HEAD` 中全部 `.md` 与非测试源码文件的本机用户主目录、外置盘路径命中数 0；全部改动文件（含测试注释）的用户主目录、外置盘、临时目录、浏览器与试点目录等绝对路径模式命中数 0 |
+
+### 15.1 R5 复验证据（全部隔离/合成数据；未执行 `npm install`，复用外接盘 `node_modules` 软链）
+- `npm run typecheck`：通过（0 error）。
+- `npm test`（含 `build:web`）：**245 tests / 245 passed / 0 failed / 0 skipped**（R4 基线 241 + 本轮新增 R5-03（BFF 正常/降级 + 内存 store）与 R5-01（BFF 旧记录 + 内存 store）4 项单测）。
+- PGlite：`test/crm-pool-db.mjs` **ALL PASSED: 198 checks（rpc calls 196）**；`test/marketing-db.mjs` **ALL PASSED: 272 checks（rpc calls in BFF runs: 520）**（新增 R5-01、R5-03、R5-02 共 6 项真实 SQL/适配器/BFF 回归）。
+- 原生 PostgreSQL 17.12（外盘临时实例 `<外置盘证据目录>/crm-pool-review-r6-verify/pg-local`，Unix socket 45998，数据库 `r5marketing`/`r5crm`/`r5verify3`/`r6marketing`，日志目录 `<外置盘证据目录>/crm-pool-review-r6-verify/`）：
+  - `native-r6.mjs` → `native-r6.log`：**10/10 PASS**（迁移幂等；R5-01 旧版夹具升级后列表/复用/主动分享零私有参考；R5-03 正常/降级生成期撤回参考与 SQL 写入边界剥离；R5-02 三次回滚重迁模板归档一致且 R4-01 3/3 恢复活跃；营销 11 个 RPC 最小权限、营销 schema 全表（基线 10 张 + 3 张隐私/归并备份表，共 13 张）RLS 开启 0 policy 0 非所有者授权、schema USAGE 泄露 0）。
+  - `native-r5.mjs` 回归 → `native-r5.log`：**12/12 PASS**（R3-01 4 项、R3-06 3 项、R3-02 2 项、R4-01、R4-03、迁移幂等）。
+  - `native-base.mjs` → `native-base.log`：通过（B1 四路径 `ROLLBACK_BLOCKED`、M1 容量并发在库 20、CRM 12 个 RPC 最小权限/4 张表 RLS、m6）。
+  - `verify-r3.mjs` → `native-r3-regression.log`：**19/19 PASS**（N1 5 条行锁部门授权、M1、N2、N3、N7、N8、N11、N12）。
+  - 合计复核 23 个公开 RPC（CRM 12 + 营销 11）全部 `SECURITY DEFINER` + `search_path=pg_catalog` + 专用最小权限角色执行，全表 RLS 零退化；R4-02 由 Playwright 手机端用例覆盖，R4-04 由单元 `R4-04 回收 CLI 严格参数解析` 覆盖，R3-03/R3-05 由 `npm test` 的 HTTP 套件覆盖。
+  - 临时实例测完已 `pg_ctl stop -m fast`（`pg_ctl status` 确认 no server running），并删除 `pg-local/data` 与 socket 目录。
+- Playwright 完整五套件（`e2e/crm-pool.spec.ts`、`e2e/marketing.spec.ts`、`e2e/s4-home.spec.ts`、`e2e/admin.spec.ts`、`e2e/mobile.spec.ts`，`E2E_USE_MOCK_SERVER=1` + 本地 Chrome）：**21 passed / 21 skipped / 0 failed（42 tests，13.3m，exit 0；含 `[mobile] CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠…` 与 `[mobile] CRM公海·R3-04 手机端历史记录…` 通过，`[desktop]` 按设计跳过）**；截图目录 `<外置盘证据目录>/crm-pool-e2e-shots-r6/`（共 37 张 PNG，含 `crm-pool-mobile-r4-02-before-overlap.png`、`crm-pool-mobile-r4-02-after-overlap.png`）；日志 `<外置盘证据目录>/crm-pool-review-r6-verify/playwright.log`。
+- `git diff --check ccc95df..HEAD`：零输出；本机路径扫描：全部 `.md` 与非测试源码中用户主目录与外置盘绝对路径命中数为 0。
+- 红线复核：未触碰真实客户数据/Excel、`/assessment/crm-pilot/`、生产库/生产配置/部署；未 `npm install`、未推远端、未改 PR #9、未合并；仅本地提交。

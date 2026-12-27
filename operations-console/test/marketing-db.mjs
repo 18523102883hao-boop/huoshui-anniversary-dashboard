@@ -1,6 +1,6 @@
 /**
  * S7 营销增长中心持久化 PGlite 隔离实测（不连接任何线上库）：
- *   PGLITE_MODULE=/tmp/s4-pglite/node_modules/@electric-sql/pglite/dist/index.js node test/marketing-db.mjs
+ *   PGLITE_MODULE=<本机 PGlite 模块入口> node test/marketing-db.mjs
  *
  * 覆盖：
  *   1) 迁移 SQL 两次执行幂等、回滚脚本两次执行幂等；
@@ -1105,6 +1105,358 @@ try {
       gateRelease();
       await r301Srv.close();
     }
+  }
+
+  /* ============================== R5-01 PGlite 旧版跨引用记录升级后：列表/复用/主动分享出口按读者权限零泄露 ============================== */
+  {
+    const r501Owner = 'demo_marketing';
+    const r501Stamp = '2026-12-26T00:00:00.000Z';
+    const r501RefTopicId = 'mt_r501_ref_topic';
+    const r501RefId = 'ml_r501_private_ref';
+    const r501RefTitle = 'R5-01 私有参考标题哨兵';
+    const r501RefBody = 'R5-01 私有参考正文哨兵';
+    const r501TeamTopicId = 'mt_r501_old_team_topic';
+    const r501PrivateTopicId = 'mt_r501_old_private_topic';
+    const r501TeamTplId = 'ml_r501_old_team_tpl';
+    const r501PrivateTplId = 'ml_r501_old_private_tpl';
+    const r501Body = (title) => [
+      `# AI 拆解 · ${title}`, '',
+      '> 生成方式：AI 生成（old） ｜ 生成人：市场部示例 ｜ 时间：2026-12-26T00:00:00.000Z',
+      `> 参考模板：${r501RefTitle}`, '',
+      '## 抖音口播与分镜脚本', '', '### 标题', '旧版生成标题', ''
+    ].join('\n');
+    const r501Structure = (topicId, topicTitle) => ({
+      breakdown: { hook3s: ['旧版生成钩子'], structure: ['旧版生成结构'] },
+      script: { title: '旧版生成标题', oralScript: '旧版生成口播', storyboard: [], cta: '' },
+      meta: {
+        mode: 'ai', degraded: false, provider: 'old', model: 'old', topicId, topicTitle, targetBusinessLine: 'general', sourceKey: 'old',
+        referenceTemplateId: r501RefId, referenceTemplateName: r501RefTitle,
+        generatedAt: r501Stamp, generatedBy: 'demo_marketing', generatedByName: '市场部示例'
+      }
+    });
+    await sql(`INSERT INTO marketing_private.marketing_topics
+      (id, title, source_type, platform, platform_item_id, source_url, owner_id, visibility, captured_by, captured_by_name,
+       created_by, created_by_name, shared_by, shared_at, business_line, status, captured_at, created_at, updated_at)
+      VALUES
+      ($1, 'R5-01 私有参考关联选题', 'collection', 'douyin', 'r5-01-ref-item', 'https://example.com/r5/01/ref', $2, 'private', $2, '市场部示例', $2, '市场部示例', '', NULL, 'general', 'idea', $3::timestamptz, $3::timestamptz, $3::timestamptz),
+      ($4, 'R5-01 旧团队选题', 'manual', 'douyin', '', '', $2, 'team', $2, '市场部示例', $2, '市场部示例', $2, $3::timestamptz, 'general', 'idea', $3::timestamptz, $3::timestamptz, $3::timestamptz),
+      ($5, 'R5-01 旧私有选题', 'collection', 'douyin', 'r5-01-old-private-item', 'https://example.com/r5/01/old-private', $2, 'private', $2, '市场部示例', $2, '市场部示例', '', NULL, 'general', 'idea', $3::timestamptz, $3::timestamptz, $3::timestamptz)`,
+    [r501RefTopicId, r501Owner, r501Stamp, r501TeamTopicId, r501PrivateTopicId]);
+    await sql(`INSERT INTO marketing_private.marketing_templates
+      (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id, updated_by, updated_at, created_at)
+      VALUES
+      ($1, $2, 'douyin', '分镜', 'general', 'active', $3::jsonb, $4, $5, 'private', $6, '市场部示例', $7::timestamptz, $7::timestamptz),
+      ($8, $9, 'douyin', '分镜', 'general', 'active', $10::jsonb, $11, $12, 'team', $6, '市场部示例', $7::timestamptz, $7::timestamptz),
+      ($13, $14, 'douyin', '分镜', 'general', 'active', $15::jsonb, $16, $17, 'private', $6, '市场部示例', $7::timestamptz, $7::timestamptz)`,
+    [
+      r501RefId, r501RefTitle, JSON.stringify({ hook: 'R5-01 私有结构哨兵' }), r501RefBody, `topic:${r501RefTopicId}`, r501Owner, r501Stamp,
+      r501TeamTplId, 'AI拆解·R5-01 旧团队记录', JSON.stringify(r501Structure(r501TeamTopicId, 'R5-01 旧团队选题')), r501Body('R5-01 旧团队选题'), `topic:${r501TeamTopicId}`,
+      r501PrivateTplId, 'AI拆解·R5-01 旧私有记录', JSON.stringify(r501Structure(r501PrivateTopicId, 'R5-01 旧私有选题')), r501Body('R5-01 旧私有选题'), `topic:${r501PrivateTopicId}`
+    ]);
+    // 模拟旧版（R4）已写入记录后升级到当前迁移版本
+    await db.exec(privacyMigrationSql);
+    const r501Markers = [r501RefId, r501RefTitle, r501RefBody];
+    const r501NoMarkers = (surfaces, label) => {
+      for (const surface of surfaces) {
+        for (const marker of r501Markers) assert.equal(String(surface).includes(marker), false, `${label} 不得出现私有参考标记 ${marker}`);
+      }
+    };
+    const r501Clean = (tpl, label) => {
+      assert.ok(tpl, `${label} 模板应存在`);
+      assert.equal('referenceTemplateId' in tpl.structure.meta, false, `${label} 应剥离 referenceTemplateId`);
+      assert.equal('referenceTemplateName' in tpl.structure.meta, false, `${label} 应剥离 referenceTemplateName`);
+      assert.equal(String(tpl.body_md || '').includes('参考模板：'), false, `${label} 应清洗正文参考标注`);
+    };
+    const r501Srv = await startServer();
+    try {
+      const owner = await loginClient(r501Srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+      const peer = await loginClient(r501Srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+      // 出口 1：列表 / bootstrap
+      const peerList = await peer.request('/api/marketing/templates');
+      const peerBoot = await peer.request('/api/marketing/bootstrap');
+      assert.equal(peerList.status, 200, peerList.text.slice(0, 200));
+      const peerOldTeam = (peerList.body.data.items || []).find((item) => item.id === r501TeamTplId);
+      r501Clean(peerOldTeam, '同事列表旧团队记录');
+      assert.equal(peerOldTeam.visibility, 'team');
+      r501NoMarkers([peerList.text, peerBoot.text], '同事列表/bootstrap');
+      const ownerList = await owner.request('/api/marketing/templates');
+      const ownerOldTeam = (ownerList.body.data.items || []).find((item) => item.id === r501TeamTplId);
+      assert.equal(ownerOldTeam.structure.meta.referenceTemplateId, r501RefId, '归属人仍可查看私有参考元数据');
+      assert.equal(ownerOldTeam.structure.meta.referenceTemplateName, r501RefTitle);
+      assert.equal(ownerOldTeam.body_md.includes(`> 参考模板：${r501RefTitle}`), true);
+      // 出口 2：复用已有拆解
+      const peerReuse = await peer.request(`/api/marketing/topics/${r501TeamTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(peerReuse.status, 200, peerReuse.text.slice(0, 200));
+      r501Clean(peerReuse.body.data.template, '同事复用旧团队记录');
+      r501NoMarkers([peerReuse.text], '同事复用旧团队记录');
+      const ownerReuse = await owner.request(`/api/marketing/topics/${r501TeamTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(ownerReuse.status, 200, ownerReuse.text.slice(0, 200));
+      assert.equal(ownerReuse.body.data.template.structure.meta.referenceTemplateId, r501RefId, '归属人复用仍可看到私有参考元数据');
+      // 出口 3：主动分享持久化清洗 + 分享后同事读取
+      const shared = await owner.request(`/api/marketing/topics/${r501PrivateTopicId}/share`, { method: 'POST', body: { shared: true } });
+      assert.equal(shared.status, 200, shared.text.slice(0, 200));
+      const persisted = await one(`SELECT visibility, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [r501PrivateTplId]);
+      assert.equal(persisted.visibility, 'team');
+      r501Clean(persisted, '主动分享后持久化记录');
+      r501NoMarkers([JSON.stringify(persisted)], '主动分享后持久化记录');
+      const peerAfterShare = await peer.request('/api/marketing/templates');
+      const peerBootAfter = await peer.request('/api/marketing/bootstrap');
+      const peerSharedTpl = (peerAfterShare.body.data.items || []).find((item) => item.id === r501PrivateTplId);
+      r501Clean(peerSharedTpl, '分享后同事列表旧私有记录');
+      assert.equal(peerSharedTpl.visibility, 'team');
+      r501NoMarkers([peerAfterShare.text, peerBootAfter.text], '分享后同事列表/bootstrap');
+      const peerSharedReuse = await peer.request(`/api/marketing/topics/${r501PrivateTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+      assert.equal(peerSharedReuse.status, 200, peerSharedReuse.text.slice(0, 200));
+      r501Clean(peerSharedReuse.body.data.template, '分享后同事复用旧私有记录');
+      r501NoMarkers([peerSharedReuse.text], '分享后同事复用旧私有记录');
+      check('r5_01_pglite_legacy_records_list_reuse_share_zero_private_reference',
+        true, JSON.stringify({ peerListHasTeam: Boolean(peerOldTeam), peerReuse: peerReuse.status, sharePersistedTeam: persisted.visibility, peerSharedReuse: peerSharedReuse.status }));
+    } finally {
+      await r501Srv.close();
+    }
+  }
+
+  /* ============================== R5-03 PGlite 生成期间参考选题被撤回：正常/降级/SQL 写入边界零私有参考泄露 ============================== */
+  {
+    const r503MakeGate = () => {
+      let signal;
+      let release;
+      const arrived = new Promise((resolve) => { signal = resolve; });
+      const promise = new Promise((resolve) => { release = resolve; });
+      return { arrived, signal, release, promise };
+    };
+    const r503CreateRef = async (owner, suffix, title, body) => {
+      const topicRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+        title: `R5-03 PGlite 参考选题 ${suffix}`, source_type: 'collection', platform: 'douyin',
+        platform_item_id: `r5-03-pglite-ref-${suffix}`, source_url: `https://example.com/r5/03/pglite/${suffix}`, business_line: 'general'
+      } });
+      assert.equal(topicRes.status, 200, topicRes.text.slice(0, 200));
+      const refTopicId = topicRes.body.data.topic.id;
+      const shared = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: true } });
+      assert.equal(shared.status, 200, shared.text.slice(0, 200));
+      const tplRes = await owner.request('/api/marketing/templates', { method: 'POST', body: {
+        name: title, platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+        source_asset: `topic:${refTopicId}`, body_md: body, structure: { hook: `R5-03 ${suffix} 参考结构` }
+      } });
+      assert.equal(tplRes.status, 200, tplRes.text.slice(0, 200));
+      return { refTopicId, refTemplate: tplRes.body.data.template };
+    };
+    // 仅保留本轮受控参考模板为活跃团队模板，确保确定性选中该参考
+    await db.exec(`UPDATE marketing_private.marketing_templates SET status = 'archived' WHERE visibility = 'team'`);
+    const r503CheckClean = (template, refId, refTitle, refBody, label) => {
+      assert.ok(template, `${label} 模板应存在`);
+      assert.equal(template.visibility, 'team', `${label} 应为团队可见`);
+      const structure = template.structure && typeof template.structure === 'object' ? template.structure : {};
+      const meta = structure.meta && typeof structure.meta === 'object' ? structure.meta : {};
+      assert.equal('referenceTemplateId' in meta, false, `${label} 应移除 referenceTemplateId`);
+      assert.equal('referenceTemplateName' in meta, false, `${label} 应移除 referenceTemplateName`);
+      assert.equal(String(template.body_md || '').includes(refTitle), false, `${label} body_md 不得含私有参考标题`);
+      assert.equal(String(template.body_md || '').includes('参考模板'), false, `${label} body_md 不得含参考模板标注行`);
+      for (const marker of [refId, refTitle, refBody]) {
+        assert.equal(JSON.stringify(structure).includes(marker), false, `${label} structure 不得含 ${marker}`);
+      }
+    };
+    // 路径 A：真实 AI 生成暂停期间撤回参考选题；路径 B：AI 失败降级期间撤回参考选题
+    for (const scenario of [
+      { suffix: 'normal', degraded: false, title: 'R5-03 PGlite 私有参考标题·正常路径', body: 'R5-03 PGlite 私有参考正文·正常路径', result: { hook3s: ['R5-03 正常钩子'], structure: ['R5-03 正常结构'], douyinScript: { oralScript: 'R5-03 PGlite 正常口播稿' } } },
+      { suffix: 'fallback', degraded: true, title: 'R5-03 PGlite 私有参考标题·降级路径', body: 'R5-03 PGlite 私有参考正文·降级路径', result: null }
+    ]) {
+      const gate = r503MakeGate();
+      const bridge = { async generate() { gate.signal(); await gate.promise; if (scenario.degraded) throw new Error('R5-03 synthetic upstream down'); return { result: scenario.result }; } };
+      const srv = await startServer(bridge);
+      try {
+        const owner = await loginClient(srv.base, DEMO_ACCOUNTS.marketing.phone, TEST_PASSWORD);
+        const peer = await loginClient(srv.base, DEMO_ACCOUNTS.marketingB.phone, TEST_PASSWORD);
+        const { refTopicId, refTemplate } = await r503CreateRef(owner, scenario.suffix, scenario.title, scenario.body);
+        const refId = refTemplate.id;
+        assert.equal(refTemplate.visibility, 'team');
+        const peerBefore = await peer.request('/api/marketing/templates');
+        assert.equal((peerBefore.body.data.items || []).some((item) => item.id === refId), true, '撤回前参考模板应对同事可见');
+        const targetRes = await owner.request('/api/marketing/topics', { method: 'POST', body: {
+          title: `R5-03 PGlite 目标选题 ${scenario.suffix}`, source_type: 'manual', platform: 'douyin', business_line: 'general'
+        } });
+        assert.equal(targetRes.status, 200, targetRes.text.slice(0, 200));
+        const targetTopicId = targetRes.body.data.topic.id;
+        const pending = owner.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, {
+          method: 'POST', body: { manualTranscript: `R5-03 PGlite ${scenario.suffix} 口播文本`, ...(scenario.degraded ? { fallback: true } : {}) }
+        });
+        await Promise.race([gate.arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('R5-03 PGlite bridge not reached')), 4000))]);
+        const retract = await owner.request(`/api/marketing/topics/${refTopicId}/share`, { method: 'POST', body: { shared: false } });
+        assert.equal(retract.status, 200, retract.text.slice(0, 200));
+        assert.equal(retract.body.data.topic.visibility, 'private');
+        const refTemplateRow = await one(`SELECT visibility FROM marketing_private.marketing_templates WHERE id = $1`, [refId]);
+        const refTopicRow = await one(`SELECT visibility FROM marketing_private.marketing_topics WHERE id = $1`, [refTopicId]);
+        assert.equal(refTemplateRow.visibility, 'private');
+        assert.equal(refTopicRow.visibility, 'private');
+        assert.equal((await peer.request('/api/marketing/templates')).body.data.items.some((item) => item.id === refId), false, '撤回后参考模板应从同事列表消失');
+        gate.release();
+        const res = await pending;
+        assert.equal(res.status, 200, res.text.slice(0, 240));
+        if (scenario.degraded) assert.equal(res.body.data.degraded, true, '降级路径应标注 degraded');
+        const savedTpl = res.body.data.template;
+        const dbRow = await one(`SELECT visibility, structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, [savedTpl.id]);
+        r503CheckClean(savedTpl, refId, scenario.title, scenario.body, `R5-03 ${scenario.suffix} 响应`);
+        r503CheckClean(dbRow, refId, scenario.title, scenario.body, `R5-03 ${scenario.suffix} 落库`);
+        assert.equal(dbRow.structure.meta.topicId, targetTopicId, '非参考元数据保持完整');
+        for (const surface of [res.text, JSON.stringify(savedTpl.structure), String(savedTpl.body_md || '')]) {
+          for (const marker of [refId, scenario.title, scenario.body]) {
+            assert.equal(String(surface).includes(marker), false, `R5-03 ${scenario.suffix} 响应泄露 ${marker}`);
+          }
+        }
+        const peerList = await peer.request('/api/marketing/templates');
+        const peerBoot = await peer.request('/api/marketing/bootstrap');
+        const peerReuse = await peer.request(`/api/marketing/topics/${targetTopicId}/ai-breakdown`, { method: 'POST', body: {} });
+        assert.equal(peerReuse.status, 200, peerReuse.text.slice(0, 200));
+        for (const surface of [peerList.text, peerBoot.text, peerReuse.text]) {
+          for (const marker of [refId, scenario.title, scenario.body]) {
+            assert.equal(String(surface).includes(marker), false, `R5-03 ${scenario.suffix} 同事读取泄露 ${marker}`);
+          }
+        }
+        const peerTpl = (peerList.body.data.items || []).find((item) => item.id === savedTpl.id);
+        r503CheckClean(peerTpl, refId, scenario.title, scenario.body, `R5-03 ${scenario.suffix} 同事列表`);
+        r503CheckClean(peerReuse.body.data.template, refId, scenario.title, scenario.body, `R5-03 ${scenario.suffix} 同事复用`);
+      } finally {
+        gate.release();
+        await srv.close();
+      }
+    }
+    check('r5_03_pglite_normal_and_fallback_retract_strip_private_reference', true, 'normal + fallback 两条路径落库与同事读取均零泄露');
+
+    // SQL RPC 写入边界直接校验：参考模板仍 team 但关联选题私有 → 剥离；两者均 team → 保留
+    await sql(`INSERT INTO marketing_private.marketing_topics
+      (id, title, source_type, platform, platform_item_id, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, business_line, status)
+      VALUES
+      ('mt_r503_sql_ref_topic', 'R5-03 SQL 参考选题', 'manual', 'douyin', '', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea'),
+      ('mt_r503_sql_target', 'R5-03 SQL 目标选题', 'manual', 'douyin', '', 'demo_marketing', 'team', 'demo_marketing', '市场部示例', 'demo_marketing', '市场部示例', 'general', 'idea')`);
+    await sql(`INSERT INTO marketing_private.marketing_templates
+      (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+      VALUES ('ml_r503_sql_ref', 'R5-03 SQL 参考标题', 'douyin', '分镜', 'general', 'active', '{}'::jsonb, 'R5-03 SQL 参考正文', 'topic:mt_r503_sql_ref_topic', 'team', 'demo_marketing')`);
+    const r503SqlDoc = {
+      name: 'AI拆解·R5-03 SQL 写入', platform: 'douyin', format: '分镜', business_line: 'general', status: 'active',
+      structure: { breakdown: { hook3s: ['SQL 钩子'] }, meta: { referenceTemplateId: 'ml_r503_sql_ref', referenceTemplateName: 'R5-03 SQL 参考标题', topicId: 'mt_r503_sql_target' } },
+      body_md: '# AI 拆解 · SQL\n\n> 生成方式：AI 生成（x） ｜ 生成人：u ｜ 时间：t\n> 参考模板：R5-03 SQL 参考标题\n\n## 正文',
+      source_asset: 'topic:mt_r503_sql_target', updated_by: 'demo_marketing', updated_at: new Date(NOW_MS).toISOString()
+    };
+    const r503Actor = JSON.stringify({ id: 'demo_marketing', role: 'marketing' });
+    const r503Kept = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+      'mt_r503_sql_target', 'ml_ai_r503_sql_a', JSON.stringify(r503SqlDoc), r503Actor
+    ]));
+    await sql(`UPDATE marketing_private.marketing_topics SET visibility = 'private' WHERE id = 'mt_r503_sql_ref_topic'`);
+    const r503Stripped = await withRole('marketing_bff', () => one(`SELECT public.marketing_save_breakdown($1,$2,$3::jsonb,$4::jsonb) AS r`, [
+      'mt_r503_sql_target', 'ml_ai_r503_sql_a', JSON.stringify(r503SqlDoc), r503Actor
+    ]));
+    const r503StrippedRow = await one(`SELECT structure, body_md FROM marketing_private.marketing_templates WHERE id = $1`, ['ml_ai_r503_sql_a']);
+    check('r5_03_pglite_sql_save_breakdown_strips_retracted_linked_topic_reference',
+      r503Kept.r?.template?.structure?.meta?.referenceTemplateId === 'ml_r503_sql_ref'
+      && r503Kept.r?.template?.body_md?.includes('> 参考模板：R5-03 SQL 参考标题')
+      && r503Stripped.r?.template?.structure?.meta
+      && !('referenceTemplateId' in r503Stripped.r.template.structure.meta)
+      && !('referenceTemplateName' in r503Stripped.r.template.structure.meta)
+      && r503Stripped.r.template.structure.meta.topicId === 'mt_r503_sql_target'
+      && !String(r503Stripped.r.template.body_md).includes('R5-03 SQL 参考标题')
+      && !String(r503Stripped.r.template.body_md).includes('参考模板')
+      && r503StrippedRow?.structure?.meta
+      && !('referenceTemplateId' in r503StrippedRow.structure.meta)
+      && !('referenceTemplateName' in r503StrippedRow.structure.meta)
+      && !String(r503StrippedRow.body_md).includes('R5-03 SQL 参考标题')
+      && !String(r503StrippedRow.body_md).includes('参考模板'),
+      JSON.stringify({ keptRef: r503Kept.r?.template?.structure?.meta?.referenceTemplateId, strippedMeta: r503Stripped.r?.template?.structure?.meta }));
+  }
+
+  /* ============================== R5-02 PGlite 连续两次及以上回滚重迁：冲突选题模板归档分类一致 + R4-01 三条无冲突仍恢复 ============================== */
+  {
+    const r502Owner = 'u_r502';
+    const r502Recollect = (id, url) => withRole('marketing_bff', () => one(`SELECT public.marketing_create('topics', $1::jsonb) AS r`, [JSON.stringify({
+      id, title: `R5-02 回滚期重收藏 ${id}`, source_type: 'collection', platform: 'douyin',
+      platform_item_id: 'r5-02-item', created_by: r502Owner, created_by_name: '旧归属人',
+      captured_by: r502Owner, captured_by_name: '旧归属人', source_url: url, business_line: 'general', status: 'idea'
+    })]));
+    const r502TopicState = () => one(`SELECT
+      (SELECT count(*)::int FROM marketing_private.marketing_topics WHERE platform = 'douyin' AND platform_item_id = 'r5-02-item') AS active_topics,
+      (SELECT count(*)::int FROM marketing_private.marketing_topics WHERE platform = 'douyin' AND platform_item_id = 'r5-02-item' AND visibility = 'private' AND owner_id = $1) AS active_private_owner,
+      (SELECT count(*)::int FROM marketing_private.marketing_templates WHERE id = 'ml_r502_tpl') AS active_template,
+      (SELECT count(*)::int FROM marketing_private.marketing_templates WHERE source_asset = 'topic:mt_r502_private') AS active_orphan,
+      (SELECT count(*)::int FROM marketing_private.marketing_templates_privacy_backup WHERE id = 'ml_r502_tpl' AND backup_reason = 'restore_conflict_archived_template') AS archived_template`, [r502Owner]);
+    const r502BackupTopic = (id) => one(`SELECT id, backup_reason, kept_topic_id, visibility, owner_id FROM marketing_private.marketing_topics_privacy_backup WHERE id = $1 ORDER BY backup_seq DESC LIMIT 1`, [id]);
+    const r502BackupTemplate = () => one(`SELECT id, backup_reason, kept_topic_id, visibility, owner_id, body_md, source_asset FROM marketing_private.marketing_templates_privacy_backup WHERE id = 'ml_r502_tpl' ORDER BY backup_seq DESC LIMIT 1`);
+
+    await db.exec(`DELETE FROM marketing_private.marketing_topics_privacy_backup WHERE id LIKE 'mt_r502_%'; DELETE FROM marketing_private.marketing_templates_privacy_backup WHERE id = 'ml_r502_tpl';`);
+    await sql(`INSERT INTO marketing_private.marketing_topics
+      (id, title, source_type, platform, platform_item_id, source_url, owner_id, visibility, captured_by, captured_by_name, created_by, created_by_name, shared_by, shared_at, business_line, status)
+      VALUES ('mt_r502_private', 'R5-02 连续回滚私有收藏', 'collection', 'douyin', 'r5-02-item', 'https://example.com/r5/02/old', $1, 'private', $1, '旧归属人', $1, '旧归属人', '', NULL, 'general', 'idea')`, [r502Owner]);
+    await sql(`INSERT INTO marketing_private.marketing_templates
+      (id, name, platform, format, business_line, status, structure, body_md, source_asset, visibility, owner_id)
+      VALUES ('ml_r502_tpl', 'AI拆解·R5-02 旧私有模板', 'douyin', '分镜', 'general', 'active', '{"hook3s":["R5-02 旧私有钩子"]}'::jsonb, 'R5-02 旧私有正文', 'topic:mt_r502_private', 'private', $1)`, [r502Owner]);
+    const r401BeforeR502 = await r401Snapshot();
+
+    // 第一次回滚 → 同归属人重收藏 → 重迁：旧选题冲突归档，模板归档并指向保留的活跃选题
+    await db.exec(privacyRollbackSql);
+    const r502Cycle1Recollect = await r502Recollect('mt_r502_recollected_1', 'https://example.com/r5/02/new1');
+    let r502Cycle1Error = null;
+    try { await db.exec(privacyMigrationSql); } catch (error) { r502Cycle1Error = error; }
+    const r502C1Topic = await r502BackupTopic('mt_r502_private');
+    const r502C1Tpl = await r502BackupTemplate();
+    const r502C1State = await r502TopicState();
+    check('r5_02_pglite_first_rollback_recollect_reapply_archives_template',
+      r502Cycle1Recollect.r?.id === 'mt_r502_recollected_1' && r502Cycle1Error === null
+      && r502C1Topic?.backup_reason === 'restore_conflict_kept_active' && r502C1Topic?.kept_topic_id === 'mt_r502_recollected_1'
+      && r502C1Tpl?.backup_reason === 'restore_conflict_archived_template' && r502C1Tpl?.kept_topic_id === 'mt_r502_recollected_1'
+      && r502C1Tpl?.visibility === 'private' && r502C1Tpl?.owner_id === r502Owner && r502C1Tpl?.body_md === 'R5-02 旧私有正文'
+      && r502C1State.active_topics === 1 && r502C1State.active_private_owner === 1
+      && r502C1State.active_template === 0 && r502C1State.active_orphan === 0 && r502C1State.archived_template === 1,
+      JSON.stringify({ r502Cycle1Error: r502Cycle1Error?.message, r502C1Topic, r502C1Tpl: r502C1Tpl && { ...r502C1Tpl, body_md: undefined }, r502C1State }));
+
+    // 第二次回滚（无新收藏）→ 重迁：备份间业务键冲突（restore_conflict_superseded_backup），模板仍须归档留存且零活跃孤立模板
+    await db.exec(privacyRollbackSql);
+    let r502Cycle2Error = null;
+    try { await db.exec(privacyMigrationSql); } catch (error) { r502Cycle2Error = error; }
+    const r502C2State = await r502TopicState();
+    const r502C2OldTopic = await r502BackupTopic('mt_r502_private');
+    const r502C2Active = await sql(`SELECT id, visibility, owner_id FROM marketing_private.marketing_topics WHERE platform = 'douyin' AND platform_item_id = 'r5-02-item' ORDER BY id`);
+    const r502C2Tpl = await r502BackupTemplate();
+    const r502C2TplActive = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates WHERE id = 'ml_r502_tpl'`);
+    const r502C2Orphan = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates WHERE source_asset = 'topic:mt_r502_private'`);
+    check('r5_02_pglite_second_rollback_reapply_superseded_backup_keeps_template_archived',
+      r502Cycle2Error === null
+      && r502C2Active.length === 1 && r502C2Active[0].id === 'mt_r502_recollected_1'
+      && r502C2Active[0].visibility === 'private' && r502C2Active[0].owner_id === r502Owner
+      && r502C2OldTopic?.backup_reason === 'restore_conflict_superseded_backup' && r502C2OldTopic?.kept_topic_id === 'mt_r502_recollected_1'
+      && r502C2Tpl?.backup_reason === 'restore_conflict_archived_template' && r502C2Tpl?.kept_topic_id === 'mt_r502_recollected_1'
+      && r502C2Tpl?.visibility === 'private' && r502C2Tpl?.owner_id === r502Owner && r502C2Tpl?.body_md === 'R5-02 旧私有正文'
+      && r502C2TplActive.n === 0 && r502C2Orphan.n === 0 && r502C2State.archived_template === 1
+      && r502C2State.active_topics === 1 && r502C2State.active_private_owner === 1,
+      JSON.stringify({ r502Cycle2Error: r502Cycle2Error?.message, r502C2Active, r502C2OldTopic, r502C2Tpl: r502C2Tpl && { ...r502C2Tpl, body_md: undefined }, r502C2TplActive, r502C2Orphan, r502C2State }));
+
+    // 第三次回滚 → 再次重收藏 → 重迁：再次回到真实活跃冲突分类，模板仍归档指向最新保留选题
+    await db.exec(privacyRollbackSql);
+    const r502Cycle3Recollect = await r502Recollect('mt_r502_recollected_2', 'https://example.com/r5/02/new2');
+    let r502Cycle3Error = null;
+    try { await db.exec(privacyMigrationSql); } catch (error) { r502Cycle3Error = error; }
+    const r502C3State = await r502TopicState();
+    const r502C3Active = await sql(`SELECT id, visibility, owner_id FROM marketing_private.marketing_topics WHERE platform = 'douyin' AND platform_item_id = 'r5-02-item' ORDER BY id`);
+    const r502C3Tpl = await r502BackupTemplate();
+    const r502C3TopicOld = await r502BackupTopic('mt_r502_private');
+    const r502C3BackupSecurity = await one(`SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'marketing_private' AND c.relname IN ('marketing_topics_privacy_backup', 'marketing_templates_privacy_backup')
+        AND c.relrowsecurity AND (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) = 0`);
+    const r502C3Grants = await one(`SELECT count(*)::int AS n FROM unnest(ARRAY['anon','authenticated','service_role','marketing_bff']) r(role)
+      WHERE has_table_privilege(r.role, 'marketing_private.marketing_topics_privacy_backup', 'SELECT')
+         OR has_table_privilege(r.role, 'marketing_private.marketing_templates_privacy_backup', 'SELECT')`);
+    const r401AfterR502 = await r401Snapshot();
+    const r401ActiveCountR502 = await one(`SELECT count(*)::int AS n FROM marketing_private.marketing_templates
+      WHERE id IN ('ml_r401_nonexistent','ml_r401_empty','ml_r401_custom')`);
+    check('r5_02_pglite_repeated_rollback_recollect_reapply_consistent_and_r401_restored',
+      r502Cycle3Recollect.r?.id === 'mt_r502_recollected_2' && r502Cycle3Error === null
+      && r502C3Active.length === 1 && r502C3Active[0].id === 'mt_r502_recollected_2'
+      && r502C3Active[0].visibility === 'private' && r502C3Active[0].owner_id === r502Owner
+      && r502C3TopicOld?.backup_reason === 'restore_conflict_kept_active' && r502C3TopicOld?.kept_topic_id === 'mt_r502_recollected_2'
+      && r502C3Tpl?.backup_reason === 'restore_conflict_archived_template' && r502C3Tpl?.kept_topic_id === 'mt_r502_recollected_2'
+      && r502C3Tpl?.visibility === 'private' && r502C3Tpl?.owner_id === r502Owner && r502C3Tpl?.body_md === 'R5-02 旧私有正文'
+      && r502C3State.active_template === 0 && r502C3State.active_orphan === 0 && r502C3State.archived_template === 1
+      && r502C3State.active_topics === 1 && r502C3State.active_private_owner === 1
+      && r502C3BackupSecurity.n === 2 && r502C3Grants.n === 0
+      && r401AfterR502 === r401BeforeR502 && r401ActiveCountR502.n === 3,
+      JSON.stringify({ r502Cycle3Error: r502Cycle3Error?.message, r502C3Active, r502C3TopicOld, r502C3Tpl: r502C3Tpl && { ...r502C3Tpl, body_md: undefined }, r502C3State, r502C3BackupSecurity, r502C3Grants, r401Same: r401AfterR502 === r401BeforeR502, r401ActiveCountR502 }));
   }
 
   await db.exec(rollbackSql);

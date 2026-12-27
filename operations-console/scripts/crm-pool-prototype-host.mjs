@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
  * 模块 4 · 企微员工公海原型只读静态托管（仅本机回环 + 私网地址，合成数据，零后端、零外呼、不连生产）。
- * 启动：nohup node scripts/crm-pool-prototype-host.mjs 45961 >/tmp/crm-pool-prototype-45961.log 2>&1 &
- * 停止：kill $(cat /tmp/crm-pool-prototype-45961.pid)
- * 可选环境变量：CRM_PROTO_BIND_HOSTS=127.0.0.1,100.100.1.1,192.168.68.213,192.168.8.42
+ * 启动：nohup node scripts/crm-pool-prototype-host.mjs 45961 > "$TMPDIR/crm-pool-prototype-45961.log" 2>&1 &
+ * 停止：kill $(cat "$TMPDIR/crm-pool-prototype-45961.pid")
+ * 可选环境变量：CRM_PROTO_BIND_HOSTS=127.0.0.1,100.100.1.1,...；CRM_PROTO_PID_DIR 指定 PID 文件目录（默认系统临时目录）
  */
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,5 +68,6 @@ for (const host of hosts) {
   }
 }
 if (!listening.length) process.exit(1);
-await writeFile(`/tmp/crm-pool-prototype-${port}.pid`, `${process.pid}\n`);
+const pidDir = process.env.CRM_PROTO_PID_DIR || tmpdir();
+await writeFile(join(pidDir, `crm-pool-prototype-${port}.pid`), `${process.pid}\n`);
 console.log(JSON.stringify({ event: 'prototype.ready', port, hosts: listening.length, pid: process.pid }));
