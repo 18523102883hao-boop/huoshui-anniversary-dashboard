@@ -222,7 +222,7 @@ export function App() {
       ) : null}
       <Route
         path="/marketing"
-        element={hasMarketingAccess ? <AppLayout><Suspense fallback={<BootSplash />}><MarketingPage /></Suspense></AppLayout> : <Navigate to={home} replace />}
+        element={hasMarketingAccess ? <AppLayout opsUiV1><Suspense fallback={<BootSplash />}><MarketingPage /></Suspense></AppLayout> : <Navigate to={home} replace />}
       />
       <Route
         path="/social-media"

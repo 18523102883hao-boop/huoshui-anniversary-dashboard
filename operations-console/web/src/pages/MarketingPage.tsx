@@ -1413,6 +1413,42 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
   const channels = data.channels.filter((channel) => channel.active !== false);
   const meta = view?.meta || initialView?.meta || null;
   const activeView = view || (readOnly ? initialView : null);
+  const sourceDetails = (
+    <details className="mkt-ai-section mkt-ai-source">
+      <summary>
+        素材来源 <Badge tone={source?.mode === 'audio_asr' || source?.mode === 'manual' ? 'ok' : 'neutral'}>
+          {source ? AI_SOURCE_LABELS[source.mode] : topic.notes ? '仅官方文案' : '仅标题'}
+        </Badge>
+        {source?.durationSeconds ? <span className="mkt-caption">原视频 {source.durationSeconds} 秒</span> : null}
+        {source?.transcriptTruncated ? <span className="mkt-caption">口播节选</span> : null}
+      </summary>
+      {source?.officialCaption || topic.notes ? (
+        <div><strong>官方文案</strong><p className="mkt-ai-pre">{source?.officialCaption || topic.notes}</p></div>
+      ) : null}
+      {readOnly ? (
+        transcript ? <pre className="mkt-ai-pre">{transcript}</pre> : null
+      ) : (
+        <div className="mkt-ai-source-fields">
+          <label>
+            口播原文
+            <textarea className="input" rows={5} maxLength={2600} disabled={loading} value={transcript}
+              placeholder="可粘贴口播原文，或校对提取结果"
+              onChange={event => setManualTranscript(event.target.value)} />
+          </label>
+          <label>
+            改写目标赛道
+            <select className="input" disabled={loading} value={target} onChange={event => setTarget(event.target.value as MarketingBusinessLine)}>
+              <option value="yongxun">泳训</option>
+              <option value="huiji">会籍</option>
+              <option value="general">通用</option>
+            </select>
+          </label>
+          <button type="button" className="btn btn-secondary mkt-btn-sm" disabled={loading}
+            onClick={() => void generate(false, true)}>按当前素材和赛道生成</button>
+        </div>
+      )}
+    </details>
+  );
 
   return (
     <ModalDialog
@@ -1420,7 +1456,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
       title={`AI 拆解 · ${topic.title}`}
       description="根据选题素材和门店知识生成口播与分镜，发布前请核对现场与合规要求。"
       onClose={onClose}
-      width={900}
+      width={1080}
       footer={<>
         <button type="button" className="btn btn-secondary" onClick={onClose}>关闭</button>
         {activeView && !readOnly && !loading ? (
@@ -1440,7 +1476,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
           <span><strong>平台</strong> {platformLabel(topic.platform)}</span>
           <span><strong>业务线</strong> {lineLabel(topic.business_line)}</span>
           <span><strong>作者</strong> {topic.author_name || '—'}</span>
-          <span><strong>点赞</strong> {displayMetric(topic.likes)}</span>
+          <span className="tabular"><strong>点赞</strong> {displayMetric(topic.likes)}</span>
           <span data-testid="ai-visibility-fact"><strong>可见范围</strong> {isPrivate ? '私有（仅本人与张浩）' : '团队选题'}</span>
           {topic.source_url ? <a href={topic.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={12} />原始来源</a> : null}
         </div>
@@ -1456,40 +1492,7 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
           </div>
         ) : null}
 
-        <details className="mkt-ai-section mkt-ai-source">
-          <summary>
-            素材来源 <Badge tone={source?.mode === 'audio_asr' || source?.mode === 'manual' ? 'ok' : 'neutral'}>
-              {source ? AI_SOURCE_LABELS[source.mode] : topic.notes ? '仅官方文案' : '仅标题'}
-            </Badge>
-            {source?.durationSeconds ? <span className="mkt-caption">原视频 {source.durationSeconds} 秒</span> : null}
-            {source?.transcriptTruncated ? <span className="mkt-caption">口播节选</span> : null}
-          </summary>
-          {source?.officialCaption || topic.notes ? (
-            <div><strong>官方文案</strong><p className="mkt-ai-pre">{source?.officialCaption || topic.notes}</p></div>
-          ) : null}
-          {readOnly ? (
-            transcript ? <pre className="mkt-ai-pre">{transcript}</pre> : null
-          ) : (
-            <div className="mkt-ai-source-fields">
-              <label>
-                口播原文
-                <textarea className="input" rows={5} maxLength={2600} disabled={loading} value={transcript}
-                  placeholder="可粘贴口播原文，或校对提取结果"
-                  onChange={event => setManualTranscript(event.target.value)} />
-              </label>
-              <label>
-                改写目标赛道
-                <select className="input" disabled={loading} value={target} onChange={event => setTarget(event.target.value as MarketingBusinessLine)}>
-                  <option value="yongxun">泳训</option>
-                  <option value="huiji">会籍</option>
-                  <option value="general">通用</option>
-                </select>
-              </label>
-              <button type="button" className="btn btn-secondary mkt-btn-sm" disabled={loading}
-                onClick={() => void generate(false, true)}>按当前素材和赛道生成</button>
-            </div>
-          )}
-        </details>
+        {!activeView ? sourceDetails : null}
 
         {loading ? (
           <div className="mkt-ai-loading" data-testid="ai-loading">
@@ -1541,74 +1544,81 @@ function AiBreakdownModal({ data, topic, existing, onClose, onChanged, onOpenTas
               )}
               {meta?.referenceTemplateName ? <Badge tone="neutral">参考模板：{meta.referenceTemplateName}</Badge> : null}
               {typeof meta?.elapsedMs === 'number' && meta.elapsedMs > 0 && !meta.degraded ? <Badge tone="neutral">耗时 {(meta.elapsedMs / 1000).toFixed(1)}s</Badge> : null}
-              <span className="mkt-caption">
+              <span className="mkt-caption tabular">
                 {meta?.generatedByName || meta?.generatedBy || '—'} · {meta?.generatedAt ? formatDateTime(meta.generatedAt) : '—'} · 已存为内容模板「{activeView.template.name}」
               </span>
             </div>
 
-            <div className="mkt-ai-group-title">一、选题拆解</div>
-            <AiSection title="黄金 3 秒钩子（hook3s）" testId="hook3s" toast={toast} copyText={aiListText(activeView.breakdown.hook3s)}>
-              <ol className="mkt-ai-list">{activeView.breakdown.hook3s.map((item, index) => <li key={index}>{item}</li>)}</ol>
-            </AiSection>
-            <AiSection title="内容结构（structure）" testId="structure" toast={toast} copyText={aiListText(activeView.breakdown.structure)}>
-              <ol className="mkt-ai-list">{activeView.breakdown.structure.map((item, index) => <li key={index}>{item}</li>)}</ol>
-            </AiSection>
-            <div className="mkt-ai-grid-2">
-              <AiSection title="为什么有效（whyItWorks）" testId="whyItWorks" toast={toast} copyText={aiListText(activeView.breakdown.whyItWorks)}>
-                <ul className="mkt-ai-list">{activeView.breakdown.whyItWorks.map((item, index) => <li key={index}>{item}</li>)}</ul>
-              </AiSection>
-              <AiSection title="可复制要点（copyablePoints）" testId="copyablePoints" toast={toast} copyText={aiListText(activeView.breakdown.copyablePoints)}>
-                <ul className="mkt-ai-list">{activeView.breakdown.copyablePoints.map((item, index) => <li key={index}>{item}</li>)}</ul>
-              </AiSection>
-            </div>
-            <AiSection title="契合 28 度业务（fit28du）" testId="fit28du" toast={toast} copyText={activeView.breakdown.fit28du}>
-              {activeView.breakdown.fit28du || '—'}
-            </AiSection>
-            <AiSection title="合规与隐私提醒（complianceNotes）" testId="complianceNotes" toast={toast} copyText={aiListText(activeView.breakdown.complianceNotes)}>
-              <ul className="mkt-ai-list">{activeView.breakdown.complianceNotes.map((item, index) => <li key={index}>{item}</li>)}</ul>
-            </AiSection>
-
-            <div className="mkt-ai-group-title">二、口播 / 分镜脚本与多平台改写</div>
-            <div className="mkt-ai-section-head">
-              <strong>拍摄执行稿</strong>
-              <CopyButton text={fullShootText(activeView)} label="复制整份可拍脚本" testId="ai-copy-full-shoot" toast={toast} />
-            </div>
-            {activeView.shootSpec ? (
-              <AiSection title="拍摄信息" testId="shootSpec" toast={toast} copyText={shootSpecText(activeView.shootSpec)}>
-                <pre className="mkt-ai-pre">{shootSpecText(activeView.shootSpec)}</pre>
-              </AiSection>
-            ) : null}
-            <AiSection title="抖音口播脚本" testId="oralScript" toast={toast} copyText={aiOralText(activeView.script)}>
-              <div className="mkt-ai-script-title"><strong>标题：</strong>{activeView.script.title || '—'}</div>
-              <pre className="mkt-ai-pre">{activeView.script.oralScript || '—'}</pre>
-              <div><strong>CTA：</strong>{activeView.script.cta || '—'}</div>
-            </AiSection>
-            <AiSection title="抖音分镜表（storyboard）" testId="storyboard" toast={toast} copyText={aiStoryboardText(activeView.script.storyboard)}>
-              <div className="mkt-ai-shots">
-                {activeView.script.storyboard.map((shot, index) => (
-                  <div className="mkt-ai-shot" key={`${shot.shot}-${index}`}>
-                    <div className="mkt-ai-shot-no">镜 {shot.shot || index + 1}</div>
-                    <div className="mkt-ai-shot-body">
-                      <div><span>画面</span>{shot.visual || '—'}</div>
-                      <div><span>口播/音效</span>{shot.voiceover || '—'}</div>
-                      <div><span>字幕</span>{shot.subtitle || '—'}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </AiSection>
-            <div className="mkt-ai-grid-2">
-              {activeView.complianceChecklist?.length ? (
-                <AiSection title="发布前合规自查" testId="complianceChecklist" toast={toast} copyText={aiListText(activeView.complianceChecklist)}>
-                  <ul className="mkt-ai-list">{activeView.complianceChecklist.map(item => <li key={item}>{item}</li>)}</ul>
+            <div className="mkt-ai-compare" data-testid="ai-compare-layout">
+              <div className="mkt-ai-col mkt-ai-col-material">
+                {sourceDetails}
+                <div className="mkt-ai-group-title">一、选题拆解</div>
+                <AiSection title="黄金 3 秒钩子（hook3s）" testId="hook3s" toast={toast} copyText={aiListText(activeView.breakdown.hook3s)}>
+                  <ol className="mkt-ai-list">{activeView.breakdown.hook3s.map((item, index) => <li key={index}>{item}</li>)}</ol>
                 </AiSection>
-              ) : null}
-              <AiSection title="小红书改写（xhsRewrite）" testId="xhsRewrite" toast={toast} copyText={activeView.breakdown.xhsRewrite}>
-                <pre className="mkt-ai-pre">{activeView.breakdown.xhsRewrite || '—'}</pre>
-              </AiSection>
-              <AiSection title="朋友圈文案（pyqCopy）" testId="pyqCopy" toast={toast} copyText={activeView.breakdown.pyqCopy}>
-                <pre className="mkt-ai-pre">{activeView.breakdown.pyqCopy || '—'}</pre>
-              </AiSection>
+                <AiSection title="内容结构（structure）" testId="structure" toast={toast} copyText={aiListText(activeView.breakdown.structure)}>
+                  <ol className="mkt-ai-list">{activeView.breakdown.structure.map((item, index) => <li key={index}>{item}</li>)}</ol>
+                </AiSection>
+                <div className="mkt-ai-grid-2">
+                  <AiSection title="为什么有效（whyItWorks）" testId="whyItWorks" toast={toast} copyText={aiListText(activeView.breakdown.whyItWorks)}>
+                    <ul className="mkt-ai-list">{activeView.breakdown.whyItWorks.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                  </AiSection>
+                  <AiSection title="可复制要点（copyablePoints）" testId="copyablePoints" toast={toast} copyText={aiListText(activeView.breakdown.copyablePoints)}>
+                    <ul className="mkt-ai-list">{activeView.breakdown.copyablePoints.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                  </AiSection>
+                </div>
+                <AiSection title="契合 28 度业务（fit28du）" testId="fit28du" toast={toast} copyText={activeView.breakdown.fit28du}>
+                  {activeView.breakdown.fit28du || '—'}
+                </AiSection>
+                <AiSection title="合规与隐私提醒（complianceNotes）" testId="complianceNotes" toast={toast} copyText={aiListText(activeView.breakdown.complianceNotes)}>
+                  <ul className="mkt-ai-list">{activeView.breakdown.complianceNotes.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                </AiSection>
+              </div>
+
+              <div className="mkt-ai-col mkt-ai-col-script">
+                <div className="mkt-ai-group-title">二、口播 / 分镜脚本与多平台改写</div>
+                <div className="mkt-ai-section-head">
+                  <strong>拍摄执行稿</strong>
+                  <CopyButton text={fullShootText(activeView)} label="复制整份可拍脚本" testId="ai-copy-full-shoot" toast={toast} />
+                </div>
+                {activeView.shootSpec ? (
+                  <AiSection title="拍摄信息" testId="shootSpec" toast={toast} copyText={shootSpecText(activeView.shootSpec)}>
+                    <pre className="mkt-ai-pre">{shootSpecText(activeView.shootSpec)}</pre>
+                  </AiSection>
+                ) : null}
+                <AiSection title="抖音口播脚本" testId="oralScript" toast={toast} copyText={aiOralText(activeView.script)}>
+                  <div className="mkt-ai-script-title"><strong>标题：</strong>{activeView.script.title || '—'}</div>
+                  <pre className="mkt-ai-pre">{activeView.script.oralScript || '—'}</pre>
+                  <div><strong>CTA：</strong>{activeView.script.cta || '—'}</div>
+                </AiSection>
+                <AiSection title="抖音分镜表（storyboard）" testId="storyboard" toast={toast} copyText={aiStoryboardText(activeView.script.storyboard)}>
+                  <div className="mkt-ai-shots">
+                    {activeView.script.storyboard.map((shot, index) => (
+                      <div className="mkt-ai-shot" key={`${shot.shot}-${index}`}>
+                        <div className="mkt-ai-shot-no">镜 {shot.shot || index + 1}</div>
+                        <div className="mkt-ai-shot-body">
+                          <div><span>画面</span>{shot.visual || '—'}</div>
+                          <div><span>口播/音效</span>{shot.voiceover || '—'}</div>
+                          <div><span>字幕</span>{shot.subtitle || '—'}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </AiSection>
+                <div className="mkt-ai-grid-2">
+                  {activeView.complianceChecklist?.length ? (
+                    <AiSection title="发布前合规自查" testId="complianceChecklist" toast={toast} copyText={aiListText(activeView.complianceChecklist)}>
+                      <ul className="mkt-ai-list">{activeView.complianceChecklist.map(item => <li key={item}>{item}</li>)}</ul>
+                    </AiSection>
+                  ) : null}
+                  <AiSection title="小红书改写（xhsRewrite）" testId="xhsRewrite" toast={toast} copyText={activeView.breakdown.xhsRewrite}>
+                    <pre className="mkt-ai-pre">{activeView.breakdown.xhsRewrite || '—'}</pre>
+                  </AiSection>
+                  <AiSection title="朋友圈文案（pyqCopy）" testId="pyqCopy" toast={toast} copyText={activeView.breakdown.pyqCopy}>
+                    <pre className="mkt-ai-pre">{activeView.breakdown.pyqCopy || '—'}</pre>
+                  </AiSection>
+                </div>
+              </div>
             </div>
           </>
         ) : null}

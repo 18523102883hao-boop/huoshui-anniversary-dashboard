@@ -1,0 +1,464 @@
+/* ==========================================================================
+ * 28° 经营中枢 · 阶段 3B：M01 新媒体营销增长中心（定稿方案 B+）
+ * 严格作用域限定：全部选择器均位于 [data-ops-ui="v1"] 下。
+ * 反 AI 味硬规：严禁左侧彩色粗竖条（border-left >= 2px）、渐变卡片、重阴影与标题前蓝竖杠。
+ * ========================================================================== */
+
+[data-ops-ui="v1"] .mkt-page {
+  max-width: 1380px;
+  margin: 0 auto;
+  gap: 14px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .mkt-tab-body {
+  gap: 12px;
+}
+
+[data-ops-ui="v1"] .mkt-caption {
+  color: var(--ops-text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 顶部 6 Tab：精密分段边框条（无夸张 999px 药丸与阴影） */
+[data-ops-ui="v1"] .mkt-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  overflow-x: auto;
+}
+
+[data-ops-ui="v1"] .mkt-tab {
+  min-height: 34px;
+  height: auto;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ops-text-sec);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: none;
+  transition: background var(--ops-dur-fast) var(--ops-ease), color var(--ops-dur-fast) var(--ops-ease), border-color var(--ops-dur-fast) var(--ops-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-ops-ui="v1"] .mkt-tab:hover:not(.active) {
+    background: rgba(255, 255, 255, 0.72);
+    border-color: var(--ops-border);
+    color: var(--ops-text);
+  }
+}
+
+[data-ops-ui="v1"] .mkt-tab.active {
+  background: var(--ops-surface);
+  border-color: var(--ops-border-strong);
+  color: var(--ops-accent);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .mkt-tab em {
+  font-size: 11px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: #E5E9F0;
+  color: var(--ops-text-sec);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .mkt-tab.active em {
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+}
+
+/* 横幅与抖音收藏卡片（纯白/纯浅底 1px 细边框，零渐变） */
+[data-ops-ui="v1"] .mkt-banner {
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+[data-ops-ui="v1"] .mkt-banner-info {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  color: #1B3B63;
+}
+
+[data-ops-ui="v1"] .mkt-douyin-card {
+  background: var(--ops-surface);
+  background-image: none;
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  padding: 15px 16px;
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .mkt-douyin-icon {
+  border-radius: 7px;
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  color: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .mkt-douyin-badge {
+  border-radius: 6px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+}
+
+[data-ops-ui="v1"] .mkt-douyin-badge.is-bound {
+  background: var(--ops-ok-bg);
+  color: var(--ops-ok);
+  border-color: var(--ops-ok-border);
+}
+
+[data-ops-ui="v1"] .mkt-douyin-badge.is-warn {
+  background: var(--ops-warn-bg);
+  color: var(--ops-warn);
+  border-color: var(--ops-warn-border);
+}
+
+[data-ops-ui="v1"] .mkt-douyin-badge.is-idle {
+  background: var(--ops-surface-sub);
+  color: var(--ops-text-sec);
+  border-color: var(--ops-border-strong);
+}
+
+[data-ops-ui="v1"] .mkt-douyin-warn {
+  color: var(--ops-warn);
+  font-weight: 500;
+}
+
+[data-ops-ui="v1"] .mkt-douyin-result {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .mkt-douyin-qr {
+  border-radius: 10px;
+  border: 1px solid var(--ops-border-strong);
+  box-shadow: none;
+}
+
+/* KPI 网格（四边等宽 1px 细边框 + 等宽数字） */
+[data-ops-ui="v1"] .mkt-kpi-grid {
+  gap: 10px;
+}
+
+[data-ops-ui="v1"] .mkt-kpi-card {
+  padding: 13px 14px;
+  border-radius: var(--ops-radius-card);
+  border: 1px solid var(--ops-border);
+  background: var(--ops-surface);
+  box-shadow: none;
+  transform: none;
+  transition: border-color var(--ops-dur-fast) var(--ops-ease), background var(--ops-dur-fast) var(--ops-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-ops-ui="v1"] .mkt-kpi-card:hover {
+    border-color: var(--ops-accent-border);
+    background: var(--ops-surface-sub);
+    box-shadow: none;
+    transform: none;
+  }
+}
+
+[data-ops-ui="v1"] .mkt-kpi-card span {
+  font-size: 12px;
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .mkt-kpi-card strong {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--ops-text);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .mkt-kpi-card em {
+  font-size: 11.5px;
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .mkt-kpi-card.is-warn {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-warn-border);
+  border-left: 1px solid var(--ops-warn-border);
+}
+
+[data-ops-ui="v1"] .mkt-kpi-card.is-warn strong {
+  color: var(--ops-warn);
+}
+
+/* 面板、阈值格、列表与条目卡 */
+[data-ops-ui="v1"] .mkt-panel,
+[data-ops-ui="v1"] .mkt-item-card {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+  padding: 15px 16px;
+}
+
+[data-ops-ui="v1"] .mkt-threshold-row > div,
+[data-ops-ui="v1"] .mkt-list-row,
+[data-ops-ui="v1"] .mkt-structure,
+[data-ops-ui="v1"] .mkt-channel-row {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+}
+
+[data-ops-ui="v1"] .mkt-threshold-row strong {
+  color: var(--ops-text);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .mkt-meta-grid strong {
+  color: var(--ops-text);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .mkt-reason-line {
+  background: var(--ops-warn-bg);
+  border: 1px solid var(--ops-warn-border);
+  border-radius: 7px;
+  color: var(--ops-warn);
+}
+
+[data-ops-ui="v1"] .mkt-notes,
+[data-ops-ui="v1"] .mkt-template-body {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  color: var(--ops-text-sec);
+  overflow-wrap: anywhere;
+}
+
+[data-ops-ui="v1"] .mkt-knowledge-content {
+  color: var(--ops-text-sec);
+  overflow-wrap: anywhere;
+}
+
+[data-ops-ui="v1"] .mkt-score-line {
+  color: var(--ops-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .mkt-comment-item {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 7px;
+}
+
+[data-ops-ui="v1"] .mkt-comments {
+  border-top-color: var(--ops-border-strong);
+}
+
+[data-ops-ui="v1"] .mkt-submit-box {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 8px;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .mkt-review-box {
+  border-radius: 8px;
+}
+
+[data-ops-ui="v1"] .mkt-review-box.is-ok {
+  background: var(--ops-ok-bg);
+  border: 1px solid var(--ops-ok-border);
+  color: var(--ops-ok);
+}
+
+[data-ops-ui="v1"] .mkt-review-box.is-returned {
+  background: var(--ops-warn-bg);
+  border: 1px solid var(--ops-warn-border);
+  color: var(--ops-warn);
+}
+
+[data-ops-ui="v1"] .mkt-gate-tip {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 8px;
+  color: #1B3B63;
+}
+
+[data-ops-ui="v1"] .mkt-btn-sm {
+  min-height: 32px;
+  height: auto;
+  padding: 5px 11px;
+  font-size: 12.5px;
+}
+
+[data-ops-ui="v1"] .mkt-search,
+[data-ops-ui="v1"] .mkt-filter {
+  min-height: 34px;
+  height: auto;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: 13px;
+}
+
+/* AI 拆解弹窗：宽屏素材与可拍脚本左右对照，手机端分段单栏阅读 */
+[data-ops-ui="v1"] .mkt-ai-topic-facts {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .mkt-ai-loading {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 8px;
+  color: #1B3B63;
+}
+
+[data-ops-ui="v1"] .mkt-ai-error {
+  background: var(--ops-danger-bg);
+  border: 1px solid var(--ops-danger-border);
+  border-radius: 8px;
+  color: var(--ops-danger);
+}
+
+[data-ops-ui="v1"] .mkt-ai-warn {
+  background: var(--ops-warn-bg);
+  border: 1px solid var(--ops-warn-border);
+  border-radius: 8px;
+  color: var(--ops-warn);
+}
+
+[data-ops-ui="v1"] .mkt-ai-empty {
+  background: var(--ops-surface-sub);
+  border: 1px dashed var(--ops-border-strong);
+  border-radius: 8px;
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .mkt-ai-compare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .mkt-ai-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  [data-ops-ui="v1"] .mkt-ai-compare {
+    grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+    gap: 16px;
+  }
+  [data-ops-ui="v1"] .mkt-ai-compare .mkt-ai-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  [data-ops-ui="v1"] .mkt-ai-col-script {
+    padding-left: 16px;
+    border-left: 1px solid var(--ops-border);
+  }
+}
+
+[data-ops-ui="v1"] .mkt-ai-group-title {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ops-accent);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--ops-border);
+}
+
+[data-ops-ui="v1"] .mkt-ai-section {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .mkt-ai-pre {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 7px;
+  color: var(--ops-text-sec);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+[data-ops-ui="v1"] .mkt-ai-shot {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 7px;
+}
+
+[data-ops-ui="v1"] .mkt-ai-shot-no {
+  border-radius: 5px;
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  color: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .mkt-ai-shot-body span {
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .mkt-ai-draft {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 10px;
+}
+
+/* 手机端输入 >=16px 防 iOS 自动放大，触控热区 >=44px */
+@media (max-width: 751px) {
+  [data-ops-ui="v1"] .mkt-tab {
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+
+  [data-ops-ui="v1"] .mkt-search,
+  [data-ops-ui="v1"] .mkt-filter,
+  [data-ops-ui="v1"] .mkt-textarea,
+  [data-ops-ui="v1"] .mkt-comment-input-row .input,
+  [data-ops-ui="v1"] .mkt-ai-source-fields .input,
+  [data-ops-ui="v1"] .mkt-ai-draft-form .input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .mkt-btn-sm,
+  [data-ops-ui="v1"] .mkt-douyin-actions .btn,
+  [data-ops-ui="v1"] .mkt-item-actions .btn,
+  [data-ops-ui="v1"] .mkt-ai-copy {
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .mkt-link-btn {
+    min-height: 36px;
+  }
+
+  [data-ops-ui="v1"] .mkt-ai-col-script {
+    padding-left: 0;
+    border-left: none;
+  }
+}
