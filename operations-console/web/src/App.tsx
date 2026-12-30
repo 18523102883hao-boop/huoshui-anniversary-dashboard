@@ -212,7 +212,7 @@ export function App() {
         <Route
           path="/manager-reports"
           element={
-            <AppLayout>
+            <AppLayout opsUiV1>
               <Suspense fallback={<div className="card"><SkeletonRows rows={4} /></div>}>
                 <ManagerReportsPage />
               </Suspense>

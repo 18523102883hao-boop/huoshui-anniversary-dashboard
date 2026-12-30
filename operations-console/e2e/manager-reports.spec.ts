@@ -143,7 +143,8 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     // 360×800 小屏零横向溢出
     await page.setViewportSize({ width: 360, height: 800 });
     await expectNoHorizontalOverflow(page);
-    await expect(bottomNav.locator('.mobile-tab')).toHaveCount(4);
+    await expect(bottomNav.locator('.mobile-tab')).toHaveCount(5);
+    expect((await bottomNav.locator('.mobile-tab').allTextContents()).map((s) => s.trim())).toEqual(['首页', '业绩', '盯办', '日报', '更多']);
   });
 
   test('硬隔离：经理端 DOM 零入口、零下载独立 chunk、底栏零变化、直访页与 API 均 403', async ({ page, isMobile }) => {
