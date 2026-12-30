@@ -40,7 +40,7 @@
   --ops-ok-border: #A9D8BD;
   --ops-warn: #8F4700;
   --ops-warn-bg: #FFF3E0;
-  --ops-warn-border: #DFBA8C;
+  --ops-warn-border: #E6C38E;
   --ops-danger: #B42318;
   --ops-danger-bg: #FDECEC;
   --ops-danger-border: #E7B2AE;
@@ -438,11 +438,8 @@
 }
 
 [data-ops-ui="v1"] .page-header-title::before {
-  width: 3px;
-  height: 18px;
-  border-radius: 2px;
-  background: var(--ops-accent);
-  box-shadow: none;
+  display: none;
+  content: none;
 }
 
 [data-ops-ui="v1"] .s4-page-header {
@@ -894,7 +891,7 @@
   color: var(--ops-text-muted);
 }
 
-/* 决策雷达：纯白卡 + 1px 细边框 + 3px 左侧语义细线，去除大块脏底色 */
+/* 决策雷达：纯白内容面 + 四边等宽 1px 完整细边框（严禁左侧彩色粗竖条） */
 [data-ops-ui="v1"] .radar-grid {
   gap: 10px;
 }
@@ -902,31 +899,26 @@
 [data-ops-ui="v1"] .radar-item {
   background: var(--ops-surface);
   border: 1px solid var(--ops-border);
-  border-left: 3px solid var(--ops-accent);
   border-radius: 8px;
   padding: 11px 12px;
   gap: 5px;
+  box-shadow: none;
   transition: border-color var(--ops-dur-fast) var(--ops-ease), background var(--ops-dur-fast) var(--ops-ease);
 }
 
 [data-ops-ui="v1"] .radar-item.is-alert {
   background: var(--ops-surface);
-  border-color: var(--ops-border);
-  border-left-color: var(--ops-warn);
-}
-
-[data-ops-ui="v1"] .radar-item[data-testid="radar-audit"]:not(.is-alert) {
-  border-left-color: var(--ops-ok);
+  border: 1px solid #E6C38E;
 }
 
 @media (hover: hover) and (pointer: fine) {
   [data-ops-ui="v1"] .radar-item:hover {
     background: var(--ops-surface-sub);
-    border-color: var(--ops-border-strong);
-    border-left-color: var(--ops-accent);
+    border-color: #C4D0E0;
   }
   [data-ops-ui="v1"] .radar-item.is-alert:hover {
-    border-left-color: var(--ops-warn);
+    background: var(--ops-surface-sub);
+    border-color: #D4A463;
   }
 }
 

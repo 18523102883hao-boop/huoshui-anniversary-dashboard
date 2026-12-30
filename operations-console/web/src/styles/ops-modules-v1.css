@@ -189,8 +189,8 @@
 }
 
 [data-ops-ui="v1"] .crm-pool-entry.is-active {
-  border-color: var(--ops-accent);
-  background: var(--ops-accent-soft);
+  border: 1px solid #93B8E2;
+  background: #F4F8FD;
   box-shadow: none;
 }
 
@@ -301,9 +301,9 @@
 }
 
 [data-ops-ui="v1"] .crm-lead-row.is-selected {
-  background: var(--ops-accent-soft);
-  border-color: var(--ops-accent-border);
-  box-shadow: inset 3px 0 0 var(--ops-accent);
+  background: #F4F8FD;
+  border: 1px solid #93B8E2;
+  box-shadow: none;
 }
 
 [data-ops-ui="v1"] .crm-lead-main > strong {
@@ -558,9 +558,9 @@
 }
 
 [data-ops-ui="v1"] .tasks-review-panel {
-  border-color: var(--ops-warn-border);
-  border-left: 3px solid var(--ops-warn);
+  border: 1px solid #E6C38E;
   background: var(--ops-surface);
+  box-shadow: none;
 }
 
 [data-ops-ui="v1"] .tasks-list {
@@ -582,15 +582,14 @@
 }
 
 [data-ops-ui="v1"] .tasks-item-card.is-mine {
-  background: var(--ops-surface);
-  border-color: var(--ops-accent-border);
-  border-left: 3px solid var(--ops-accent);
+  background: #F4F8FD;
+  border: 1px solid #93B8E2;
   box-shadow: none;
 }
 
 [data-ops-ui="v1"] .tasks-item-card.is-overdue {
-  border-color: var(--ops-danger-border);
-  border-left: 3px solid var(--ops-danger);
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-danger-border);
   box-shadow: none;
 }
 
@@ -715,9 +714,9 @@
 
 [data-ops-ui="v1"] .meeting-card.is-blocked {
   background: transparent;
+  border: none;
   border-top: 1px solid var(--ops-border);
-  border-left: 3px solid var(--ops-warn);
-  padding-left: 14px;
+  padding-left: 0;
 }
 
 [data-ops-ui="v1"] .meeting-list > .meeting-card.is-blocked:first-child {
@@ -895,8 +894,5 @@
   }
   [data-ops-ui="v1"] .meeting-info-cell:nth-child(-n+2) {
     border-bottom: 1px solid var(--ops-border);
-  }
-  [data-ops-ui="v1"] .meeting-card.is-blocked {
-    padding-left: 10px;
   }
 }
