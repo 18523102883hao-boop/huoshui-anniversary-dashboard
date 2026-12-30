@@ -49,7 +49,7 @@ const COACHMATE_ROUTE_LABELS: Record<string, string> = {
 function CoachmateUnavailable({ path }: { path: string }) {
   const label = COACHMATE_ROUTE_LABELS[path] || '体测';
   return (
-    <AppLayout>
+    <AppLayout opsUiV1>
       <section className="s4-cross-fallback" data-testid="coachmate-unavailable" role="status">
         <span className="s4-badge s4-badge-warn">隔离预览 · CoachMate 体测服务未挂载</span>
         <h1>「{label}」由 CoachMate 体测端承接</h1>
@@ -181,7 +181,7 @@ export function App() {
 
   if ((role === 'manager' || role === 'marketing') && user.isDefaultPassword) {
     return (
-      <AppLayout>
+      <AppLayout opsUiV1>
         <ChangePasswordModal open forced onClose={() => {}} />
       </AppLayout>
     );
@@ -226,7 +226,7 @@ export function App() {
       />
       <Route
         path="/social-media"
-        element={hasMarketingAccess ? <AppLayout fullBleed><SocialMediaPage key={user.id} accountId={user.id} /></AppLayout> : <Navigate to={home} replace />}
+        element={hasMarketingAccess ? <AppLayout fullBleed opsUiV1><SocialMediaPage key={user.id} accountId={user.id} /></AppLayout> : <Navigate to={home} replace />}
       />
       <Route
         path="/crm-pool"
@@ -234,7 +234,7 @@ export function App() {
       />
       <Route
         path="/tv-control"
-        element={hasVenueAccess ? <AppLayout><TvControlPage /></AppLayout> : <Navigate to={home} replace />}
+        element={hasVenueAccess ? <AppLayout opsUiV1><TvControlPage /></AppLayout> : <Navigate to={home} replace />}
       />
       <Route path="*" element={<Navigate to={home} replace />} />
     </Routes>

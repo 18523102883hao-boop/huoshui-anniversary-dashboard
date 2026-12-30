@@ -3,9 +3,11 @@ import { Eye, EyeOff, Loader2, Lock, Smartphone, Waves } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../lib/api';
 import { formatPhoneInput, phoneDigits } from '../lib/format';
+import { resolveAppRoute } from '../lib/routes';
+import { CRM_WECOM_TITLE } from '../lib/crm-workbench';
 import centreLogo from '../assets/logo-swimming-centre.jpg';
 
-/** 深蓝科技大屏风登录页：暗夜网格光晕 + 420px 深蓝指挥舱卡片 */
+/** 商业化 B+ 登录页（data-ops-ui="v1"）：区分管理中枢密码登录、CRM 深链与企微免登报单入口 */
 export function LoginPage() {
   const { login } = useAuth();
   const [phone, setPhone] = useState('');
@@ -15,6 +17,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [shake, setShake] = useState(false);
   const shakeTimer = useRef<number | null>(null);
+  const isCrmEntry = resolveAppRoute(window.location) === '/crm-pool';
 
   useEffect(() => () => { if (shakeTimer.current) window.clearTimeout(shakeTimer.current); }, []);
 
@@ -44,22 +47,26 @@ export function LoginPage() {
   }
 
   return (
-    <div className="login-shell">
+    <div className="login-shell" data-ops-ui="v1">
       <div className="login-enter">
       <form className={`login-card${shake ? ' shake' : ''}`} onSubmit={submit} noValidate>
-        <img className="login-logo" src={centreLogo} width={96} height={96} alt="" />
-        <h1 style={{ fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', textAlign: 'center', margin: 0 }}>28° 活水泳训管理中枢</h1>
-        <p className="muted" style={{ textAlign: 'center', margin: '8px 0 26px', fontSize: 13 }}>请使用登记的手机号登录</p>
+        <div className="login-context-pill">
+          {isCrmEntry ? '企业微信 · CRM 专属入口' : '手机号 + 密码登录'}
+        </div>
+        <img className="login-logo" src={centreLogo} width={72} height={72} alt="" />
+        <h1 className="login-title">{isCrmEntry ? CRM_WECOM_TITLE : '28° 活水泳训管理中枢'}</h1>
+        <p className="login-subtitle">
+          {isCrmEntry ? '登录后直达客户跟进工作台，请使用登记手机号' : '请使用登记的手机号和密码登录（非企微免登报单入口）'}
+        </p>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="login-form-stack">
           <div>
             <label className="field-label" htmlFor="login-phone">手机号</label>
-            <div style={{ position: 'relative' }}>
-              <Smartphone size={16} style={{ position: 'absolute', left: 18, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)' }} />
+            <div className="login-input-wrap">
+              <Smartphone size={16} className="login-input-icon" aria-hidden="true" />
               <input
                 id="login-phone"
-                className="input"
-                style={{ paddingLeft: 44, letterSpacing: '0.02em' }}
+                className="input login-input"
                 inputMode="numeric"
                 autoComplete="username"
                 placeholder="138 0013 8000"
@@ -75,12 +82,11 @@ export function LoginPage() {
 
           <div>
             <label className="field-label" htmlFor="login-password">密码</label>
-            <div className="pw-wrap">
-              <Lock size={16} style={{ position: 'absolute', left: 18, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)', zIndex: 1 }} />
+            <div className="pw-wrap login-input-wrap">
+              <Lock size={16} className="login-input-icon" aria-hidden="true" />
               <input
                 id="login-password"
-                className="input"
-                style={{ paddingLeft: 44, paddingRight: 46 }}
+                className="input login-input has-toggle"
                 type={visible ? 'text' : 'password'}
                 autoComplete="current-password"
                 placeholder="请输入密码（初始密码为手机号后 6 位）"
@@ -93,17 +99,20 @@ export function LoginPage() {
             </div>
           </div>
 
-          {error ? <div className="field-error" role="alert" style={{ marginTop: -4 }}>{error}</div> : null}
+          {error ? <div className="login-error" role="alert">{error}</div> : null}
 
-          <button type="submit" className="btn btn-primary btn-block btn-lg" disabled={loading} style={{ marginTop: 4 }}>
+          <button type="submit" className="btn btn-primary btn-block btn-lg login-submit" disabled={loading}>
             {loading ? <Loader2 size={18} className="spin" /> : <Waves size={18} />}
             {loading ? '登录中…' : '登录'}
           </button>
         </div>
 
-        <p className="faint" style={{ textAlign: 'center', margin: '22px 0 0', fontSize: 12, lineHeight: 1.7 }}>
-          忘记密码请联系总监或经理在「教练团队」中重置
-        </p>
+        <div className="login-foot">
+          <p>忘记密码请联系总监或经理在「教练团队」中重置</p>
+          <p className="login-wecom-note">
+            一线成交快报：<a href="/assessment/report">企微业绩上报入口</a>
+          </p>
+        </div>
       </form>
       </div>
     </div>

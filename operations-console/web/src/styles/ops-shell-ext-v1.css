@@ -1,0 +1,660 @@
+/* ==========================================================================
+ * 28° 经营中枢 · 阶段 3C：S01 登录页、改密弹窗、社媒外壳、电视控制与跨仓降级页（定稿方案 B+）
+ * 严格作用域限定：全部选择器均位于 [data-ops-ui="v1"] 下。
+ * /performance 严格不挂 data-ops-ui="v1"，完全不受影响。
+ * 反 AI 味硬规：严禁左侧彩色粗竖条（border-left >= 2px）、标题前装饰竖杠、渐变卡片与重毛玻璃。
+ * ========================================================================== */
+
+/* ==================== fullBleed 内嵌布局修正（仅社媒等 v1 路由，不动 /performance） ==================== */
+@media (min-width: 1080px) {
+  .s4-app[data-ops-ui="v1"] .app-main.full-bleed {
+    margin-left: var(--ops-sidebar-w) !important;
+    padding: 0 !important;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+}
+
+@media (min-width: 752px) and (max-width: 1079px) {
+  .s4-app[data-ops-ui="v1"] .app-main.full-bleed {
+    margin-left: 0 !important;
+    padding: 0 !important;
+    height: calc(100dvh - 58px);
+    overflow: hidden;
+  }
+}
+
+@media (max-width: 751px) {
+  .s4-app[data-ops-ui="v1"] .app-main.full-bleed {
+    margin-left: 0 !important;
+    padding: calc(52px + var(--s4-sat)) 0 calc(58px + var(--s4-sab)) 0 !important;
+    height: 100dvh;
+    overflow: hidden;
+  }
+}
+
+/* ==================== 登录页（B+ 浅底单卡，区分密码与企微语境） ==================== */
+.login-shell[data-ops-ui="v1"] {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: calc(20px + var(--s4-sat, 0px)) 16px calc(24px + var(--s4-sab, 0px));
+  background-color: var(--ops-canvas);
+  background-image: none;
+}
+
+.login-shell[data-ops-ui="v1"] .login-card {
+  width: 420px;
+  max-width: 100%;
+  border-radius: 12px;
+  padding: 28px 26px 24px;
+  background: var(--ops-surface);
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--ops-border);
+  box-shadow: var(--ops-shadow-float);
+}
+
+.login-shell[data-ops-ui="v1"] .login-context-pill {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 auto 14px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--ops-accent-border);
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.login-shell[data-ops-ui="v1"] .login-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.login-shell[data-ops-ui="v1"] .login-logo {
+  display: block;
+  width: 68px;
+  height: 68px;
+  margin: 0 auto 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ops-border);
+  box-shadow: none;
+}
+
+.login-shell[data-ops-ui="v1"] .login-title {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-align: center;
+  color: var(--ops-text);
+  margin: 0;
+}
+
+.login-shell[data-ops-ui="v1"] .login-subtitle {
+  text-align: center;
+  color: var(--ops-text-sec);
+  margin: 6px 0 22px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.login-shell[data-ops-ui="v1"] .login-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login-shell[data-ops-ui="v1"] .login-input-wrap {
+  position: relative;
+}
+
+.login-shell[data-ops-ui="v1"] .login-input-icon {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ops-text-muted);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.login-shell[data-ops-ui="v1"] .login-input {
+  width: 100%;
+  min-height: 44px;
+  padding-left: 40px;
+  font-size: 16px;
+  letter-spacing: 0.01em;
+}
+
+.login-shell[data-ops-ui="v1"] .login-input.has-toggle {
+  padding-right: 48px;
+}
+
+.login-shell[data-ops-ui="v1"] .pw-toggle {
+  min-width: 36px;
+  min-height: 36px;
+  color: var(--ops-text-muted);
+}
+
+.login-shell[data-ops-ui="v1"] .login-error {
+  padding: 9px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--ops-danger-border);
+  background: var(--ops-danger-bg);
+  color: var(--ops-danger);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.login-shell[data-ops-ui="v1"] .login-submit {
+  min-height: 46px;
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.login-shell[data-ops-ui="v1"] .login-foot {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ops-border);
+  text-align: center;
+  color: var(--ops-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.login-shell[data-ops-ui="v1"] .login-foot p {
+  margin: 0;
+}
+
+.login-shell[data-ops-ui="v1"] .login-wecom-note a {
+  color: var(--ops-accent);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* ==================== 修改密码弹窗（B+ 规则提示与输入防缩放） ==================== */
+[data-ops-ui="v1"] .pw-policy-note {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+[data-ops-ui="v1"] .pw-error-box {
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: var(--ops-danger-bg);
+  border: 1px solid var(--ops-danger-border);
+  color: var(--ops-danger);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* ==================== 社媒管理（麦田外壳，绝不重绘内部） ==================== */
+[data-ops-ui="v1"] .social-shell {
+  background-color: var(--ops-canvas);
+  background-image: none;
+}
+
+[data-ops-ui="v1"] .social-shell-setup {
+  background-image: none;
+  background-color: var(--ops-canvas);
+}
+
+[data-ops-ui="v1"] .social-toolbar {
+  min-height: 52px;
+  padding: 8px 18px;
+  background: var(--ops-surface);
+  background-image: none;
+  border-bottom: 1px solid var(--ops-border);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .social-toolbar-title {
+  color: var(--ops-text);
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+/* 反 AI 味硬规：彻底移除标题前蓝色竖杠 */
+[data-ops-ui="v1"] .social-toolbar-title::before {
+  display: none;
+  content: none;
+}
+
+[data-ops-ui="v1"] .social-toolbar-btn {
+  min-height: 32px;
+  height: auto;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+[data-ops-ui="v1"] .social-hint-bar {
+  padding: 8px 18px;
+  background: var(--ops-warn-bg);
+  border-bottom: 1px solid var(--ops-warn-border);
+  color: var(--ops-warn);
+  font-size: 12.5px;
+}
+
+[data-ops-ui="v1"] .social-hint-icon {
+  color: var(--ops-warn);
+}
+
+[data-ops-ui="v1"] .social-hint-close {
+  color: var(--ops-warn);
+}
+
+[data-ops-ui="v1"] .social-setup-stage {
+  padding: 28px 24px;
+}
+
+[data-ops-ui="v1"] .social-setup-card {
+  max-width: 640px;
+  padding: 22px 24px;
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .social-card-subtitle {
+  color: var(--ops-text-sec);
+  font-size: 13px;
+}
+
+[data-ops-ui="v1"] .social-mobile-notice {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 8px;
+  color: var(--ops-text);
+  padding: 12px 13px;
+}
+
+[data-ops-ui="v1"] .social-mobile-notice-icon {
+  color: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .social-mobile-notice-title {
+  color: var(--ops-accent);
+  font-weight: 700;
+}
+
+[data-ops-ui="v1"] .social-mobile-notice-desc {
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .social-disconnect-guide {
+  padding: 11px 13px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+[data-ops-ui="v1"] .social-disconnect-guide strong {
+  display: block;
+  color: var(--ops-text);
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+
+[data-ops-ui="v1"] .social-disconnect-guide ol {
+  margin: 0;
+  padding-left: 18px;
+}
+
+[data-ops-ui="v1"] .social-disconnect-guide code {
+  font-family: var(--ops-font-mono);
+  font-size: 12px;
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: 4px;
+  padding: 0 4px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .social-status-caption {
+  color: var(--ops-text-muted);
+  font-size: 12px;
+}
+
+/* ==================== 电视大屏控制页（仅 UI 精修，严禁改动协议与链接） ==================== */
+[data-ops-ui="v1"] .tv-ctrl-page {
+  max-width: 1160px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-card {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+  padding: 16px 18px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-icon-accent {
+  color: var(--ops-accent);
+  flex: none;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-icon-warn {
+  color: var(--ops-warn);
+  flex: none;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-actions .btn {
+  text-decoration: none;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-notes {
+  color: var(--ops-text-sec);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-notes code {
+  font-family: var(--ops-font-mono);
+  font-size: 12px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-url-line {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  color: var(--ops-text-muted);
+  font-family: var(--ops-font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--ops-warn-bg);
+  border: 1px solid var(--ops-warn-border);
+  color: var(--ops-warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-test-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-emitted-box {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ops-ok-bg);
+  border: 1px solid var(--ops-ok-border);
+  color: var(--ops-ok);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-device-form {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin-bottom: 16px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-device-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-pair-card {
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: var(--ops-accent-soft);
+  background-image: none;
+  border: 1px solid var(--ops-accent-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-pair-label {
+  font-size: 12.5px;
+  color: var(--ops-text-sec);
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-pair-code {
+  font-size: clamp(30px, 5vw, 38px);
+  font-weight: 750;
+  letter-spacing: 0.22em;
+  color: var(--ops-accent);
+  line-height: 1.15;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-pair-countdown {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-table th {
+  background: var(--ops-surface-sub);
+  color: var(--ops-text-muted);
+  border-bottom: 1px solid var(--ops-border-strong);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 9px 10px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-table td {
+  background: var(--ops-surface);
+  color: var(--ops-text);
+  border-bottom: 1px solid var(--ops-border);
+  padding: 10px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-table tbody tr:nth-child(even) td {
+  background: var(--ops-surface);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-ops-ui="v1"] .tv-ctrl-table tbody tr:hover td {
+    background: var(--ops-surface-sub);
+  }
+}
+
+[data-ops-ui="v1"] .tv-ctrl-empty-cell {
+  text-align: center;
+  color: var(--ops-text-muted);
+  padding: 22px 12px !important;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-status.is-ok {
+  background: var(--ops-ok-bg);
+  color: var(--ops-ok);
+  border-color: var(--ops-ok-border);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-status.is-warn {
+  background: var(--ops-warn-bg);
+  color: var(--ops-warn);
+  border-color: var(--ops-warn-border);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-status.is-danger {
+  background: var(--ops-danger-bg);
+  color: var(--ops-danger);
+  border-color: var(--ops-danger-border);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-status.is-neutral {
+  background: var(--ops-surface-sub);
+  color: var(--ops-text-sec);
+  border-color: var(--ops-border-strong);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoke-btn {
+  min-height: 30px;
+  height: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoked-text {
+  font-size: 12px;
+  color: var(--ops-text-muted);
+}
+
+/* ==================== 跨仓 CoachMate 降级承接页 ==================== */
+[data-ops-ui="v1"] .s4-cross-fallback {
+  max-width: 680px;
+  margin: 20px auto;
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  padding: 22px 24px;
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .s4-cross-fallback h1 {
+  color: var(--ops-text);
+  font-size: clamp(20px, 2.2vw, 24px);
+}
+
+[data-ops-ui="v1"] .s4-cross-fallback p {
+  color: var(--ops-text-sec);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+[data-ops-ui="v1"] .s4-cross-fallback code {
+  font-family: var(--ops-font-mono);
+  font-size: 12.5px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--ops-text);
+}
+
+@media (max-width: 751px) {
+  [data-ops-ui="v1"] .social-setup-stage {
+    padding: 14px 12px 24px;
+  }
+
+  [data-ops-ui="v1"] .social-setup-card {
+    padding: 16px;
+  }
+
+  [data-ops-ui="v1"] .social-card-actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  [data-ops-ui="v1"] .social-toolbar {
+    padding: 8px 12px;
+  }
+
+  [data-ops-ui="v1"] .social-hint-bar {
+    padding: 8px 12px;
+  }
+
+  [data-ops-ui="v1"] .tv-ctrl-card {
+    padding: 14px;
+  }
+
+  [data-ops-ui="v1"] .tv-ctrl-test-grid {
+    grid-template-columns: 1fr;
+  }
+
+  [data-ops-ui="v1"] .tv-ctrl-actions .btn,
+  [data-ops-ui="v1"] .tv-ctrl-device-form .btn,
+  [data-ops-ui="v1"] .tv-ctrl-revoke-btn {
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .tv-ctrl-table th,
+  [data-ops-ui="v1"] .tv-ctrl-table td {
+    white-space: nowrap;
+  }
+
+  [data-ops-ui="v1"] .s4-cross-fallback {
+    margin: 8px 0;
+    padding: 18px 16px;
+  }
+}

@@ -25,7 +25,13 @@ const OPS_UI_V1_ROUTES = new Set<string>([
   '/crm-pool',
   '/tasks',
   '/manager-reports',
-  '/marketing'
+  '/marketing',
+  '/social-media',
+  '/tv-control',
+  '/overview',
+  '/assessment',
+  '/students',
+  '/coaches'
 ]);
 
 export function isOpsUiV1Route(route: string): boolean {

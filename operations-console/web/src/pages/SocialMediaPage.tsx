@@ -240,6 +240,17 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
             </p>
           </div>
 
+          {status === '状态未知' ? (
+            <div className="social-disconnect-guide" role="note">
+              <strong>断连排查步骤</strong>
+              <ol>
+                <li>确认当前电脑本机麦田服务已启动并监听 <code>127.0.0.1:8787</code>；</li>
+                <li>首次在 Chrome 打开时，如出现本地网络权限弹窗请选择「允许」；</li>
+                <li>若仍无法内嵌展示，保存有效链接后可点「新标签打开」兜底。</li>
+              </ol>
+            </div>
+          ) : null}
+
           <div className="social-card-actions">
             {!mobile && editing && hasSaved ? (
               <button className="btn btn-primary" type="button" onClick={handleCancelEdit}>
