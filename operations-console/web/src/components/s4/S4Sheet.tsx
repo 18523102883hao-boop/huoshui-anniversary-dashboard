@@ -19,10 +19,12 @@ interface S4SheetProps {
 export function S4Sheet({ open, title, subtitle, onClose, footer, children, testId }: S4SheetProps) {
   const savedScrollRef = useRef(0);
   const savedOverflowRef = useRef('');
+  const previousActiveRef = useRef<HTMLElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return undefined;
+    previousActiveRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     savedScrollRef.current = window.scrollY;
     savedOverflowRef.current = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -34,7 +36,12 @@ export function S4Sheet({ open, title, subtitle, onClose, footer, children, test
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = savedOverflowRef.current;
-      requestAnimationFrame(() => window.scrollTo({ top: savedScrollRef.current, behavior: 'instant' as ScrollBehavior }));
+      const prev = previousActiveRef.current;
+      const scrollTop = savedScrollRef.current;
+      requestAnimationFrame(() => {
+        if (prev && document.contains(prev)) prev.focus({ preventScroll: true });
+        window.scrollTo({ top: scrollTop, behavior: 'instant' as ScrollBehavior });
+      });
     };
   }, [open, onClose]);
 

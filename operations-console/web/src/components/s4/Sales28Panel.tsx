@@ -367,9 +367,14 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
         </div>
       ) : (
         <>
-          <div className={`s28-snapshot-bar${brief.needsVerification ? ' is-not-green' : ''}`} data-testid="s28-snapshot-bar">
+          <div
+            className={`s28-snapshot-bar${brief.needsVerification ? ' is-not-green' : ''}`}
+            data-testid="s28-snapshot-bar"
+            data-is-green={String(brief.isGreen)}
+            data-needs-verification={String(brief.needsVerification)}
+          >
             <span className={`s4-badge ${brief.isGreen ? 's4-badge-ok' : 's4-badge-warn'}`}>
-              {brief.isGreen ? 'is_green=true · 快照核平' : 'is_green=false · 需核对'}
+              {brief.isGreen ? '已核平 · 数据正常' : '待核对 · 数据未全绿'}
             </span>
             <span>截至 {brief.snapshotRef.asOfDate} · {brief.snapshotRef.overallStatus} · 同步 {brief.snapshotRef.managerSyncStatus}</span>
           </div>
@@ -377,7 +382,7 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
             <div className="s28-warn-banner" role="alert" data-testid="s28-needs-verification">
               <ShieldAlert size={15} />
               <div>
-                <strong>需核对 / 数据未全绿（is_green=false）</strong>
+                <strong>需核对 · 快照数据未全绿</strong>
                 <div>{brief.snapshotRef.sourceErrors.length ? brief.snapshotRef.sourceErrors.join('；') : '快照存在需核对或待补数来源，请勿按全绿口径决策。'}</div>
               </div>
             </div>
@@ -435,11 +440,11 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
               </div>
               {message.needsVerification ? (
                 <div className="s28-reply-flag is-warn">
-                  <ShieldAlert size={13} /> 需核对 / 数据未全绿（is_green=false）
+                  <ShieldAlert size={13} /> 需核对 · 数据未全绿
                   {snapRef?.sourceErrors?.length ? ` · ${snapRef.sourceErrors.join('；')}` : ''}
                 </div>
               ) : (
-                <div className="s28-reply-flag is-ok"><CheckCircle2 size={13} /> is_green=true · 快照核平</div>
+                <div className="s28-reply-flag is-ok"><CheckCircle2 size={13} /> 快照已核平</div>
               )}
               <div>{message.answer || message.text}</div>
               <div className="s28-reply-actions">

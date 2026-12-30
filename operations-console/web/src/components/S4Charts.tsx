@@ -9,11 +9,16 @@ import type { S4Model } from '../lib/s4-model';
 echarts.use([BarChart, LineChart, GridComponent, TooltipComponent, AxisPointerComponent, CanvasRenderer]);
 
 const ACCENT = '#0A58A8';
-const TEXT_SECONDARY = '#6E6E73';
-const TEXT_MAIN = '#1D1D1F';
-const GRID_LINE = 'rgba(0, 0, 0, 0.06)';
-const AXIS_LINE = 'rgba(0, 0, 0, 0.12)';
+const TEXT_SECONDARY = '#596577';
+const TEXT_MAIN = '#111827';
+const GRID_LINE = '#E8ECF2';
+const AXIS_LINE = '#D5DCE6';
 const SURFACE = '#FFFFFF';
+
+function chartAnimDuration(ms: number): number {
+  if (typeof window === 'undefined' || !window.matchMedia) return ms;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms;
+}
 
 function formatValue(value: number | null | undefined): string {
   if (value == null) return '未发生';
@@ -30,11 +35,11 @@ function baseTooltip() {
   return {
     trigger: 'axis' as const,
     backgroundColor: SURFACE,
-    borderColor: 'rgba(0, 0, 0, 0.1)',
+    borderColor: '#D5DCE6',
     borderWidth: 1,
     padding: [8, 10],
     textStyle: { color: TEXT_MAIN, fontSize: 12 },
-    extraCssText: 'box-shadow: 0 8px 24px rgba(0,0,0,0.10); border-radius: 10px;'
+    extraCssText: 'box-shadow: 0 8px 20px rgba(15,23,42,0.10); border-radius: 8px; font-variant-numeric: tabular-nums;'
   };
 }
 
@@ -91,14 +96,14 @@ export function TrendCharts({ model, deptFilter }: { model: S4Model; deptFilter:
   })();
 
   const dailyOption: EChartsCoreOption = {
-    animationDuration: 280,
+    animationDuration: chartAnimDuration(220),
     grid: { top: 16, right: 12, bottom: 24, left: 46 },
     tooltip: {
       ...baseTooltip(),
       axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(10, 88, 168, 0.06)' } },
       formatter(params: { axisValueLabel?: string; value?: number | null }[]) {
         const p = params[0] || {};
-        return `<div style="font-weight:600;margin-bottom:2px">${p.axisValueLabel || ''}</div><div>${isYear ? '单月' : '单日'}实绩 <strong>${formatValue(p.value ?? null)}</strong></div>`;
+        return `<div style="font-weight:600;margin-bottom:2px">${p.axisValueLabel || ''}</div><div>${isYear ? '单月' : '单日'}实绩 <strong style="font-variant-numeric:tabular-nums">${formatValue(p.value ?? null)}</strong></div>`;
       }
     },
     xAxis: {
@@ -113,13 +118,13 @@ export function TrendCharts({ model, deptFilter }: { model: S4Model; deptFilter:
     },
     series: [{
       name: isYear ? '单月实绩' : '单日实绩', type: 'bar', data: dailyData,
-      barMaxWidth: 14, itemStyle: { color: ACCENT, borderRadius: [4, 4, 0, 0] },
+      barMaxWidth: 14, itemStyle: { color: ACCENT, borderRadius: [3, 3, 0, 0] },
       emphasis: { itemStyle: { color: '#084681' } }
     }]
   };
 
   const cumOption: EChartsCoreOption = {
-    animationDuration: 280,
+    animationDuration: chartAnimDuration(220),
     grid: { top: 18, right: 58, bottom: 24, left: 46 },
     tooltip: {
       ...baseTooltip(),
@@ -213,7 +218,7 @@ export function buildProductRows(model: S4Model, deptFilter: string): ProductRow
 export function ProductStructureChart({ model, deptFilter, onSelect }: { model: S4Model; deptFilter: string; onSelect: (name: string, dept: string) => void }) {
   const rows = buildProductRows(model, deptFilter);
   const chartOption: EChartsCoreOption = {
-    animationDuration: 260,
+    animationDuration: chartAnimDuration(220),
     grid: { top: 8, right: 74, bottom: 18, left: 118 },
     tooltip: {
       ...baseTooltip(),
@@ -221,7 +226,7 @@ export function ProductStructureChart({ model, deptFilter, onSelect }: { model: 
       formatter(params: { dataIndex?: number }[]) {
         const row = rows[params[0]?.dataIndex ?? -1];
         if (!row) return '';
-        return `<div style="font-weight:600;margin-bottom:2px">${row.name}</div><div>${row.count} 笔 · <strong>${formatValue(row.amount)}</strong></div>`;
+        return `<div style="font-weight:600;margin-bottom:2px">${row.name}</div><div>${row.count} 笔 · <strong style="font-variant-numeric:tabular-nums">${formatValue(row.amount)}</strong></div>`;
       }
     },
     xAxis: {
@@ -235,7 +240,7 @@ export function ProductStructureChart({ model, deptFilter, onSelect }: { model: 
     },
     series: [{
       type: 'bar', data: rows.map((r) => r.amount), barMaxWidth: 14,
-      itemStyle: { color: ACCENT, borderRadius: [0, 4, 4, 0] },
+      itemStyle: { color: ACCENT, borderRadius: [0, 3, 3, 0] },
       emphasis: { itemStyle: { color: '#084681' } },
       label: { show: true, position: 'right', color: TEXT_MAIN, fontSize: 11, formatter: (p: { value?: number }) => formatValue(p.value ?? null) }
     }]
@@ -282,7 +287,7 @@ export function YesterdayComparisonChart({ model, deptFilter = 'all' }: { model:
   }
   const ordered = [...items].reverse();
   const option: EChartsCoreOption = {
-    animationDuration: 240,
+    animationDuration: chartAnimDuration(220),
     grid: { top: 6, right: 96, bottom: 16, left: 76 },
     tooltip: {
       ...baseTooltip(),
@@ -290,7 +295,7 @@ export function YesterdayComparisonChart({ model, deptFilter = 'all' }: { model:
       formatter(params: { dataIndex?: number }[]) {
         const row = ordered[params[0]?.dataIndex ?? -1];
         if (!row) return '';
-        return `<div style="font-weight:600;margin-bottom:2px">${row.name}</div><div>${row.count} 笔 · <strong>${formatValue(row.value)}</strong></div>`;
+        return `<div style="font-weight:600;margin-bottom:2px">${row.name}</div><div>${row.count} 笔 · <strong style="font-variant-numeric:tabular-nums">${formatValue(row.value)}</strong></div>`;
       }
     },
     xAxis: { type: 'value', show: false },
@@ -301,8 +306,8 @@ export function YesterdayComparisonChart({ model, deptFilter = 'all' }: { model:
     },
     series: [{
       type: 'bar', data: ordered.map((x) => x.value), barMaxWidth: 14,
-      showBackground: true, backgroundStyle: { color: 'rgba(0,0,0,0.045)', borderRadius: 4 },
-      itemStyle: { color: ACCENT, borderRadius: 4 },
+      showBackground: true, backgroundStyle: { color: '#EEF1F6', borderRadius: 3 },
+      itemStyle: { color: ACCENT, borderRadius: 3 },
       label: { show: true, position: 'right', color: TEXT_MAIN, fontSize: 11, formatter: (p: { dataIndex?: number; value?: number }) => `${formatValue(p.value ?? null)}（${ordered[p.dataIndex ?? 0].count} 笔）` }
     }]
   };

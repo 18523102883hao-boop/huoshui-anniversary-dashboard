@@ -1,0 +1,902 @@
+/* ==========================================================================
+ * 28° 经营中枢 · 阶段 2 纵向模块局部样式（C01 CRM 工作台 / T01 任务盯办 / T02 扁平会议纪要）
+ * 严格作用域限定：全部选择器均位于 [data-ops-ui="v1"] 下。
+ * ========================================================================== */
+
+/* ==================== C01 客户 CRM 系统 ==================== */
+[data-ops-ui="v1"] .crm-pool-page {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 0 0 28px;
+}
+
+[data-ops-ui="v1"] .crm-muted {
+  color: var(--ops-text-muted);
+  font-size: 12.5px;
+}
+
+[data-ops-ui="v1"] .crm-link-btn {
+  color: var(--ops-accent);
+  cursor: pointer;
+}
+
+[data-ops-ui="v1"] .crm-scope-switch {
+  background: #ECEFF4;
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+[data-ops-ui="v1"] .crm-scope-switch button {
+  border-radius: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .crm-scope-switch button.is-active {
+  background: var(--ops-surface);
+  color: var(--ops-accent);
+  border: 1px solid var(--ops-border-strong);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .crm-employee-head {
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+  padding: 10px 14px;
+}
+
+[data-ops-ui="v1"] .crm-employee-id strong {
+  color: var(--ops-text);
+  font-size: 14px;
+}
+
+[data-ops-ui="v1"] .crm-employee-id span:not(.crm-avatar) {
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .crm-avatar {
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  border: 1px solid var(--ops-accent-border);
+  font-weight: 700;
+}
+
+[data-ops-ui="v1"] .crm-avatar.is-gray {
+  background: var(--ops-surface-sub);
+  color: var(--ops-text-muted);
+  border-color: var(--ops-border-strong);
+}
+
+/* KPI 概要条（数值单行不折行） */
+[data-ops-ui="v1"] .crm-strip {
+  gap: 10px;
+}
+
+[data-ops-ui="v1"] .crm-stat {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+  padding: 10px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+[data-ops-ui="v1"] .crm-stat span {
+  font-size: 12px;
+  color: var(--ops-text-muted);
+  white-space: nowrap;
+}
+
+[data-ops-ui="v1"] .crm-stat strong {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ops-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .crm-stat strong em {
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .crm-stat strong.is-danger {
+  color: var(--ops-danger);
+}
+
+[data-ops-ui="v1"] .crm-banner {
+  border-radius: 8px;
+  border: 1px solid transparent;
+  align-items: flex-start;
+  font-size: 12.5px;
+}
+
+[data-ops-ui="v1"] .crm-banner-info {
+  background: var(--ops-accent-soft);
+  border-color: var(--ops-accent-border);
+  color: #1B3B63;
+}
+
+[data-ops-ui="v1"] .crm-banner-warn {
+  background: var(--ops-warn-bg);
+  border-color: var(--ops-warn-border);
+  color: #6B3600;
+}
+
+[data-ops-ui="v1"] .crm-banner-danger {
+  background: var(--ops-danger-bg);
+  border-color: var(--ops-danger-border);
+  color: var(--ops-danger);
+}
+
+[data-ops-ui="v1"] .crm-banner-ok {
+  background: var(--ops-ok-bg);
+  border-color: var(--ops-ok-border);
+  color: var(--ops-ok);
+}
+
+[data-ops-ui="v1"] .crm-tabs {
+  background: #ECEFF4;
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+[data-ops-ui="v1"] .crm-tabs button {
+  min-height: 36px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ops-text-sec);
+  border: 1px solid transparent;
+}
+
+[data-ops-ui="v1"] .crm-tabs button.is-active {
+  background: var(--ops-surface);
+  color: var(--ops-accent);
+  border-color: var(--ops-border-strong);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .crm-tabs button.is-active .crm-tab-count {
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .crm-pool-entry {
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+  background: var(--ops-surface);
+  padding: 9px 12px;
+  transition: border-color var(--ops-dur-fast) var(--ops-ease), background var(--ops-dur-fast) var(--ops-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-ops-ui="v1"] .crm-pool-entry:hover {
+    border-color: var(--ops-accent-border);
+    background: var(--ops-accent-soft);
+  }
+}
+
+[data-ops-ui="v1"] .crm-pool-entry.is-active {
+  border-color: var(--ops-accent);
+  background: var(--ops-accent-soft);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .crm-pool-entry-icon {
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 7px;
+}
+
+[data-ops-ui="v1"] .crm-pool-entry-text strong {
+  color: var(--ops-text);
+  font-size: 13px;
+}
+
+[data-ops-ui="v1"] .crm-pool-entry-text strong em {
+  border-radius: 5px;
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  border: 1px solid var(--ops-accent-border);
+}
+
+[data-ops-ui="v1"] .crm-pool-entry-text > span {
+  color: var(--ops-text-muted);
+}
+
+/* 左列表右详情分栏工作台（保持自然文档流，禁用 max-height/overflow 以便长页滚动锚点稳定） */
+[data-ops-ui="v1"] .crm-split-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .crm-split-list,
+[data-ops-ui="v1"] .crm-split-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .crm-split-placeholder {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  min-height: 280px;
+  padding: 28px 20px;
+  border: 1px dashed var(--ops-border-strong);
+  border-radius: var(--ops-radius-card);
+  background: var(--ops-surface);
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .crm-split-placeholder strong {
+  font-size: 14.5px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .crm-split-placeholder p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  max-width: 300px;
+}
+
+@media (min-width: 1080px) {
+  [data-ops-ui="v1"] .crm-split-workspace {
+    grid-template-columns: minmax(360px, 0.92fr) minmax(0, 1.08fr);
+  }
+  [data-ops-ui="v1"] .crm-split-placeholder {
+    display: flex;
+  }
+}
+
+@media (max-width: 1079px) {
+  [data-ops-ui="v1"] .crm-split-workspace.has-detail .crm-split-list {
+    display: none;
+  }
+  [data-ops-ui="v1"] .crm-split-workspace:not(.has-detail) .crm-split-detail {
+    display: none;
+  }
+}
+
+/* 紧凑客户列表行 */
+[data-ops-ui="v1"] .crm-list {
+  gap: 6px;
+}
+
+[data-ops-ui="v1"] .crm-lead-row {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 10px 12px;
+  transition: border-color var(--ops-dur-fast) var(--ops-ease), background var(--ops-dur-fast) var(--ops-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-ops-ui="v1"] button.crm-lead-row:hover {
+    border-color: var(--ops-border-strong);
+    background: var(--ops-surface-sub);
+  }
+}
+
+[data-ops-ui="v1"] .crm-lead-row.is-selected {
+  background: var(--ops-accent-soft);
+  border-color: var(--ops-accent-border);
+  box-shadow: inset 3px 0 0 var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .crm-lead-main > strong {
+  font-size: 14px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .crm-lead-main > span {
+  font-size: 12px;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .crm-lead-meta {
+  color: var(--ops-text-muted) !important;
+}
+
+[data-ops-ui="v1"] .crm-lead-warn {
+  color: var(--ops-warn) !important;
+}
+
+[data-ops-ui="v1"] .crm-back-btn {
+  color: var(--ops-accent);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+[data-ops-ui="v1"] .crm-badge {
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  padding: 1px 6px;
+}
+
+[data-ops-ui="v1"] .crm-badge-ok {
+  background: var(--ops-ok-bg);
+  color: var(--ops-ok);
+  border-color: var(--ops-ok-border);
+}
+
+[data-ops-ui="v1"] .crm-badge-info {
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  border-color: var(--ops-accent-border);
+}
+
+[data-ops-ui="v1"] .crm-badge-warn {
+  background: var(--ops-warn-bg);
+  color: var(--ops-warn);
+  border-color: var(--ops-warn-border);
+}
+
+[data-ops-ui="v1"] .crm-badge-danger {
+  background: var(--ops-danger-bg);
+  color: var(--ops-danger);
+  border-color: var(--ops-danger-border);
+}
+
+[data-ops-ui="v1"] .crm-badge-neutral {
+  background: var(--ops-surface-sub);
+  color: var(--ops-text-sec);
+  border-color: var(--ops-border-strong);
+}
+
+[data-ops-ui="v1"] .crm-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 10px 14px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+}
+
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .crm-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px 12px;
+    padding: 11px 12px;
+  }
+}
+
+[data-ops-ui="v1"] .crm-meta-grid > div {
+  gap: 4px;
+}
+
+[data-ops-ui="v1"] .crm-meta-grid span {
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .crm-meta-grid strong {
+  color: var(--ops-text);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .crm-phone-box {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+}
+
+[data-ops-ui="v1"] .crm-pool-filters {
+  border-radius: var(--ops-radius-card);
+  border: 1px solid var(--ops-border);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .crm-chip {
+  border-radius: 6px;
+  border: 1px solid var(--ops-control-border);
+  background: var(--ops-surface);
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  min-height: 36px;
+}
+
+[data-ops-ui="v1"] .crm-chip.is-selected {
+  background: var(--ops-accent-soft);
+  border-color: var(--ops-accent);
+  color: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .crm-chip.is-danger.is-selected {
+  background: var(--ops-danger-bg);
+  border-color: var(--ops-danger);
+  color: var(--ops-danger);
+}
+
+[data-ops-ui="v1"] .crm-btn {
+  border-radius: var(--ops-radius-ctrl);
+  min-height: 38px;
+  font-size: 13.5px;
+}
+
+[data-ops-ui="v1"] .crm-btn-sm {
+  min-height: 32px;
+  font-size: 12.5px;
+}
+
+[data-ops-ui="v1"] .crm-timeline-item::before {
+  background: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .crm-timeline-item.is-appt::before {
+  background: var(--ops-ok);
+}
+
+[data-ops-ui="v1"] .crm-timeline-item.is-danger::before {
+  background: var(--ops-danger);
+}
+
+[data-ops-ui="v1"] .crm-timeline-item::after {
+  background: var(--ops-border);
+}
+
+[data-ops-ui="v1"] .crm-sheet {
+  border-radius: 14px 14px 0 0;
+  border-top: 1px solid var(--ops-border);
+  box-shadow: var(--ops-shadow-float);
+}
+
+[data-ops-ui="v1"] .crm-radio {
+  border-radius: 8px;
+  border-color: var(--ops-border-strong);
+  background: var(--ops-surface);
+}
+
+[data-ops-ui="v1"] .crm-radio.is-selected {
+  border-color: var(--ops-accent);
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+}
+
+[data-ops-ui="v1"] .crm-radio.is-danger.is-selected {
+  border-color: var(--ops-danger);
+  background: var(--ops-danger-bg);
+  color: var(--ops-danger);
+}
+
+[data-ops-ui="v1"] .crm-kpi {
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-card);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .crm-kpi span {
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .crm-kpi em {
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .crm-funnel > div {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+}
+
+[data-ops-ui="v1"] .crm-table th {
+  background: var(--ops-surface-sub);
+  color: var(--ops-text-muted);
+  border-bottom: 1px solid var(--ops-border-strong);
+}
+
+[data-ops-ui="v1"] .crm-table td {
+  border-bottom: 1px solid var(--ops-border);
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .crm-followup-error-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+/* ==================== T01 任务盯办 & T02 会议纪要（扁平化去 4 层套卡） ==================== */
+[data-ops-ui="v1"] .tasks-page {
+  gap: 14px;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+[data-ops-ui="v1"] .tasks-kpi-grid {
+  gap: 10px;
+}
+
+[data-ops-ui="v1"] .tasks-kpi-card {
+  padding: 13px 14px;
+  border-radius: var(--ops-radius-card);
+  border: 1px solid var(--ops-border);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .tasks-kpi-head {
+  font-size: 12px;
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .tasks-kpi-card .kpi {
+  font-size: 26px;
+  line-height: 1.15;
+  margin-top: 6px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .tasks-kpi-sub {
+  font-size: 11.5px;
+  color: var(--ops-text-muted);
+  margin-top: 4px;
+}
+
+[data-ops-ui="v1"] .tasks-review-panel {
+  border-color: var(--ops-warn-border);
+  border-left: 3px solid var(--ops-warn);
+  background: var(--ops-surface);
+}
+
+[data-ops-ui="v1"] .tasks-list {
+  gap: 8px;
+}
+
+[data-ops-ui="v1"] .tasks-item-card {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-ops-ui="v1"] .tasks-item-card:hover {
+    border-color: var(--ops-border-strong);
+  }
+}
+
+[data-ops-ui="v1"] .tasks-item-card.is-mine {
+  background: var(--ops-surface);
+  border-color: var(--ops-accent-border);
+  border-left: 3px solid var(--ops-accent);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .tasks-item-card.is-overdue {
+  border-color: var(--ops-danger-border);
+  border-left: 3px solid var(--ops-danger);
+  box-shadow: none;
+}
+
+[data-ops-ui="v1"] .tasks-item-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .tasks-item-detail {
+  font-size: 12.5px;
+  color: var(--ops-text-sec);
+  margin-top: 4px;
+}
+
+[data-ops-ui="v1"] .tasks-meta-row {
+  font-size: 12px;
+  color: var(--ops-text-muted);
+  margin-top: 6px;
+}
+
+[data-ops-ui="v1"] .tasks-proof-box {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 7px;
+  padding: 10px 12px;
+}
+
+[data-ops-ui="v1"] .tasks-proof-label {
+  color: var(--ops-accent);
+  font-size: 11px;
+}
+
+[data-ops-ui="v1"] .tasks-proof-text {
+  font-size: 12.5px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .tasks-review-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ops-border);
+}
+
+[data-ops-ui="v1"] .tasks-reject-banner {
+  background: var(--ops-danger-bg);
+  border: 1px solid var(--ops-danger-border);
+  color: var(--ops-danger);
+  border-radius: 7px;
+}
+
+[data-ops-ui="v1"] .tasks-draft-group {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+[data-ops-ui="v1"] .tasks-draft-group-head {
+  border-bottom: 1px solid var(--ops-border);
+  padding-bottom: 8px;
+}
+
+[data-ops-ui="v1"] .tasks-dispatch-scope {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  color: #1B3B63;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+[data-ops-ui="v1"] .tasks-info-note {
+  background: var(--ops-accent-soft);
+  border: 1px solid var(--ops-accent-border);
+  color: #1B3B63;
+  border-radius: 7px;
+}
+
+[data-ops-ui="v1"] .tasks-chip {
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-control-border);
+  border-radius: 6px;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .tasks-chip.selected {
+  background: var(--ops-accent-soft);
+  border-color: var(--ops-accent);
+  color: var(--ops-accent);
+  box-shadow: none;
+}
+
+/* T02 会议纪要：单层外卡 + 分割线平铺，彻底消除 4 层套卡 */
+[data-ops-ui="v1"] .meeting-notes-section {
+  gap: 12px;
+}
+
+[data-ops-ui="v1"] .meeting-list {
+  gap: 0;
+}
+
+[data-ops-ui="v1"] .meeting-card {
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--ops-border);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 18px 0;
+  gap: 12px;
+}
+
+[data-ops-ui="v1"] .meeting-list > .meeting-card:first-child {
+  border-top: none;
+  padding-top: 6px;
+}
+
+[data-ops-ui="v1"] .meeting-card.is-blocked {
+  background: transparent;
+  border-top: 1px solid var(--ops-border);
+  border-left: 3px solid var(--ops-warn);
+  padding-left: 14px;
+}
+
+[data-ops-ui="v1"] .meeting-list > .meeting-card.is-blocked:first-child {
+  border-top: none;
+}
+
+[data-ops-ui="v1"] .meeting-card-title {
+  font-size: 16px;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .meeting-triage-note {
+  border-radius: 7px;
+  background: var(--ops-warn-bg);
+  border: 1px solid var(--ops-warn-border);
+  color: var(--ops-warn);
+  font-size: 12px;
+}
+
+[data-ops-ui="v1"] .meeting-conflict-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: var(--ops-danger-bg);
+  border: 1px solid var(--ops-danger-border);
+  color: var(--ops-danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+[data-ops-ui="v1"] .meeting-block {
+  gap: 10px;
+}
+
+[data-ops-ui="v1"] .meeting-block-title {
+  color: var(--ops-accent);
+  font-size: 12px;
+}
+
+[data-ops-ui="v1"] .meeting-info-grid {
+  gap: 0;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+[data-ops-ui="v1"] .meeting-info-cell {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--ops-border);
+  border-radius: 0;
+  padding: 8px 11px;
+}
+
+[data-ops-ui="v1"] .meeting-info-cell:last-child {
+  border-right: none;
+}
+
+[data-ops-ui="v1"] .meeting-summary-body {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 2px 0;
+}
+
+[data-ops-ui="v1"] .meeting-chapter-quote-grid {
+  gap: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ops-border);
+}
+
+[data-ops-ui="v1"] .meeting-subblock {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+[data-ops-ui="v1"] .meeting-time-chip {
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  border: 1px solid var(--ops-accent-border);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ops-ui="v1"] .meeting-board-figure {
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+}
+
+[data-ops-ui="v1"] .meeting-board-img {
+  background: var(--ops-surface-sub);
+}
+
+[data-ops-ui="v1"] .meeting-board-caption {
+  background: var(--ops-surface-sub);
+  color: var(--ops-accent);
+  border-top: 1px solid var(--ops-border);
+}
+
+[data-ops-ui="v1"] .meeting-transcript-drawer {
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+}
+
+[data-ops-ui="v1"] .meeting-linked-tasks {
+  background: transparent;
+  border: none;
+  border-top: 1px dashed var(--ops-border-strong);
+  border-radius: 0;
+  padding: 10px 0 0;
+}
+
+/* ==================== 手机端细节精修（<=751px） ==================== */
+@media (max-width: 751px) {
+  /* CRM KPI「在库 0/20 / 21/25」单行不换行 */
+  [data-ops-ui="v1"] .crm-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  [data-ops-ui="v1"] .crm-stat {
+    padding: 9px 10px;
+  }
+  [data-ops-ui="v1"] .crm-stat strong {
+    font-size: 16px;
+    white-space: nowrap;
+  }
+  [data-ops-ui="v1"] .crm-tabs {
+    position: sticky;
+    top: calc(52px + var(--s4-sat));
+    z-index: 20;
+    background: #ECEFF4;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  [data-ops-ui="v1"] .crm-tabs button {
+    min-height: 44px;
+    font-size: 12.5px;
+    padding: 0 4px;
+  }
+  [data-ops-ui="v1"] .crm-btn {
+    min-height: 44px;
+  }
+  [data-ops-ui="v1"] .crm-chip {
+    min-height: 44px;
+  }
+  [data-ops-ui="v1"] .crm-pool-page {
+    padding-bottom: 18px;
+  }
+
+  /* 任务盯办手机「待验收」卡片按钮置底横排 */
+  [data-ops-ui="v1"] .tasks-review-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  [data-ops-ui="v1"] .tasks-review-actions .btn {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  [data-ops-ui="v1"] .meeting-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  [data-ops-ui="v1"] .meeting-info-cell:nth-child(2n) {
+    border-right: none;
+  }
+  [data-ops-ui="v1"] .meeting-info-cell:nth-child(-n+2) {
+    border-bottom: 1px solid var(--ops-border);
+  }
+  [data-ops-ui="v1"] .meeting-card.is-blocked {
+    padding-left: 10px;
+  }
+}

@@ -198,7 +198,7 @@ export function App() {
     <Routes location={route}>
       <Route
         path="/"
-        element={hasVenueAccess ? <AppLayout home><Suspense fallback={<BootSplash />}><HomePage /></Suspense></AppLayout> : <Navigate to={home} replace />}
+        element={hasVenueAccess ? <AppLayout home opsUiV1><Suspense fallback={<BootSplash />}><HomePage /></Suspense></AppLayout> : <Navigate to={home} replace />}
       />
       <Route
         path="/performance"
@@ -206,7 +206,7 @@ export function App() {
       />
       <Route
         path="/tasks"
-        element={tasksViewerCapable ? <AppLayout><TasksPage /></AppLayout> : <Navigate to={home} replace />}
+        element={tasksViewerCapable ? <AppLayout opsUiV1><TasksPage /></AppLayout> : <Navigate to={home} replace />}
       />
       {isDirector ? (
         <Route
@@ -230,7 +230,7 @@ export function App() {
       />
       <Route
         path="/crm-pool"
-        element={crmCapable ? <AppLayout><Suspense fallback={<BootSplash />}><CrmPoolPage /></Suspense></AppLayout> : <Navigate to={home} replace />}
+        element={crmCapable ? <AppLayout opsUiV1><Suspense fallback={<BootSplash />}><CrmPoolPage /></Suspense></AppLayout> : <Navigate to={home} replace />}
       />
       <Route
         path="/tv-control"

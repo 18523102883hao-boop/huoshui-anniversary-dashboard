@@ -112,7 +112,7 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });
     await expect(bottomNav).toBeVisible();
     const bottomLabels = (await bottomNav.locator('.mobile-tab').allTextContents()).map((s) => s.trim());
-    expect(bottomLabels).toEqual(['首页', '盯办', '日报', '更多']);
+    expect(bottomLabels).toEqual(['首页', '业绩', '盯办', '日报', '更多']);
 
     await bottomNav.getByRole('link', { name: '日报' }).click();
     await expect(page).toHaveURL(/\/assessment\/manager-reports$/);

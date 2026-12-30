@@ -18,11 +18,11 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await expectNoHorizontalOverflow(page);
     await shot(page, '17-mobile-home');
 
-    // 底部四格单手导航：首页 / 盯办 / 日报 / 更多（锁死不溢出）
+    // 底部五格单手导航（定稿方案 B+）：首页 / 业绩 / 盯办 / 日报 / 更多
     const bottomNav = page.getByRole('navigation', { name: '底部快捷导航' });
     await expect(bottomNav).toBeVisible();
     const bottomLabels = (await bottomNav.locator('.mobile-tab').allTextContents()).map((item) => item.trim());
-    expect(bottomLabels).toEqual(['首页', '盯办', '日报', '更多']);
+    expect(bottomLabels).toEqual(['首页', '业绩', '盯办', '日报', '更多']);
     // 首页分区切换：首页 / Sales 28 / 待办 / 更多
     const tabLabels = (await page.locator('.s4-mobile-tab').allInnerTexts()).map((t) => t.replace(/\s*\d+\s*$/, '').trim());
     expect(tabLabels).toEqual(['首页', 'Sales 28', '待办', '更多']);
@@ -37,7 +37,7 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await page.getByRole('button', { name: '更多菜单' }).click();
     await expect(page.locator('.s4-drawer.open')).toBeVisible();
     const drawerLabels = (await page.locator('.s4-drawer-nav .s4-drawer-item').allTextContents()).map((item) => item.replace(/默认$/, '').trim());
-    expect(drawerLabels).toEqual(['经营首页', '业绩看板', '任务盯办', '营销增长', '客户 CRM 系统', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
+    expect(drawerLabels).toEqual(['经营首页', '业绩看板', '客户 CRM 系统', '任务盯办', '经理日报', '营销增长', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
     await expect(page.locator('.s4-drawer-nav').getByRole('link', { name: /经营首页/ })).toBeVisible();
     await shot(page, '18-mobile-nav');
 

@@ -286,6 +286,9 @@ export default function HomePage() {
   const [refreshToken, setRefreshToken] = useState(0);
   const aliveRef = useRef(true);
   const confirmBusyRef = useRef(false);
+  const modelRef = useRef<S4Model | null>(null);
+  const snapshotReqSeqRef = useRef(0);
+  modelRef.current = model;
 
   useEffect(() => {
     aliveRef.current = true;
@@ -296,24 +299,26 @@ export default function HomePage() {
   const isDirector = scope === 'director';
 
   const loadSnapshot = useCallback(async (silent: boolean) => {
-    if (silent) setRefreshing(true); else setLoading(true);
+    const seq = snapshotReqSeqRef.current + 1;
+    snapshotReqSeqRef.current = seq;
+    if (silent || modelRef.current) setRefreshing(true); else setLoading(true);
     setError('');
     try {
       const data = await performanceApi.snapshot(view, range);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || seq !== snapshotReqSeqRef.current) return;
       const built = buildS4Model(data, view, range);
       setSnapshot(data);
       setModel(built);
     } catch (requestError) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || seq !== snapshotReqSeqRef.current) return;
       setError(requestError instanceof ApiError ? requestError.message : '经营首页数据加载失败，请稍后重试');
     } finally {
-      if (aliveRef.current) { setLoading(false); setRefreshing(false); }
+      if (aliveRef.current && seq === snapshotReqSeqRef.current) { setLoading(false); setRefreshing(false); }
     }
   }, [view, range]);
 
   useEffect(() => {
-    void loadSnapshot(false);
+    void loadSnapshot(Boolean(modelRef.current));
   }, [loadSnapshot, refreshToken]);
 
   const loadTasks = useCallback(async () => {
@@ -644,6 +649,7 @@ export default function HomePage() {
           </div>
         </div>
         <div className="s4-toolbar-right">
+          {refreshing ? <span className="ops-updating-pill" data-testid="home-updating-pill">更新中…</span> : null}
           <span className="s4-badge s4-badge-neutral" data-testid="home-as-of">截至 {asOfText}</span>
           <span className="s4-badge s4-badge-info">{getScopeLabel(model)}</span>
           <button type="button" className={`s4-badge ${model.isGreen ? 's4-badge-ok' : 's4-badge-warn'} s4-badge-btn`} onClick={() => setSheet({ kind: 'audit' })} data-testid="home-verify-pill">
@@ -657,7 +663,7 @@ export default function HomePage() {
 
       <div className="s4-mobile-strip">
         <div className="s4-mobile-title">
-          <span>{getScopeLabel(model)} · 截至 {asOfText}</span>
+          <span>{getScopeLabel(model)} · 截至 {asOfText}{refreshing ? ' · 更新中…' : ''}</span>
         </div>
         <div className="s4-mobile-actions">
           <button type="button" className={`s4-pill-btn${model.isGreen ? '' : ' is-warn'}`} onClick={() => setSheet({ kind: 'audit' })}>
@@ -667,6 +673,21 @@ export default function HomePage() {
             <RefreshCw size={16} className={refreshing ? 'spin' : undefined} />
           </button>
         </div>
+      </div>
+
+      <div className="ops-mobile-range-seg" role="tablist" aria-label="移动端区间切换" data-testid="mobile-range-seg">
+        {displayedRangeButtons.map((btn) => (
+          <button
+            key={btn.key}
+            type="button"
+            role="tab"
+            aria-selected={btn.active}
+            className={btn.active ? 'is-active' : ''}
+            onClick={btn.onClick}
+          >
+            {btn.label}
+          </button>
+        ))}
       </div>
 
       <nav className="s4-mobile-tabs" aria-label="经营首页分区">
