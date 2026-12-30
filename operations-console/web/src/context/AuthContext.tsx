@@ -32,8 +32,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
     const onUnauthorized = () => setUser(null);
+    // 防浏览器 bfcache 返回键回看上一账号页面内容
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setUser(null);
+        void refresh();
+      }
+    };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, [refresh]);
 
   const login = useCallback(async (phone: string, password: string) => {
@@ -44,6 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try { await api.post('/api/auth/logout'); } catch { /* 本地仍要退出 */ }
+    try { window.sessionStorage.clear(); } catch { /* 隐私模式忽略 */ }
     setUser(null);
   }, []);
 

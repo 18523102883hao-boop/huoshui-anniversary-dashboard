@@ -271,12 +271,16 @@ function MeetingCard({
   mode,
   onToggleVisibility,
   toggling,
+  conflictMessage = '',
+  onDismissConflict,
   renderLinked
 }: {
   meeting: MeetingNoteItem;
   mode: 'director' | 'manager';
   onToggleVisibility?: (meeting: MeetingNoteItem, next: MeetingVisibility) => void;
   toggling?: boolean;
+  conflictMessage?: string;
+  onDismissConflict?: (noteId: string) => void;
   renderLinked?: (meeting: MeetingNoteItem) => ReactNode;
 }) {
   const [lightbox, setLightbox] = useState<MeetingNoteAssetMeta | null>(null);
@@ -348,6 +352,20 @@ function MeetingCard({
         ) : null}
       </header>
 
+      {conflictMessage ? (
+        <div className="meeting-conflict-banner" role="alert" data-testid="meeting-conflict-banner">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+            <AlertTriangle size={14} style={{ flex: 'none', marginTop: 2 }} />
+            <span><strong>操作未生效（409 版本冲突，未自动重试）：</strong>{conflictMessage}</span>
+          </div>
+          {onDismissConflict ? (
+            <button type="button" className="btn btn-secondary tasks-btn-sm" onClick={() => onDismissConflict(meeting.noteId)}>
+              知道了
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       <section className="meeting-block" aria-label="官方结构化智能总结">
         <div className="meeting-block-title">官方结构化智能总结</div>
         {infoItems.length > 0 ? (
@@ -357,29 +375,6 @@ function MeetingCard({
                 <span className="meeting-info-label">{item.label}</span>
                 <strong className="meeting-info-value">{item.value}</strong>
               </div>
-            ))}
-          </div>
-        ) : null}
-
-        {assets.length > 0 ? (
-          <div className="meeting-gallery" aria-label="可视化白板图">
-            {assets.map((asset) => (
-              <button
-                key={asset.assetId}
-                type="button"
-                className="meeting-board-figure"
-                data-testid="meeting-board-figure"
-                aria-label={`放大查看会议白板图：${asset.altText || '会议白板图'}`}
-                onClick={() => setLightbox(asset)}
-              >
-                <img
-                  className="meeting-board-img"
-                  src={asset.url}
-                  alt={asset.altText || '会议白板图'}
-                  data-testid="meeting-board-image"
-                />
-                <span className="meeting-board-caption">点击放大预览白板图</span>
-              </button>
             ))}
           </div>
         ) : null}
@@ -430,6 +425,29 @@ function MeetingCard({
             )}
           </div>
         </div>
+
+        {assets.length > 0 ? (
+          <div className="meeting-gallery" aria-label="可视化白板图">
+            {assets.map((asset) => (
+              <button
+                key={asset.assetId}
+                type="button"
+                className="meeting-board-figure"
+                data-testid="meeting-board-figure"
+                aria-label={`放大查看会议白板图：${asset.altText || '会议白板图'}`}
+                onClick={() => setLightbox(asset)}
+              >
+                <img
+                  className="meeting-board-img"
+                  src={asset.url}
+                  alt={asset.altText || '会议白板图'}
+                  data-testid="meeting-board-image"
+                />
+                <span className="meeting-board-caption">点击放大预览白板图</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </section>
 
       <TranscriptDrawer meeting={meeting} />
@@ -466,6 +484,8 @@ export function MeetingNotesSection({
   onFilterChange,
   onToggleVisibility,
   togglingNoteId = '',
+  conflictByNoteId,
+  onDismissConflict,
   renderLinked,
   loading = false,
   error = ''
@@ -476,6 +496,8 @@ export function MeetingNotesSection({
   onFilterChange?: (filter: 'all' | 'team' | 'director_only') => void;
   onToggleVisibility?: (meeting: MeetingNoteItem, next: MeetingVisibility) => void;
   togglingNoteId?: string;
+  conflictByNoteId?: Record<string, string>;
+  onDismissConflict?: (noteId: string) => void;
   renderLinked?: (meeting: MeetingNoteItem) => ReactNode;
   loading?: boolean;
   error?: string;
@@ -539,6 +561,8 @@ export function MeetingNotesSection({
               mode={mode}
               onToggleVisibility={isDirector ? onToggleVisibility : undefined}
               toggling={togglingNoteId === meeting.noteId}
+              conflictMessage={conflictByNoteId?.[meeting.noteId] || ''}
+              onDismissConflict={onDismissConflict}
               renderLinked={renderLinked}
             />
           ))}

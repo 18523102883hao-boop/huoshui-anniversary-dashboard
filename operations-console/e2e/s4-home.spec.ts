@@ -12,7 +12,9 @@ test.describe('S4 经营首页与旧版看板保留', () => {
     await expect(page).toHaveURL(/\/assessment\/(?:\?.*)?$/);
     await expect(page.getByTestId('s4-home')).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: '经营首页' })).toBeVisible();
-    await expect(page.getByTestId('s28-snapshot-bar')).toContainText('is_green=false');
+    await expect(page.getByTestId('s28-snapshot-bar')).toHaveAttribute('data-is-green', 'false');
+    await expect(page.getByTestId('s28-snapshot-bar')).toContainText('待核对');
+    await expect(page.getByTestId('s28-snapshot-bar')).not.toContainText('is_green=');
     await expect(page.getByTestId('s28-needs-verification')).toBeVisible();
     await expect(page.getByTestId('sales28-panel')).toBeVisible();
     await expectNoHorizontalOverflow(page);

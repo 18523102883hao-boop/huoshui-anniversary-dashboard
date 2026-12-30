@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useOpsUi } from '../context/OpsUiContext';
 
-/** 右侧滑出详情抽屉：毛砂暗色遮罩 + 纯白圆角滑出，ESC / 点击遮罩关闭 */
+/** 右侧滑出详情抽屉：在 data-ops-ui="v1" 路由内挂载到受限门户容器，开关锁滚动并完整恢复焦点与滚动位置 */
 export function SlideOverDrawer({ open, title, subtitle, onClose, children, footer, headerExtra }: {
   open: boolean;
   title: string;
@@ -13,13 +14,30 @@ export function SlideOverDrawer({ open, title, subtitle, onClose, children, foot
   footer?: ReactNode;
   headerExtra?: ReactNode;
 }) {
+  const { portalRoot } = useOpsUi();
+  const previousActiveRef = useRef<HTMLElement | null>(null);
+  const savedScrollRef = useRef(0);
+  const savedOverflowRef = useRef('');
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
+    previousActiveRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    savedScrollRef.current = window.scrollY;
+    savedOverflowRef.current = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = previous; };
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = savedOverflowRef.current;
+      const prev = previousActiveRef.current;
+      const scrollTop = savedScrollRef.current;
+      requestAnimationFrame(() => {
+        if (prev && document.contains(prev)) prev.focus({ preventScroll: true });
+        window.scrollTo({ top: scrollTop, behavior: 'instant' as ScrollBehavior });
+      });
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -39,10 +57,10 @@ export function SlideOverDrawer({ open, title, subtitle, onClose, children, foot
           </div>
           {headerExtra ? <div style={{ marginTop: 12 }}>{headerExtra}</div> : null}
         </header>
-        <div style={{ flex: 1, overflowY: 'auto', padding: '18px 24px 24px' }}>{children}</div>
-        {footer ? <footer style={{ padding: '14px 24px 20px', borderTop: '1px solid var(--border-hairline)', display: 'flex', gap: 10 }}>{footer}</footer> : null}
+        <div className="drawer-body" style={{ flex: 1, overflowY: 'auto', padding: '18px 24px 24px' }}>{children}</div>
+        {footer ? <footer className="drawer-footer" style={{ padding: '14px 24px 20px', borderTop: '1px solid var(--border-hairline)', display: 'flex', gap: 10 }}>{footer}</footer> : null}
       </aside>
     </>,
-    document.body
+    portalRoot || document.body
   );
 }

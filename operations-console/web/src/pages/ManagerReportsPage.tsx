@@ -60,10 +60,17 @@ function shortDate(iso: string): string {
  * - 严禁出现趋势图、总分/红黑榜、评论区/已读回执、首屏长文、自动对齐/自动扣分、筛选器/导出模板
  */
 function reportSourceNotice(health: ManagerCardItem['sourceHealth']) {
-  if (!health) return '同步状态待核';
+  if (!health) return '未同步 · 同步状态待核';
   const label = { fresh: '同步正常', stale: '同步数据陈旧', degraded: '同步失败',
-    not_configured: '同步源未接续', unknown: '同步状态待核' }[health.status];
+    not_configured: '同步源未接续', unknown: '未同步 · 同步状态待核' }[health.status];
   return `${label} · 最近成功同步 ${health.syncedAt ? formatSyncTime(health.syncedAt) : '暂无记录'}`;
+}
+
+function sourceHealthClass(health: ManagerCardItem['sourceHealth']): string {
+  if (!health || health.status === 'unknown' || health.status === 'not_configured') return 'mgr-source-note is-unknown';
+  if (health.status === 'fresh') return 'mgr-source-note is-fresh';
+  if (health.status === 'stale') return 'mgr-source-note is-stale';
+  return 'mgr-source-note is-degraded';
 }
 
 export default function ManagerReportsPage() {
@@ -193,6 +200,7 @@ export default function ManagerReportsPage() {
               ? `${data.reconciliation.redBanners.length} 条核账红条待核`
               : '双向核对一致'}
           </span>
+          <span className="mgr-mobile-entry-meta tabular">截点 {data.asOfDate} · {latestSyncLabel} 同步</span>
         </div>
         <button
           type="button"
@@ -289,7 +297,7 @@ export default function ManagerReportsPage() {
                   </span>
                 </div>
 
-                <p className={sourceFresh ? "mgr-m-muted" : "field-error"}>{reportSourceNotice(mgr.sourceHealth)}</p>
+                <p className={sourceHealthClass(mgr.sourceHealth)}>{reportSourceNotice(mgr.sourceHealth)}</p>
                 <div className="mgr-slot-list">
                   <div className="mgr-slot-k">近 3 天工作类型</div>
                   <div className="mgr-slot-v mgr-wt-pills">
@@ -408,7 +416,7 @@ export default function ManagerReportsPage() {
                 <span>{mgr.dept.replace('部', '')} · {mgr.managerName} <span className="mgr-m-muted">｜ {submitShort}</span></span>
                 <span className="mgr-m-muted mgr-m-plan-chip">计划：{mgr.anchoredPlan.summary.slice(0, 8)}</span>
               </div>
-              <p className={sourceFresh ? "mgr-m-muted" : "field-error"}>{reportSourceNotice(mgr.sourceHealth)}</p>
+              <p className={sourceHealthClass(mgr.sourceHealth)}>{reportSourceNotice(mgr.sourceHealth)}</p>
               <button
                 type="button"
                 className={`mgr-m-line2 ${mgr.topAlertTone}`}
@@ -421,6 +429,19 @@ export default function ManagerReportsPage() {
                 <span>{sourceFresh || mgr.salesReconciled ? mgr.topAlertText : '查看已入库日报'}</span>
                 <span>›</span>
               </button>
+              <div className="mgr-m-actions-row">
+                <button type="button" className="mgr-m-detail-btn" onClick={() => setDrawer({ kind: 'tdl', manager: mgr })}>
+                  TDL 五格
+                </button>
+                <button type="button" className="mgr-m-detail-btn" onClick={() => setDrawer({ kind: 'full_report', manager: mgr })}>
+                  展开昨日全文
+                </button>
+                {mgr.salesReconciled ? (
+                  <button type="button" className="mgr-m-detail-btn" onClick={() => setDrawer({ kind: 'alerts', manager: mgr })}>
+                    一线异常
+                  </button>
+                ) : null}
+              </div>
               {sourceFresh ? <div className="mgr-m-line3">
                 <div>{mgr.copyablePrompt}</div>
                 <button

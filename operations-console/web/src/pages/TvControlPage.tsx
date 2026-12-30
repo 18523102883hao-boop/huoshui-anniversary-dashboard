@@ -14,16 +14,16 @@ function formatTime(iso: string | null): string {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
 
-function statusMeta(status: TvDeviceStatus): { label: string; bg: string; color: string; border: string } {
+function statusTone(status: TvDeviceStatus): { label: string; cls: string } {
   switch (status) {
     case 'paired':
-      return { label: '已配对', bg: 'var(--status-success-bg)', color: 'var(--status-success)', border: 'var(--status-success-border)' };
+      return { label: '已配对', cls: 'is-ok' };
     case 'pending':
-      return { label: '待配对', bg: 'var(--status-warning-bg)', color: 'var(--status-warning)', border: 'var(--status-warning-border)' };
+      return { label: '待配对', cls: 'is-warn' };
     case 'revoked':
-      return { label: '已撤销', bg: 'var(--status-danger-bg)', color: 'var(--status-danger)', border: 'var(--status-danger-border)' };
+      return { label: '已撤销', cls: 'is-danger' };
     default:
-      return { label: '已过期', bg: 'rgba(148,163,184,0.14)', color: 'var(--text-secondary)', border: 'rgba(148,163,184,0.3)' };
+      return { label: '已过期', cls: 'is-neutral' };
   }
 }
 
@@ -198,20 +198,20 @@ export function TvControlPage() {
   const shortcutPairUrl = issuedPair ? `${pairBaseUrl}?code=${issuedPair.pairCode}` : '';
 
   return (
-    <div style={{ maxWidth: 1120, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div className="tv-ctrl-page">
       <PageHeader
         title="电视大屏"
         subtitle="办公室 1080p 实时业绩电视大屏入口、隔离测试喜报发射与设备一次性配对管理（统一经理口径：双部门业绩目标 344,680 / 每部门 172,340）"
       />
 
       {/* 1. 电视入口卡片 */}
-      <section className="card" aria-labelledby="tv-entry-title">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap', marginBottom: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Tv size={20} color="var(--accent-blue)" />
+      <section className="card tv-ctrl-card" aria-labelledby="tv-entry-title">
+        <div className="tv-ctrl-head">
+          <div className="tv-ctrl-title-row">
+            <Tv size={19} className="tv-ctrl-icon-accent" />
             <h2 id="tv-entry-title" className="h2">办公室电视入口</h2>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div className="tv-ctrl-actions">
             <a
               href="/assessment/tv/"
               target="_blank"
@@ -240,34 +240,30 @@ export function TvControlPage() {
             </button>
           </div>
         </div>
-        <div className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>
+        <div className="tv-ctrl-notes">
           <div>• 大屏固定按 1920×1080 等比缩放，默认每 15 分钟自动轮换「经典版 / 新版」双皮肤，内置 8 首开单 BGM 与 6 套随机灯光动效。</div>
           <div>• 如办公室电视机顶盒 GPU 性能较低，可在地址后附加 <code>?shader=0</code> 关闭 WebGL 流光背景，切为轻量纯 CSS 渐变（大屏右下角亦可随时用遥控器切换）。</div>
-          <div style={{ marginTop: 6, color: 'var(--text-tertiary)', fontSize: 12 }}>
+          <div className="tv-ctrl-url-line">
             大屏地址：{tvUrl} ｜ 低配地址：{tvLowPowerUrl}
           </div>
         </div>
       </section>
 
       {/* 2. 发送测试喜报卡片（总监 & 经理均可用） */}
-      <section className="card" aria-labelledby="tv-test-title">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Sparkles size={20} color="var(--brand-gold)" />
+      <section className="card tv-ctrl-card" aria-labelledby="tv-test-title">
+        <div className="tv-ctrl-head">
+          <div className="tv-ctrl-title-row">
+            <Sparkles size={19} className="tv-ctrl-icon-warn" />
             <h2 id="tv-test-title" className="h2">发送测试喜报</h2>
           </div>
-          <span style={{
-            display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 12px', borderRadius: 999,
-            background: 'var(--status-warning-bg)', border: '1px solid var(--status-warning-border)',
-            color: 'var(--status-warning)', fontSize: 12, fontWeight: 600
-          }}>
+          <span className="tv-ctrl-warn-pill">
             仅触发大屏动效与音乐，绝不计入正式业绩
           </span>
         </div>
 
-        <form onSubmit={(e) => void handleEmitTest(e)} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14, alignItems: 'end' }}>
+        <form onSubmit={(e) => void handleEmitTest(e)} className="tv-ctrl-test-grid">
           <div>
-            <label htmlFor="tvTestDept" className="caption" style={{ display: 'block', marginBottom: 6 }}>部门</label>
+            <label htmlFor="tvTestDept" className="field-label">部门</label>
             <select
               id="tvTestDept"
               className="input"
@@ -284,7 +280,7 @@ export function TvControlPage() {
           </div>
 
           <div>
-            <label htmlFor="tvTestStaff" className="caption" style={{ display: 'block', marginBottom: 6 }}>员工姓名</label>
+            <label htmlFor="tvTestStaff" className="field-label">员工姓名</label>
             {deptStaff.length > 0 ? (
               <select
                 id="tvTestStaff"
@@ -309,7 +305,7 @@ export function TvControlPage() {
           </div>
 
           <div>
-            <label htmlFor="tvTestProduct" className="caption" style={{ display: 'block', marginBottom: 6 }}>产品名称</label>
+            <label htmlFor="tvTestProduct" className="field-label">产品名称</label>
             <input
               id="tvTestProduct"
               className="input"
@@ -321,7 +317,7 @@ export function TvControlPage() {
           </div>
 
           <div>
-            <label htmlFor="tvTestType" className="caption" style={{ display: 'block', marginBottom: 6 }}>类型</label>
+            <label htmlFor="tvTestType" className="field-label">类型</label>
             <select
               id="tvTestType"
               className="input"
@@ -334,13 +330,13 @@ export function TvControlPage() {
           </div>
 
           <div>
-            <label htmlFor="tvTestAmount" className="caption" style={{ display: 'block', marginBottom: 6 }}>演练金额（元）</label>
+            <label htmlFor="tvTestAmount" className="field-label">演练金额（元）</label>
             <input
               id="tvTestAmount"
               type="number"
               min="1"
               step="1"
-              className="input"
+              className="input tabular"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />
@@ -355,22 +351,18 @@ export function TvControlPage() {
         </form>
 
         {lastEmitted ? (
-          <div style={{
-            marginTop: 14, padding: '10px 14px', borderRadius: 10,
-            background: 'var(--status-success-bg)', border: '1px solid var(--status-success-border)',
-            color: 'var(--status-success)', fontSize: 13
-          }}>
-            已发送测试喜报队列 <strong>seq #{lastEmitted.seq}</strong>（{formatTime(lastEmitted.createdAt)}），大屏弹窗将挂「测试单 · 不计入统计」角标，且绝不改变任何业绩数字。
+          <div className="tv-ctrl-emitted-box">
+            已发送测试喜报队列 <strong className="tabular">seq #{lastEmitted.seq}</strong>（<span className="tabular">{formatTime(lastEmitted.createdAt)}</span>），大屏弹窗将挂「测试单 · 不计入统计」角标，且绝不改变任何业绩数字。
           </div>
         ) : null}
       </section>
 
       {/* 3. 电视设备配对与授权（仅总监可见） */}
       {isAdmin ? (
-        <section className="card" aria-labelledby="tv-devices-title">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <ShieldAlert size={20} color="var(--accent-blue)" />
+        <section className="card tv-ctrl-card" aria-labelledby="tv-devices-title">
+          <div className="tv-ctrl-head">
+            <div className="tv-ctrl-title-row">
+              <ShieldAlert size={19} className="tv-ctrl-icon-accent" />
               <h2 id="tv-devices-title" className="h2">电视设备配对与授权</h2>
             </div>
             <button type="button" className="btn btn-secondary" onClick={() => void loadDevices()} disabled={devicesLoading}>
@@ -379,9 +371,9 @@ export function TvControlPage() {
             </button>
           </div>
 
-          <form onSubmit={(e) => void handleCreateDevice(e)} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 18 }}>
-            <div style={{ flex: '1 1 260px' }}>
-              <label htmlFor="tvDeviceLabel" className="caption" style={{ display: 'block', marginBottom: 6 }}>新设备备注</label>
+          <form onSubmit={(e) => void handleCreateDevice(e)} className="tv-ctrl-device-form">
+            <div className="tv-ctrl-device-input">
+              <label htmlFor="tvDeviceLabel" className="field-label">新设备备注</label>
               <input
                 id="tvDeviceLabel"
                 className="input"
@@ -398,28 +390,19 @@ export function TvControlPage() {
           </form>
 
           {issuedPair ? (
-            <div style={{
-              marginBottom: 20, padding: '18px 20px', borderRadius: 14,
-              background: 'linear-gradient(135deg, rgba(34,211,238,0.14), rgba(16,35,68,0.9))',
-              border: '1px solid var(--border-glow)',
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 18, flexWrap: 'wrap'
-            }}>
+            <div className="tv-ctrl-pair-card">
               <div>
-                <div className="caption" style={{ marginBottom: 4 }}>
+                <div className="tv-ctrl-pair-label">
                   设备「{issuedPair.device.label}」一次性配对码（核销即失效）
                 </div>
-                <div
-                  data-testid="tv-pair-code"
-                  className="tabular"
-                  style={{ fontSize: 38, fontWeight: 800, letterSpacing: 8, color: 'var(--brand-gold-bright)', lineHeight: 1.15 }}
-                >
+                <div data-testid="tv-pair-code" className="tv-ctrl-pair-code tabular">
                   {issuedPair.pairCode}
                 </div>
-                <div className="caption" style={{ marginTop: 6, color: 'var(--accent-blue)' }}>
+                <div className="tv-ctrl-pair-countdown tabular">
                   {formatCountdown(issuedPair.pairExpiresAt, nowMs)}
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <div className="tv-ctrl-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => void copyText(issuedPair.pairCode, '6 位配对码')}>
                   <Copy size={15} />
                   <span>复制配对码</span>
@@ -432,8 +415,8 @@ export function TvControlPage() {
             </div>
           ) : null}
 
-          <div style={{ overflowX: 'auto' }}>
-            <table className="table" style={{ width: '100%' }}>
+          <div className="table-wrap">
+            <table className="table tv-ctrl-table">
               <thead>
                 <tr>
                   <th>设备名称</th>
@@ -446,23 +429,18 @@ export function TvControlPage() {
               <tbody>
                 {devices.length === 0 ? (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '24px 12px' }}>
+                    <td colSpan={5} className="tv-ctrl-empty-cell">
                       {devicesLoading ? '正在加载电视设备…' : '暂未生成电视配对设备，请在上方输入设备备注并生成 6 位配对码'}
                     </td>
                   </tr>
                 ) : devices.map((device) => {
-                  const st = statusMeta(device.status);
+                  const st = statusTone(device.status);
                   const canRevoke = device.status !== 'revoked';
                   return (
                     <tr key={device.id} data-device-id={device.id}>
                       <td style={{ fontWeight: 600 }}>{device.label}</td>
                       <td>
-                        <span style={{
-                          display: 'inline-block', padding: '2px 10px', borderRadius: 999, fontSize: 12, fontWeight: 600,
-                          background: st.bg, color: st.color, border: `1px solid ${st.border}`
-                        }}>
-                          {st.label}
-                        </span>
+                        <span className={`tv-ctrl-status ${st.cls}`}>{st.label}</span>
                       </td>
                       <td className="tabular muted">{formatTime(device.last_seen_at)}</td>
                       <td className="tabular muted">{formatTime(device.created_at)}</td>
@@ -470,15 +448,14 @@ export function TvControlPage() {
                         {canRevoke ? (
                           <button
                             type="button"
-                            className="btn btn-danger-ghost"
-                            style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+                            className="btn btn-danger-ghost tv-ctrl-revoke-btn"
                             disabled={revokingId === device.id}
                             onClick={() => void handleRevoke(device)}
                           >
                             {revokingId === device.id ? '撤销中…' : '一键撤销'}
                           </button>
                         ) : (
-                          <span className="faint" style={{ fontSize: 12 }}>已撤销</span>
+                          <span className="tv-ctrl-revoked-text">已撤销</span>
                         )}
                       </td>
                     </tr>

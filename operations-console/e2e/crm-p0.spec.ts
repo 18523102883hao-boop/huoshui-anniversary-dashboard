@@ -83,7 +83,7 @@ test('CRM P0·桌面：一级菜单统一「客户 CRM 系统」、企微标题�
 
   // 1. 一级菜单统一「客户 CRM 系统」，不再出现旧「客户公海」一级菜单
   const labels = (await page.locator('.sidebar-nav .nav-item').allTextContents()).map((item) => item.trim());
-  expect(labels).toEqual(['经营首页', '业绩看板', '任务盯办', '营销增长', '客户 CRM 系统', '经理日报', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
+  expect(labels).toEqual(['经营首页', '业绩看板', '客户 CRM 系统', '任务盯办', '经理日报', '营销增长', '社媒管理', '电视大屏', '体测总览', '体测中心', '学员名册', '教练团队']);
   await expect(page.locator('.sidebar-nav').getByRole('link', { name: '客户公海', exact: true })).toHaveCount(0);
   const crmLink = page.locator('.sidebar-nav').getByRole('link', { name: '客户 CRM 系统', exact: true });
   await expect(crmLink).toBeVisible();

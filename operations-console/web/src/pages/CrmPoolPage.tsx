@@ -22,8 +22,8 @@ type SheetState =
   | { type: 'return'; leadId: string; reason: string }
   | { type: 'stop'; leadId: string; reason: string }
   | { type: 'convert'; leadId: string; note: string }
-  | { type: 'bulk-return'; ownerId: string; ownerName: string }
-  | { type: 'bulk-transfer'; ownerId: string; ownerName: string; targetId: string }
+  | { type: 'bulk-return'; ownerId: string; ownerName: string; holdingCount: number }
+  | { type: 'bulk-transfer'; ownerId: string; ownerName: string; targetId: string; holdingCount: number }
   | null;
 
 const CRM_SOURCE_FILTERS = ['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他'];
@@ -77,6 +77,8 @@ function BottomSheet({ type, title, subtitle, error, onClose, children }: {
     // N13：打开弹层即清场旧浮动 toast（错误统一在弹层内展示）
     window.dispatchEvent(new Event('crm-sheet-open'));
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const savedOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const node = sheetRef.current;
     const getFocusable = () => node
       ? Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => !el.hasAttribute('disabled') && (el.offsetParent !== null || el === document.activeElement))
@@ -97,6 +99,7 @@ function BottomSheet({ type, title, subtitle, error, onClose, children }: {
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
+      document.body.style.overflow = savedOverflow;
       if (previous && document.contains(previous)) previous.focus({ preventScroll: true });
     };
   }, [type]);
@@ -132,6 +135,8 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
   const [apptAt, setApptAt] = useState(() => toLocalInput(owned?.appointment_at) || defaultFutureInput(27));
   const [apptNote, setApptNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [followupError, setFollowupError] = useState('');
+  const [claimError, setClaimError] = useState('');
   // R3-04：跟进历史按页读取（每页 50 条），标题展示真实总数；加载更多去重追加且不重置滚动位置
   const [followups, setFollowups] = useState<CrmPoolFollowup[]>(() => detail.followups || []);
   const [followupsTotal, setFollowupsTotal] = useState<number>(() => {
@@ -213,16 +218,22 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
 
   useEffect(() => {
     setResult(''); setIntent(owned?.intent_level || ''); setNote('');
+    setFollowupError(''); setClaimError('');
     setNextFollowup(toLocalInput(owned?.next_followup_at) || defaultFutureInput(3));
     setApptAt(toLocalInput(owned?.appointment_at) || defaultFutureInput(27)); setApptNote('');
   }, [detail.lead.id, detail.lead.pool_status, owned?.intent_level, owned?.next_followup_at, owned?.appointment_at]);
 
   async function saveFollowup() {
     if (!owned || saving) return;
-    if (!result) { toast('请先选择拨打结果', 'error'); return; }
+    if (!result) {
+      setFollowupError('请先选择拨打结果（填写内容已保留）。');
+      toast('请先选择拨打结果', 'error');
+      return;
+    }
     // R4-02：保存跟进会刷新详情快照，先作废进行中的旧分页请求
     invalidateFollowupRequests();
     setFollowupsLoading(false);
+    setFollowupError('');
     setSaving(true);
     try {
       await crmPoolApi.followup(owned.id, {
@@ -231,10 +242,12 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
       });
       const stopped = result === 'invalid_number' || result === 'refused';
       toast(stopped ? `已保存：${result === 'invalid_number' ? '空号' : '明确拒联'}，客户停止联系且不再分配公海` : '跟进已保存，历史记录已留痕', stopped ? 'info' : 'success');
-      setResult(''); setNote('');
+      setResult(''); setNote(''); setFollowupError('');
       await onReload();
     } catch (error) {
-      toast(errorText(error, '保存跟进失败，请稍后重试'), 'error');
+      const msg = errorText(error, '保存跟进失败，已保留输入内容，请检查网络后重试');
+      setFollowupError(msg);
+      toast(msg, 'error');
     } finally { setSaving(false); }
   }
 
@@ -261,12 +274,15 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
     // R4-02：领取后刷新详情，作废旧分页请求
     invalidateFollowupRequests();
     setFollowupsLoading(false);
+    setClaimError('');
     try {
       await crmPoolApi.claim(pool.id);
       toast('领取成功：已解锁完整手机号，24 小时内请完成首次跟进', 'success');
       await onReload();
     } catch (error) {
-      toast(errorText(error, '领取失败，请刷新后重试'), 'error');
+      const msg = errorText(error, '领取失败，请刷新后重试');
+      setClaimError(error instanceof ApiError && error.status === 409 ? `领取冲突（409）：${msg}（已刷新当前客户状态）` : msg);
+      toast(msg, 'error');
       await onReload();
     }
   }
@@ -352,6 +368,7 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
                 : '领取该客户'}
             </button>
             {!pool.claimable && pool.claim_block_message ? <p className="crm-muted" data-testid="crm-claim-block-reason">{pool.claim_block_message}</p> : null}
+            {claimError ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-detail-claim-error"><AlertTriangle size={15} /><span>{claimError}</span></div> : null}
           </div>
         ) : null}
       </section>
@@ -402,6 +419,15 @@ function LeadDetail({ detail, data, busy, setSheet, onBack, onReload, toast }: {
               <label htmlFor="crm-followup-next">下次跟进时间</label>
               <input id="crm-followup-next" className="input" type="datetime-local" data-testid="crm-followup-next" value={nextFollowup} onChange={(event) => setNextFollowup(event.target.value)} />
             </div>
+            {followupError ? (
+              <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-followup-error">
+                <AlertTriangle size={15} />
+                <div className="crm-followup-error-actions">
+                  <span>{followupError}</span>
+                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-followup-retry" disabled={saving} onClick={() => void saveFollowup()}>重试提交</button>
+                </div>
+              </div>
+            ) : null}
             <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-save-followup" disabled={saving} onClick={() => void saveFollowup()}>{saving ? '保存中…' : '保存跟进'}</button>
           </section>
 
@@ -479,6 +505,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const [sourceInput, setSourceInput] = useState(data.poolPaging.source || '');
   const [poolLoading, setPoolLoading] = useState(false);
   const [poolError, setPoolError] = useState('');
+  const [poolConflictMsg, setPoolConflictMsg] = useState('');
   // N7：历史已流转客户独立分页（默认 30 条），与最多 20 条全量在库客户分离
   const [historyItems, setHistoryItems] = useState<CrmPoolLeadOwned[]>(data.myHistory || []);
   const [historyPaging, setHistoryPaging] = useState(data.myHistoryPaging || { page: 1, pageSize: 30, total: (data.myHistory || []).length, hasMore: false });
@@ -545,10 +572,12 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   }, [toast]);
 
   function openDetail(id: string) {
-    scrollPosRef.current = window.scrollY;
+    if (!detailId) scrollPosRef.current = window.scrollY;
     setDetailId(id);
     void loadDetail(id);
-    requestAnimationFrame(() => window.scrollTo(0, 0));
+    if (window.innerWidth < 1080) {
+      requestAnimationFrame(() => window.scrollTo(0, 0));
+    }
   }
   function backToList() {
     const restoreY = scrollPosRef.current;
@@ -563,6 +592,32 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
     restoreScrollRef.current = null;
     requestAnimationFrame(() => { requestAnimationFrame(() => window.scrollTo(0, y)); });
   }, [detailId]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (sheet) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (event.key === 'Escape' && detailId) {
+        event.preventDefault();
+        backToList();
+        return;
+      }
+      if (window.innerWidth < 1080) return;
+      if (event.key !== 'j' && event.key !== 'k' && event.key !== 'J' && event.key !== 'K') return;
+      const list = tab === 'today' ? todayLeads : tab === 'overdue' ? overdueLeads : tab === 'mine' ? [...activeLeads, ...closedLeads] : poolItems;
+      if (list.length === 0) return;
+      event.preventDefault();
+      const idx = detailId ? list.findIndex((item) => item.id === detailId) : -1;
+      const delta = event.key === 'j' || event.key === 'J' ? 1 : -1;
+      const nextIdx = idx < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, idx + delta));
+      const nextItem = list[nextIdx];
+      if (nextItem && nextItem.id !== detailId) openDetail(nextItem.id);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
   async function reloadAll() {
     await onRefresh();
     if (detailId) await loadDetail(detailId, { silent: true });
@@ -582,17 +637,24 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   function openTab(key: TabKey) {
     if (key !== 'pool') returnTabRef.current = key;
     setTab(key);
+    setDetailId(null);
+    setDetail(null);
+    setPoolConflictMsg('');
     if (key === 'pool') {
       void loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true });
     }
   }
   function leavePool() {
+    setDetailId(null);
+    setDetail(null);
+    setPoolConflictMsg('');
     setTab(returnTabRef.current || 'today');
   }
 
   async function claim(id: string) {
     if (busy) return;
     setBusy(true);
+    setPoolConflictMsg('');
     try {
       await crmPoolApi.claim(id);
       toast('领取成功：已解锁完整手机号，24 小时内请完成首次跟进', 'success');
@@ -600,7 +662,10 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
       await loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true });
       openDetail(id);
     } catch (error) {
-      toast(errorText(error, '领取失败，请稍后重试'), 'error');
+      const msg = errorText(error, '领取失败，请稍后重试');
+      const isConflict = error instanceof ApiError && (error.status === 409 || error.code === 'LEAD_ALREADY_CLAIMED');
+      setPoolConflictMsg(isConflict ? `领取冲突（409）：${msg}，已刷新当前列表，请改领其他客户。` : msg);
+      toast(msg, 'error');
       await onRefresh();
       await loadPool({ page: poolPaging.page, source: poolFilters.source, search: poolFilters.search, silent: true });
     } finally { setBusy(false); }
@@ -679,8 +744,8 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
         </div>
       ) : null}
 
-      {!detailId ? (
-        <>
+      <div className={`crm-split-workspace${detailId ? ' has-detail' : ''}`}>
+        <div className="crm-split-list">
           <div className="crm-tabs" role="tablist" aria-label="统一工作台分区">
             {CRM_WORKBENCH_TABS.map((item) => {
               const count = item.key === 'today' ? todayLeads.length : item.key === 'overdue' ? overdueLeads.length : activeLeads.length;
@@ -702,182 +767,197 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
             </span>
             <span className="crm-chevron">›</span>
           </button>
-        </>
-      ) : null}
 
-      {detailId ? (
-        detailLoading || !detail ? (
-          <div className="card crm-empty-card"><div className="s28-skel" style={{ width: '46%', height: 22 }} /><div className="s28-skel" style={{ width: '86%' }} /><div className="s28-skel" style={{ width: '70%' }} /></div>
-        ) : (
-          <LeadDetail detail={detail} data={data} busy={busy} setSheet={setSheet} onBack={backToList} onReload={reloadAll} toast={toast} />
-        )
-      ) : tab === 'today' ? (
-        <div data-testid="crm-today-panel">
-          <div className="crm-section-title"><h3>今日待跟进（{todayLeads.length}）</h3><span>优先处理 24h 内首跟与今日预约</span></div>
-          {todayLeads.length === 0 ? <div className="card crm-empty">今日暂无待跟进客户；可经下方「{CRM_POOL_ENTRY_LABEL}」内部入口领取新客户，或查看「我的客户」中的在库客户。</div> : (
-            <div className="crm-list">
-              {todayLeads.map((lead) => {
-                const apptToday = data.todayAppointmentIds.includes(lead.id);
-                return (
-                  <button key={lead.id} type="button" className="card crm-lead-row" data-testid="crm-today-item" onClick={() => openDetail(lead.id)}>
-                    <div className="crm-lead-main">
-                      <strong>{lead.name} {lead.overdue ? <span className="crm-badge crm-badge-danger">逾期</span> : null}{apptToday ? <span className="crm-badge crm-badge-ok">今日预约 {lead.appointment_at ? shortTime(lead.appointment_at).slice(6) : ''}</span> : null}</strong>
-                      <span>下次跟进 {shortTime(lead.next_followup_at)} · 意向{lead.intent_label} · {lead.source_channel}</span>
-                    </div>
-                    <span className="crm-chevron">›</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      ) : tab === 'overdue' ? (
-        <div data-testid="crm-overdue-panel">
-          <div className="crm-section-title"><h3>逾期未跟进（{overdueLeads.length}）</h3><span>24 小时内未首跟 / 连续 7 天未跟进 · 逾期期间暂停领取新客户</span></div>
-          {overdueLeads.length === 0 ? <div className="card crm-empty">暂无逾期客户；请保持 24 小时内完成首次跟进，并及时记录每次跟进。</div> : (
-            <div className="crm-list" data-testid="crm-overdue-list">
-              {overdueLeads.map((lead) => (
-                <button key={lead.id} type="button" className="card crm-lead-row" data-testid="crm-overdue-item" onClick={() => openDetail(lead.id)}>
-                  <div className="crm-lead-main">
-                    <strong>{lead.name} <span className="crm-badge crm-badge-danger">逾期</span><span className="crm-badge crm-badge-warn">{overdueReasonLabel(lead.overdue_kind)}</span></strong>
-                    <span>领取 {shortTime(lead.claimed_at)} · 最近跟进 {shortTime(lead.last_followup_at)} · 下次跟进 {shortTime(lead.next_followup_at)}</span>
-                    <span className="crm-lead-meta">{lead.phone_masked} · {lead.source_channel} · 意向{lead.intent_label}</span>
-                  </div>
-                  <span className="crm-chevron">›</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : tab === 'pool' ? (
-        <div data-testid="crm-pool-panel">
-          <button type="button" className="crm-back-btn" data-testid="crm-pool-back" onClick={leavePool}>‹ 返回统一工作台</button>
-          <div className={`crm-banner ${poolFull ? 'crm-banner-warn' : 'crm-banner-info'}`} data-testid="crm-pool-capacity-banner">
-            <ShieldAlert size={16} />
-            <span>
-              <span className="crm-capacity-pill" data-testid="crm-capacity-inline">在库 {data.capacity.held}/{data.capacity.limit}</span>
-              {poolFull ? ' · 已达保留上限 20 人，请先跟进、成交、停联或退回后再领取。' : ' · 领取前仅显示脱敏信息，领取成功后才解锁完整手机号。'}
-              {data.overdue.blocked ? ' 名下有逾期客户，暂不可领取。' : ''}
-            </span>
-          </div>
-          <div className="card crm-pool-filters" data-testid="crm-pool-filters">
-            <div className="crm-field crm-pool-search-field">
-              <label htmlFor="crm-pool-search">搜索客户</label>
-              <input id="crm-pool-search" className="input" data-testid="crm-pool-search" value={searchInput} maxLength={50}
-                placeholder="脱敏姓名 / 手机号后四位 / 来源" onChange={(event) => setSearchInput(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); applyFilters(); } }} />
-            </div>
-            <div className="crm-field crm-pool-source-field">
-              <label htmlFor="crm-pool-source">来源渠道</label>
-              <select id="crm-pool-source" className="input" data-testid="crm-pool-source" value={sourceInput} onChange={(event) => {
-                const value = event.target.value;
-                setSourceInput(value);
-                const next = { source: value, search: searchInput.trim() };
-                setPoolFilters(next);
-                void loadPool({ page: 1, ...next });
-              }}>
-                <option value="">全部来源</option>
-                {CRM_SOURCE_FILTERS.map((source) => <option key={source} value={source}>{source}</option>)}
-              </select>
-            </div>
-            <div className="crm-btn-row crm-pool-filter-actions">
-              <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-pool-search-btn" disabled={poolLoading} onClick={applyFilters}>筛选</button>
-              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-reset-btn" disabled={poolLoading} onClick={resetFilters}>重置</button>
-            </div>
-          </div>
-          <div className="crm-section-title">
-            <h3>可领取公海客户（<span data-testid="crm-pool-total">{poolPaging.total}</span>）</h3>
-            <span>来源：抖音单次票按手机号合并订单 · 每页 {poolPaging.pageSize} 位</span>
-          </div>
-          {poolError ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-pool-error"><AlertTriangle size={15} /><span>{poolError}</span></div> : null}
-          {poolLoading ? <div className="card crm-empty">正在加载公海客户…</div> : poolItems.length === 0 ? <div className="card crm-empty">公海暂无符合条件的客户。{data.actor.canImport ? '可在「管理看板 → 模拟批次导入」导入合成数据。' : ''}</div> : (
-            <div className="crm-list" data-testid="crm-pool-list">
-              {poolItems.map((item) => {
-                const blockReason = item.claim_block_reason || '';
-                const disabled = busy || !item.claimable;
-                const label = busy ? '处理中…'
-                  : blockReason === 'COOLDOWN_ACTIVE' ? '冷却中'
-                    : blockReason === 'CAPACITY_LIMIT_REACHED' ? '在库已满'
-                      : blockReason === 'OVERDUE_CLAIM_BLOCKED' ? '有逾期客户'
-                        : '领取';
-                return (
-                  <article key={item.id} className="card crm-lead-row crm-pool-item" data-testid="crm-pool-item" data-lead-id={item.id}>
-                    <div className="crm-lead-main">
-                      <strong>{item.name_masked}
-                        <span className="crm-badge crm-badge-info">公海 · 脱敏</span>
-                        {item.cooldown_active ? <span className="crm-badge crm-badge-warn">冷却至 {shortTime(item.cooldown_until)}</span> : null}
-                        {item.original_claimer_blocked ? <span className="crm-badge crm-badge-warn">原领取人 7 天内不可领</span> : null}
-                      </strong>
-                      <span className="crm-phone-line">手机 <span className="crm-phone-masked" data-testid="crm-pool-phone">{item.phone_masked}</span> · {item.source_channel}</span>
-                      <span className="crm-lead-meta">合并 {item.order_count} 笔{item.ticket_types.length ? `（${item.ticket_types.join(' / ')}）` : ''} · 最近到店 {formatDateTime(item.last_visit_at).slice(0, 10)}</span>
-                      {disabled && item.claim_block_message && blockReason !== 'COOLDOWN_ACTIVE' ? <span className="crm-lead-warn">{item.claim_block_message}</span> : null}
-                    </div>
-                    <div className="crm-pool-actions">
-                      <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-detail-btn" onClick={() => openDetail(item.id)}>详情</button>
-                      <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-claim-btn" disabled={disabled}
-                        title={disabled ? (item.claim_block_message || '暂不可领取') : ''} onClick={() => void claim(item.id)}>
-                        {label}
+          {tab === 'today' ? (
+            <div data-testid="crm-today-panel">
+              <div className="crm-section-title"><h3>今日待跟进（{todayLeads.length}）</h3><span>优先处理 24h 内首跟与今日预约</span></div>
+              {todayLeads.length === 0 ? <div className="card crm-empty">今日暂无待跟进客户；可经上方「{CRM_POOL_ENTRY_LABEL}」内部入口领取新客户，或查看「我的客户」中的在库客户。</div> : (
+                <div className="crm-list">
+                  {todayLeads.map((lead) => {
+                    const apptToday = data.todayAppointmentIds.includes(lead.id);
+                    return (
+                      <button key={lead.id} type="button" className={`card crm-lead-row${detailId === lead.id ? ' is-selected' : ''}`} data-testid="crm-today-item" onClick={() => openDetail(lead.id)}>
+                        <div className="crm-lead-main">
+                          <strong>{lead.name} {lead.overdue ? <span className="crm-badge crm-badge-danger">逾期</span> : null}{apptToday ? <span className="crm-badge crm-badge-ok">今日预约 {lead.appointment_at ? shortTime(lead.appointment_at).slice(6) : ''}</span> : null}</strong>
+                          <span>下次跟进 {shortTime(lead.next_followup_at)} · 意向{lead.intent_label} · {lead.source_channel}</span>
+                        </div>
+                        <span className="crm-chevron">›</span>
                       </button>
-                    </div>
-                  </article>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          )}
-          <div className="crm-pager" data-testid="crm-pool-pager">
-            <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-prev"
-              disabled={poolLoading || poolPaging.page <= 1}
-              onClick={() => void loadPool({ page: poolPaging.page - 1, source: poolFilters.source, search: poolFilters.search })}>‹ 上一页</button>
-            <span className="crm-pager-info" data-testid="crm-pool-page-info">第 {poolPaging.page} / {totalPages} 页 · 共 {poolPaging.total} 位</span>
-            <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-next"
-              disabled={poolLoading || !poolPaging.hasMore}
-              onClick={() => void loadPool({ page: poolPaging.page + 1, source: poolFilters.source, search: poolFilters.search })}>下一页 ›</button>
-          </div>
-        </div>
-      ) : (
-        <div data-testid="crm-mine-panel">
-          <div className="crm-section-title"><h3>跟进中（{activeLeads.length}）</h3><span>在库 {data.capacity.held}/{data.capacity.limit}</span></div>
-          {activeLeads.length === 0 ? <div className="card crm-empty">暂无在库客户，请从上方「{CRM_POOL_ENTRY_LABEL}」内部入口领取一位吧。</div> : (
-            <div className="crm-list" data-testid="crm-mine-list">
-              {activeLeads.map((lead) => (
-                <button key={lead.id} type="button" className="card crm-lead-row" data-testid="crm-mine-item" onClick={() => openDetail(lead.id)}>
-                  <div className="crm-lead-main">
-                    <strong>{lead.name} <span className={`crm-badge crm-badge-${statusTone(lead.pool_status)}`}>{lead.pool_status_label}</span>{lead.overdue ? <span className="crm-badge crm-badge-danger">逾期</span> : null}</strong>
-                    <span>{lead.source_channel} · 约 {lead.order_count} 单 · 下次跟进 {shortTime(lead.next_followup_at)}</span>
-                    <span className="crm-lead-meta">{lead.phone_masked}{lead.appointment_at ? ` · 已预约 ${shortTime(lead.appointment_at)}` : ''}</span>
-                  </div>
-                  <span className="crm-chevron">›</span>
-                </button>
-              ))}
+          ) : tab === 'overdue' ? (
+            <div data-testid="crm-overdue-panel">
+              <div className="crm-section-title"><h3>逾期未跟进（{overdueLeads.length}）</h3><span>24 小时内未首跟 / 连续 7 天未跟进 · 逾期期间暂停领取新客户</span></div>
+              {overdueLeads.length === 0 ? <div className="card crm-empty">暂无逾期客户；请保持 24 小时内完成首次跟进，并及时记录每次跟进。</div> : (
+                <div className="crm-list" data-testid="crm-overdue-list">
+                  {overdueLeads.map((lead) => (
+                    <button key={lead.id} type="button" className={`card crm-lead-row${detailId === lead.id ? ' is-selected' : ''}`} data-testid="crm-overdue-item" onClick={() => openDetail(lead.id)}>
+                      <div className="crm-lead-main">
+                        <strong>{lead.name} <span className="crm-badge crm-badge-danger">逾期</span><span className="crm-badge crm-badge-warn">{overdueReasonLabel(lead.overdue_kind)}</span></strong>
+                        <span>领取 {shortTime(lead.claimed_at)} · 最近跟进 {shortTime(lead.last_followup_at)} · 下次跟进 {shortTime(lead.next_followup_at)}</span>
+                        <span className="crm-lead-meta">{lead.phone_masked} · {lead.source_channel} · 意向{lead.intent_label}</span>
+                      </div>
+                      <span className="crm-chevron">›</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-          {closedLeads.length > 0 ? (
-            <>
-              <div className="crm-section-title"><h3>已成交 / 无效停联（{historyPaging.total}）</h3><span>不占在库名额 · 独立分页每页 {historyPaging.pageSize} 条</span></div>
-              <div className="crm-list">
-                {closedLeads.map((lead) => (
-                  <button key={lead.id} type="button" className="card crm-lead-row" data-testid="crm-closed-item" onClick={() => openDetail(lead.id)}>
-                    <div className="crm-lead-main">
-                      <strong>{lead.name} <span className={`crm-badge crm-badge-${statusTone(lead.pool_status)}`}>{lead.pool_status_label}</span></strong>
-                      <span>{lead.pool_status === 'invalid_stopped' ? `停联原因：${lead.frozen_reason || '无效/拒联'}` : `成交于 ${shortTime(lead.updated_at)}`} · {lead.phone_masked}</span>
-                    </div>
-                    <span className="crm-chevron">›</span>
-                  </button>
-                ))}
+          ) : tab === 'pool' ? (
+            <div data-testid="crm-pool-panel">
+              <button type="button" className="crm-back-btn" data-testid="crm-pool-back" onClick={leavePool}>‹ 返回统一工作台</button>
+              <div className={`crm-banner ${poolFull ? 'crm-banner-warn' : 'crm-banner-info'}`} data-testid="crm-pool-capacity-banner">
+                <ShieldAlert size={16} />
+                <span>
+                  <span className="crm-capacity-pill" data-testid="crm-capacity-inline">在库 {data.capacity.held}/{data.capacity.limit}</span>
+                  {poolFull ? ' · 已达保留上限 20 人，请先跟进、成交、停联或退回后再领取。' : ' · 领取前仅显示脱敏信息，领取成功后才解锁完整手机号。'}
+                  {data.overdue.blocked ? ' 名下有逾期客户，暂不可领取。' : ''}
+                </span>
               </div>
-              {historyPaging.total > historyPaging.pageSize ? (
-                <div className="crm-pager" data-testid="crm-history-pager">
-                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-history-prev"
-                    disabled={historyPaging.page <= 1} onClick={() => void loadHistory(historyPaging.page - 1)}>‹ 上一页</button>
-                  <span className="crm-pager-info" data-testid="crm-history-page-info">第 {historyPaging.page} / {Math.max(1, Math.ceil(historyPaging.total / Math.max(1, historyPaging.pageSize)))} 页 · 共 {historyPaging.total} 位</span>
-                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-history-next"
-                    disabled={!historyPaging.hasMore} onClick={() => void loadHistory(historyPaging.page + 1)}>下一页 ›</button>
+              {poolConflictMsg ? (
+                <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-pool-conflict" style={{ marginTop: 8 }}>
+                  <AlertTriangle size={15} /><span>{poolConflictMsg}</span>
                 </div>
               ) : null}
-            </>
-          ) : null}
+              <div className="card crm-pool-filters" data-testid="crm-pool-filters" style={{ marginTop: 8 }}>
+                <div className="crm-field crm-pool-search-field">
+                  <label htmlFor="crm-pool-search">搜索客户</label>
+                  <input id="crm-pool-search" className="input" data-testid="crm-pool-search" value={searchInput} maxLength={50}
+                    placeholder="脱敏姓名 / 手机号后四位 / 来源" onChange={(event) => setSearchInput(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); applyFilters(); } }} />
+                </div>
+                <div className="crm-field crm-pool-source-field">
+                  <label htmlFor="crm-pool-source">来源渠道</label>
+                  <select id="crm-pool-source" className="input" data-testid="crm-pool-source" value={sourceInput} onChange={(event) => {
+                    const value = event.target.value;
+                    setSourceInput(value);
+                    const next = { source: value, search: searchInput.trim() };
+                    setPoolFilters(next);
+                    void loadPool({ page: 1, ...next });
+                  }}>
+                    <option value="">全部来源</option>
+                    {CRM_SOURCE_FILTERS.map((source) => <option key={source} value={source}>{source}</option>)}
+                  </select>
+                </div>
+                <div className="crm-btn-row crm-pool-filter-actions">
+                  <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-pool-search-btn" disabled={poolLoading} onClick={applyFilters}>筛选</button>
+                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-reset-btn" disabled={poolLoading} onClick={resetFilters}>重置</button>
+                </div>
+              </div>
+              <div className="crm-section-title">
+                <h3>可领取公海客户（<span data-testid="crm-pool-total">{poolPaging.total}</span>）</h3>
+                <span>来源：抖音单次票按手机号合并订单 · 每页 {poolPaging.pageSize} 位</span>
+              </div>
+              {poolError ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-pool-error"><AlertTriangle size={15} /><span>{poolError}</span></div> : null}
+              {poolLoading ? <div className="card crm-empty">正在加载公海客户…</div> : poolItems.length === 0 ? <div className="card crm-empty">公海暂无符合条件的客户。{data.actor.canImport ? '可在「管理看板 → 模拟批次导入」导入合成数据。' : ''}</div> : (
+                <div className="crm-list" data-testid="crm-pool-list">
+                  {poolItems.map((item) => {
+                    const blockReason = item.claim_block_reason || '';
+                    const disabled = busy || !item.claimable;
+                    const label = busy ? '处理中…'
+                      : blockReason === 'COOLDOWN_ACTIVE' ? '冷却中'
+                        : blockReason === 'CAPACITY_LIMIT_REACHED' ? '在库已满'
+                          : blockReason === 'OVERDUE_CLAIM_BLOCKED' ? '有逾期客户'
+                            : '领取';
+                    return (
+                      <article key={item.id} className={`card crm-lead-row crm-pool-item${detailId === item.id ? ' is-selected' : ''}`} data-testid="crm-pool-item" data-lead-id={item.id}>
+                        <div className="crm-lead-main">
+                          <strong>{item.name_masked}
+                            <span className="crm-badge crm-badge-info">公海 · 脱敏</span>
+                            {item.cooldown_active ? <span className="crm-badge crm-badge-warn">冷却至 {shortTime(item.cooldown_until)}</span> : null}
+                            {item.original_claimer_blocked ? <span className="crm-badge crm-badge-warn">原领取人 7 天内不可领</span> : null}
+                          </strong>
+                          <span className="crm-phone-line">手机 <span className="crm-phone-masked" data-testid="crm-pool-phone">{item.phone_masked}</span> · {item.source_channel}</span>
+                          <span className="crm-lead-meta">合并 {item.order_count} 笔{item.ticket_types.length ? `（${item.ticket_types.join(' / ')}）` : ''} · 最近到店 {formatDateTime(item.last_visit_at).slice(0, 10)}</span>
+                          {disabled && item.claim_block_message && blockReason !== 'COOLDOWN_ACTIVE' ? <span className="crm-lead-warn">{item.claim_block_message}</span> : null}
+                        </div>
+                        <div className="crm-pool-actions">
+                          <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-detail-btn" onClick={() => openDetail(item.id)}>详情</button>
+                          <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-claim-btn" disabled={disabled}
+                            title={disabled ? (item.claim_block_message || '暂不可领取') : ''} onClick={() => void claim(item.id)}>
+                            {label}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="crm-pager" data-testid="crm-pool-pager">
+                <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-prev"
+                  disabled={poolLoading || poolPaging.page <= 1}
+                  onClick={() => void loadPool({ page: poolPaging.page - 1, source: poolFilters.source, search: poolFilters.search })}>‹ 上一页</button>
+                <span className="crm-pager-info" data-testid="crm-pool-page-info">第 {poolPaging.page} / {totalPages} 页 · 共 {poolPaging.total} 位</span>
+                <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-pool-next"
+                  disabled={poolLoading || !poolPaging.hasMore}
+                  onClick={() => void loadPool({ page: poolPaging.page + 1, source: poolFilters.source, search: poolFilters.search })}>下一页 ›</button>
+              </div>
+            </div>
+          ) : (
+            <div data-testid="crm-mine-panel">
+              <div className="crm-section-title"><h3>跟进中（{activeLeads.length}）</h3><span>在库 {data.capacity.held}/{data.capacity.limit}</span></div>
+              {activeLeads.length === 0 ? <div className="card crm-empty">暂无在库客户，请从上方「{CRM_POOL_ENTRY_LABEL}」内部入口领取一位吧。</div> : (
+                <div className="crm-list" data-testid="crm-mine-list">
+                  {activeLeads.map((lead) => (
+                    <button key={lead.id} type="button" className={`card crm-lead-row${detailId === lead.id ? ' is-selected' : ''}`} data-testid="crm-mine-item" onClick={() => openDetail(lead.id)}>
+                      <div className="crm-lead-main">
+                        <strong>{lead.name} <span className={`crm-badge crm-badge-${statusTone(lead.pool_status)}`}>{lead.pool_status_label}</span>{lead.overdue ? <span className="crm-badge crm-badge-danger">逾期</span> : null}</strong>
+                        <span>{lead.source_channel} · 约 {lead.order_count} 单 · 下次跟进 {shortTime(lead.next_followup_at)}</span>
+                        <span className="crm-lead-meta">{lead.phone_masked}{lead.appointment_at ? ` · 已预约 ${shortTime(lead.appointment_at)}` : ''}</span>
+                      </div>
+                      <span className="crm-chevron">›</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {closedLeads.length > 0 ? (
+                <>
+                  <div className="crm-section-title"><h3>已成交 / 无效停联（{historyPaging.total}）</h3><span>不占在库名额 · 独立分页每页 {historyPaging.pageSize} 条</span></div>
+                  <div className="crm-list">
+                    {closedLeads.map((lead) => (
+                      <button key={lead.id} type="button" className={`card crm-lead-row${detailId === lead.id ? ' is-selected' : ''}`} data-testid="crm-closed-item" onClick={() => openDetail(lead.id)}>
+                        <div className="crm-lead-main">
+                          <strong>{lead.name} <span className={`crm-badge crm-badge-${statusTone(lead.pool_status)}`}>{lead.pool_status_label}</span></strong>
+                          <span>{lead.pool_status === 'invalid_stopped' ? `停联原因：${lead.frozen_reason || '无效/拒联'}` : `成交于 ${shortTime(lead.updated_at)}`} · {lead.phone_masked}</span>
+                        </div>
+                        <span className="crm-chevron">›</span>
+                      </button>
+                    ))}
+                  </div>
+                  {historyPaging.total > historyPaging.pageSize ? (
+                    <div className="crm-pager" data-testid="crm-history-pager">
+                      <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-history-prev"
+                        disabled={historyPaging.page <= 1} onClick={() => void loadHistory(historyPaging.page - 1)}>‹ 上一页</button>
+                      <span className="crm-pager-info" data-testid="crm-history-page-info">第 {historyPaging.page} / {Math.max(1, Math.ceil(historyPaging.total / Math.max(1, historyPaging.pageSize)))} 页 · 共 {historyPaging.total} 位</span>
+                      <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-history-next"
+                        disabled={!historyPaging.hasMore} onClick={() => void loadHistory(historyPaging.page + 1)}>下一页 ›</button>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          )}
         </div>
-      )}
+
+        <div className="crm-split-detail">
+          {detailId ? (
+            detailLoading || !detail ? (
+              <div className="card crm-empty-card"><div className="s28-skel" style={{ width: '46%', height: 22 }} /><div className="s28-skel" style={{ width: '86%' }} /><div className="s28-skel" style={{ width: '70%' }} /></div>
+            ) : (
+              <LeadDetail detail={detail} data={data} busy={busy} setSheet={setSheet} onBack={backToList} onReload={reloadAll} toast={toast} />
+            )
+          ) : (
+            <div className="crm-split-placeholder" aria-hidden="true">
+              <Users size={24} />
+              <strong>从左侧选择一位客户</strong>
+              <p>查看完整联系方式（已领取后解锁）、记录跟进结果、预约到店或浏览历史跟进时间线。</p>
+            </div>
+          )}
+        </div>
+      </div>
 
       {sheet ? (
         sheet.type === 'dialer' ? (
@@ -1177,12 +1257,12 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
                         <div className="crm-owner-actions">
                           <select className="input crm-mini-select" aria-label={`转交接收人 ${row.owner_name}`} data-testid={`crm-transfer-target-${row.owner_id}`} defaultValue="" onChange={(event) => {
                             const targetId = event.target.value;
-                            if (targetId) { setSheetError(''); setSheet({ type: 'bulk-transfer', ownerId: row.owner_id, ownerName: row.owner_name, targetId }); event.target.value = ''; }
+                            if (targetId) { setSheetError(''); setSheet({ type: 'bulk-transfer', ownerId: row.owner_id, ownerName: row.owner_name, targetId, holdingCount: row.holding }); event.target.value = ''; }
                           }}>
                             <option value="">转交给…</option>
                             {targets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                           </select>
-                          <button type="button" className="btn btn-danger-ghost crm-btn crm-btn-xs" data-testid={`crm-owner-return-${row.owner_id}`} disabled={row.holding === 0} onClick={() => { setSheetError(''); setSheet({ type: 'bulk-return', ownerId: row.owner_id, ownerName: row.owner_name }); }}>一键回池</button>
+                          <button type="button" className="btn btn-danger-ghost crm-btn crm-btn-xs" data-testid={`crm-owner-return-${row.owner_id}`} disabled={row.holding === 0} onClick={() => { setSheetError(''); setSheet({ type: 'bulk-return', ownerId: row.owner_id, ownerName: row.owner_name, holdingCount: row.holding }); }}>一键回池</button>
                         </div>
                       </td>
                     </tr>
@@ -1239,15 +1319,15 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
       {sheet && (sheet.type === 'bulk-return' || sheet.type === 'bulk-transfer') ? (
         <BottomSheet
           type={sheet.type}
-          title={sheet.type === 'bulk-return' ? `一键回池：${sheet.ownerName}` : `批量转交给 ${overview.staff.find((item) => item.id === sheet.targetId)?.name || sheet.targetId}`}
-          subtitle={sheet.type === 'bulk-return' ? '该员工名下全部在库客户将立即回到公海（主管回池不设冷却），释放其全部库容并保留历史与审计日志。' : '该员工名下全部在库客户将转交接收人：接收人立即获得完整权限，旧归属人立即失去访问，领取计时重新开始。'}
+          title={sheet.type === 'bulk-return' ? `一键回池：${sheet.ownerName}（涉及 ${sheet.holdingCount} 位客户）` : `批量转交给 ${overview.staff.find((item) => item.id === sheet.targetId)?.name || sheet.targetId}（涉及 ${sheet.holdingCount} 位客户）`}
+          subtitle={sheet.type === 'bulk-return' ? `影响范围：${sheet.ownerName} 名下全部 ${sheet.holdingCount} 位在库客户将立即回到公海（主管回池不设冷却），释放其库容并保留历史与审计日志。` : `影响范围：${sheet.ownerName} 名下全部 ${sheet.holdingCount} 位在库客户将转交接收人：接收人立即获得完整权限，旧归属人立即失去访问，领取计时重新开始。`}
           error={sheetError}
           onClose={() => setSheet(null)}
         >
           <div className="crm-sheet-actions">
             <button type="button" className="btn btn-secondary crm-btn crm-btn-block" onClick={() => setSheet(null)}>取消</button>
             <button type="button" className={`btn ${sheet.type === 'bulk-return' ? 'btn-danger-ghost' : 'btn-primary'} crm-btn crm-btn-block`} data-testid="crm-bulk-confirm" disabled={Boolean(busy)} onClick={() => void bulkAction(sheet.type)}>
-              {busy ? '处理中…' : sheet.type === 'bulk-return' ? '确认一键回池' : '确认全部转交'}
+              {busy ? '处理中…' : sheet.type === 'bulk-return' ? `确认一键回池（${sheet.holdingCount} 人）` : `确认全部转交（${sheet.holdingCount} 人）`}
             </button>
           </div>
         </BottomSheet>
@@ -1322,7 +1402,10 @@ export default function CrmPoolPage() {
               <span className="crm-avatar is-small">{data.actor.name.slice(0, 1)}</span>
               <div><strong>{data.actor.name}</strong><span>{data.actor.roleLabel} · {data.actor.departmentLabel} · 今日 {data.today}</span></div>
             </div>
-            <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-refresh-btn" onClick={() => setRefreshToken((v) => v + 1)}><RefreshCw size={14} />刷新</button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="ops-shortcut-hint" data-testid="crm-shortcut-hint"><kbd>J</kbd><kbd>K</kbd> 切客户 · <kbd>Esc</kbd> 关闭详情</span>
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-refresh-btn" onClick={() => setRefreshToken((v) => v + 1)}><RefreshCw size={14} />刷新</button>
+            </div>
           </div>
           <EmployeeWorkbench data={data} onRefresh={refresh} toast={toast} />
         </div>

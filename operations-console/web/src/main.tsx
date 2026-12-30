@@ -8,6 +8,11 @@ import './styles/global.css';
 import './styles/s4.css';
 import './styles/marketing.css';
 import './styles/crm-pool.css';
+import './styles/ops-ui-v1.css';
+import './styles/ops-modules-v1.css';
+import './styles/ops-manager-reports-v1.css';
+import './styles/ops-marketing-v1.css';
+import './styles/ops-shell-ext-v1.css';
 
 /**
  * 使用 HashRouter 的原因：产物以相对路径 base './' 打包，

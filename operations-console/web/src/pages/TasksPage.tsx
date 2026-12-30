@@ -81,6 +81,7 @@ export function TasksPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [togglingMeetingId, setTogglingMeetingId] = useState('');
+  const [meetingConflicts, setMeetingConflicts] = useState<Record<string, string>>({});
 
   const load = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
@@ -112,6 +113,12 @@ export function TasksPage() {
 
   const handleToggleMeetingVisibility = useCallback(async (meeting: MeetingNoteItem, next: MeetingVisibility) => {
     setTogglingMeetingId(meeting.noteId);
+    setMeetingConflicts((prev) => {
+      if (!(meeting.noteId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[meeting.noteId];
+      return copy;
+    });
     const displayedVersion = String(meeting.version || meeting.contentHash || '');
     try {
       await tasksApi.setMeetingVisibility(meeting.noteId, next, displayedVersion);
@@ -120,7 +127,9 @@ export function TasksPage() {
     } catch (requestError) {
       if (requestError instanceof ApiError && (requestError.status === 409 || requestError.code === 'CONFLICT')) {
         // 总监查看的版本已过期：仅提示并刷新到最新版本供重新查看确认，绝不自动重试公开
-        toast(requestError.message || '会议内容已更新，请重新查看最新版本后再确认公开', 'error');
+        const message = requestError.message || '会议内容已更新，请重新查看最新版本后再确认公开';
+        setMeetingConflicts((prev) => ({ ...prev, [meeting.noteId]: message }));
+        toast(message, 'error');
         await load(true);
         return;
       }
@@ -168,6 +177,12 @@ export function TasksPage() {
         onRefresh={() => void load(true)}
         onToggleMeetingVisibility={(meeting, next) => void handleToggleMeetingVisibility(meeting, next)}
         togglingMeetingId={togglingMeetingId}
+        meetingConflicts={meetingConflicts}
+        onDismissMeetingConflict={(noteId) => setMeetingConflicts((prev) => {
+          const copy = { ...prev };
+          delete copy[noteId];
+          return copy;
+        })}
         focus={focus}
       />
     );
@@ -198,6 +213,8 @@ function DirectorTasksView({
   onRefresh,
   onToggleMeetingVisibility,
   togglingMeetingId,
+  meetingConflicts,
+  onDismissMeetingConflict,
   focus = ''
 }: {
   data: DirectorTasksResponse;
@@ -207,6 +224,8 @@ function DirectorTasksView({
   onRefresh: () => void;
   onToggleMeetingVisibility: (meeting: MeetingNoteItem, next: MeetingVisibility) => void;
   togglingMeetingId: string;
+  meetingConflicts: Record<string, string>;
+  onDismissMeetingConflict: (noteId: string) => void;
   focus?: string;
 }) {
   const toast = useToast();
@@ -353,30 +372,6 @@ function DirectorTasksView({
                       ) : null}
                     </div>
                   </div>
-
-                  <div className="tasks-actions-row">
-                    <button
-                      type="button"
-                      className="btn btn-primary tasks-btn-sm"
-                      disabled={busyId === task.id}
-                      onClick={() => void runAction(
-                        task.id,
-                        () => tasksApi.review(task.id, { decision: 'approve', reviewNote: '' }),
-                        '已确认验收并关闭任务'
-                      )}
-                    >
-                      {busyId === task.id ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                      确认关闭
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger-ghost tasks-btn-sm"
-                      disabled={busyId === task.id}
-                      onClick={() => setRejectTarget(task)}
-                    >
-                      <RotateCcw size={14} />退回重做
-                    </button>
-                  </div>
                 </div>
 
                 <div className="tasks-proof-box">
@@ -388,6 +383,30 @@ function DirectorTasksView({
                     <div className="tasks-proof-label">可核查凭据</div>
                     <div className="tasks-proof-text">{task.evidence}</div>
                   </div>
+                </div>
+
+                <div className="tasks-review-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary tasks-btn-sm"
+                    disabled={busyId === task.id}
+                    onClick={() => void runAction(
+                      task.id,
+                      () => tasksApi.review(task.id, { decision: 'approve', reviewNote: '' }),
+                      '已确认验收并关闭任务'
+                    )}
+                  >
+                    {busyId === task.id ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                    确认关闭
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost tasks-btn-sm"
+                    disabled={busyId === task.id}
+                    onClick={() => setRejectTarget(task)}
+                  >
+                    <RotateCcw size={14} />退回重做
+                  </button>
                 </div>
               </article>
             ))}
@@ -403,6 +422,8 @@ function DirectorTasksView({
         onFilterChange={setMeetingFilter}
         onToggleVisibility={onToggleMeetingVisibility}
         togglingNoteId={togglingMeetingId}
+        conflictByNoteId={meetingConflicts}
+        onDismissConflict={onDismissMeetingConflict}
         error={meetingError}
         renderLinked={(meeting) => {
           const linked = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId);
@@ -453,6 +474,7 @@ function DirectorTasksView({
           <div className="tasks-list">
             {draftGroups.map((group) => {
               const allAssigned = group.items.every((item) => Boolean(item.assigneeUserId));
+              const assignedNames = [...new Set(group.items.map((item) => item.assigneeName).filter(Boolean))];
               const groupBusy = busyId === `group:${group.key}`;
               return (
                 <div key={group.key} className="tasks-draft-group" data-testid="draft-meeting-group">
@@ -461,6 +483,9 @@ function DirectorTasksView({
                       <span className="badge badge-info">{SOURCE_LABELS[group.sourceType]}</span>
                       <strong style={{ fontSize: 14.5, color: 'var(--text-primary)' }}>{group.title}</strong>
                       <span className="caption tabular">共 {group.items.length} 条</span>
+                      <span className="caption">
+                        接收范围：{assignedNames.length ? assignedNames.join('、') : '待指定责任人'}
+                      </span>
                     </div>
                     <div className="tasks-actions-row">
                       <button
@@ -1331,6 +1356,17 @@ function TaskFormModal({
           </div>
         ) : null}
       </div>
+
+      {allowMulti ? (
+        <div className="tasks-dispatch-scope" data-testid="task-dispatch-scope">
+          <strong>下发接收范围预览：</strong>
+          {selectedIds.length > 0
+            ? `将下发给 ${selectedIds.map((id) => assigneeById.get(id)?.name || id).join('、')}（共 ${selectedIds.length} 单）`
+            : '尚未指定接收人（仅可保存为草稿，不会下发）'}
+          {' · '}可见范围：{visibility === 'director_only' ? '仅总监可见' : '团队公开'}
+          {' · '}截止：{dueDate || '未设'}
+        </div>
+      ) : null}
     </ModalDialog>
   );
 }

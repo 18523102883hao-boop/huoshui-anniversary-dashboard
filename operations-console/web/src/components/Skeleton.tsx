@@ -38,7 +38,7 @@ export function SkeletonCards({ count = 4 }: { count?: number }) {
 export function EmptyState({ icon, title, description, action }: { icon?: ReactNode; title: string; description?: string; action?: ReactNode }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: '48px 24px', textAlign: 'center' }}>
-      <div style={{ width: 52, height: 52, borderRadius: 16, display: 'grid', placeItems: 'center', background: 'rgba(13, 33, 62, 0.85)', border: '1px solid var(--border-subtle)', color: 'var(--accent-blue)' }}>
+      <div className="empty-icon" style={{ width: 52, height: 52, borderRadius: 16, display: 'grid', placeItems: 'center', background: 'rgba(13, 33, 62, 0.85)', border: '1px solid var(--border-subtle)', color: 'var(--accent-blue)' }}>
         {icon}
       </div>
       <div className="h2" style={{ fontSize: 16 }}>{title}</div>

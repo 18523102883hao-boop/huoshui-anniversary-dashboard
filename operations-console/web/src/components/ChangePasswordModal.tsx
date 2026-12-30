@@ -57,7 +57,10 @@ export function ChangePasswordModal({ open, onClose, forced = false }: { open: b
         </>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="pw-form-stack" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="pw-policy-note">
+          密码规则：8~32 位，需同时包含英文字母与数字；修改后其他已登录设备将自动下线。
+        </div>
         <div>
           <label className="field-label" htmlFor="current-password">当前密码</label>
           <input id="current-password" className="input" type={visible ? 'text' : 'password'} value={currentPassword} onChange={(event) => setCurrent(event.target.value)} placeholder="请输入当前密码" autoComplete="current-password" />
@@ -75,7 +78,7 @@ export function ChangePasswordModal({ open, onClose, forced = false }: { open: b
           <label className="field-label" htmlFor="confirm-password">确认新密码</label>
           <input id="confirm-password" className="input" type={visible ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirm(event.target.value)} placeholder="请再次输入新密码" autoComplete="new-password" onKeyDown={(event) => { if (event.key === 'Enter') void submit(); }} />
         </div>
-        {error ? <div className="field-error" role="alert">{error}</div> : null}
+        {error ? <div className="field-error pw-error-box" role="alert">{error}</div> : null}
       </div>
     </ModalDialog>
   );

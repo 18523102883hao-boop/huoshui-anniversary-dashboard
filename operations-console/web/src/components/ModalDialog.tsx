@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useOpsUi } from '../context/OpsUiContext';
 
-/** 精致居中弹窗：圆角 22px + 环境阴影 + ESC / 点击遮罩关闭 */
+/** 精致居中弹窗：圆角 22px + 环境阴影 + ESC / 点击遮罩关闭；在 data-ops-ui="v1" 路由内挂载到受限容器并完整恢复滚动与焦点 */
 export function ModalDialog({ open, title, description, onClose, children, footer, width = 520, dismissible = true }: {
   open: boolean;
   title: string;
@@ -14,11 +15,32 @@ export function ModalDialog({ open, title, description, onClose, children, foote
   width?: number;
   dismissible?: boolean;
 }) {
+  const { portalRoot } = useOpsUi();
+  const previousActiveRef = useRef<HTMLElement | null>(null);
+  const savedScrollRef = useRef(0);
+  const savedOverflowRef = useRef('');
+
   useEffect(() => {
-    if (!open || !dismissible) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    if (!open) return undefined;
+    previousActiveRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    savedScrollRef.current = window.scrollY;
+    savedOverflowRef.current = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKey = (event: KeyboardEvent) => {
+      if (dismissible && event.key === 'Escape') onClose();
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = savedOverflowRef.current;
+      const prev = previousActiveRef.current;
+      const scrollTop = savedScrollRef.current;
+      requestAnimationFrame(() => {
+        if (prev && document.contains(prev)) prev.focus({ preventScroll: true });
+        window.scrollTo({ top: scrollTop, behavior: 'instant' as ScrollBehavior });
+      });
+    };
   }, [open, onClose, dismissible]);
 
   if (!open) return null;
@@ -43,6 +65,6 @@ export function ModalDialog({ open, title, description, onClose, children, foote
         {footer ? <div className="modal-footer">{footer}</div> : null}
       </div>
     </>,
-    document.body
+    portalRoot || document.body
   );
 }
