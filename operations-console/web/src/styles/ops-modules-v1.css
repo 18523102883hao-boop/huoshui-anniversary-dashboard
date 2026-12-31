@@ -1108,3 +1108,19 @@
     min-height: 42px;
   }
 }
+
+/* ==================== P2-5 任务盯办移动端触控热区：草稿折叠 / 分组按钮 >=44px ==================== */
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .tasks-draft-group-head .btn,
+  [data-ops-ui="v1"] .tasks-draft-group-head .tasks-btn-sm {
+    min-height: 44px;
+    min-width: 44px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  /* P2-5 CRM 一级三栏 Tab：统一 >=44px（覆盖 P1-1 末尾 42px 紧凑覆写） */
+  [data-ops-ui="v1"] .crm-tabs button {
+    min-height: 44px;
+  }
+}

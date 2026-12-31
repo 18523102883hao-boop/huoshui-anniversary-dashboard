@@ -767,3 +767,90 @@
   font-size: 12.5px;
   text-decoration: none;
 }
+
+/* ==================== P2-4 社媒管理手机端：电脑端工具徽标 + 主操作 + 备用管理副区 ==================== */
+[data-ops-ui="v1"] .social-tool-badge {
+  background: #EEF2F7;
+  border: 1px solid #C9D5E3;
+  color: #3B556E;
+  font-weight: 650;
+}
+
+[data-ops-ui="v1"] .social-mobile-primary-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+[data-ops-ui="v1"] .social-mobile-primary-actions .btn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+  text-decoration: none;
+  font-size: 14px;
+  gap: 6px;
+}
+
+[data-ops-ui="v1"] .social-mobile-backup {
+  margin-top: 2px;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  background: var(--ops-surface-sub);
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .social-mobile-backup-title {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .social-mobile-backup .social-form-block {
+  margin-bottom: 10px;
+}
+
+[data-ops-ui="v1"] .social-mobile-backup .social-status-caption {
+  margin-top: 6px;
+}
+
+[data-ops-ui="v1"] .social-mobile-backup .social-disconnect-guide {
+  margin-bottom: 12px;
+  background: var(--ops-surface);
+}
+
+[data-ops-ui="v1"] .social-mobile-backup .social-card-actions {
+  padding-top: 10px;
+  border-top: 1px solid var(--ops-border);
+}
+
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .social-mobile-notice {
+    margin-bottom: 12px;
+  }
+
+  [data-ops-ui="v1"] .social-mobile-primary-actions .btn {
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .social-card-actions .btn {
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .social-mobile-backup .social-card-actions .btn {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+
+  [data-ops-ui="v1"] .social-mobile-backup .input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .social-mobile-backup .social-disconnect-guide code {
+    font-size: 12px;
+  }
+}

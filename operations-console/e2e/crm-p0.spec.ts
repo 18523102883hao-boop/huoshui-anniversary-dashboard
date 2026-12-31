@@ -305,6 +305,26 @@ test('CRM P1·旧链接与权限：默认今日待办，?crmTab=today|overdue|mi
   await expect(page.getByTestId('crm-converted-banner')).toBeVisible();
   await expect(page.getByTestId('crm-report-link')).toHaveAttribute('href', '/assessment/report');
   await expect(page.getByTestId('crm-converted-banner')).toContainText('前往企微业绩上报');
+
+  // P2-2：成交后顶部横幅与详情横幅均提供「一键复制成交客户信息」，格式固定且不泄露无权限字段
+  const topCopyBtn = page.locator('[data-testid="crm-converted-report-banner"] [data-testid="crm-copy-convert-info"]');
+  const detailCopyBtn = page.locator('[data-testid="crm-converted-banner"] [data-testid="crm-copy-convert-info"]');
+  await expect(topCopyBtn).toBeVisible();
+  await expect(topCopyBtn).toContainText('一键复制成交客户信息');
+  await expect(detailCopyBtn).toBeVisible();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await detailCopyBtn.click();
+  await expect(page.locator('.toast').last()).toContainText('已复制成交信息，可直接粘贴到业绩上报备注栏');
+  const detailClip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(detailClip).toMatch(/^客户：.+｜已购：.+｜备注：CRM P1 合成成交：亲子年卡$/);
+  expect(detailClip).not.toMatch(/\d{11}/);
+  if (isMobile) {
+    // 手机端详情为页内流式渲染，顶部横幅与详情横幅同时可点；桌面端详情在抽屉中，顶部横幅被抽屉遮挡不强行点击
+    await topCopyBtn.click();
+    await expect(page.locator('.toast').last()).toContainText('已复制成交信息，可直接粘贴到业绩上报备注栏');
+    const topClip = await page.evaluate(() => navigator.clipboard.readText());
+    expect(topClip).toBe(detailClip);
+  }
   await expectNoHorizontalOverflow(page);
   await shot(page, `crm-p1-${suffix}-after-convert`);
 });

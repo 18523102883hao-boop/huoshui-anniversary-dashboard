@@ -70,6 +70,20 @@ function dayText(iso?: string | null): string {
 function errorText(error: unknown, fallback: string): string {
   return error instanceof ApiError ? (error.message || fallback) : fallback;
 }
+/** P2-2：成交客户信息复制文案（仅客户名 / 已购票型 / 成交备注，不额外泄露无权限字段） */
+function convertCopyText(name?: string | null, tickets?: string | null, note?: string | null): string {
+  return `客户：${String(name || '—').trim() || '—'}｜已购：${String(tickets || '—').trim() || '—'}｜备注：${String(note || '—').trim() || '—'}`;
+}
+/** 从详情日志取最近一次「标记成交」的备注（服务端 convert 日志 detail.note / reason） */
+function convertNoteFromLogs(logs?: Record<string, unknown>[]): string {
+  if (!Array.isArray(logs)) return '';
+  const log = logs.find((item) => item && item.action === 'convert');
+  if (!log) return '';
+  const detail = log.detail && typeof log.detail === 'object' ? log.detail as Record<string, unknown> : null;
+  const note = detail && typeof detail.note === 'string' ? detail.note : '';
+  if (note.trim()) return note.trim();
+  return typeof log.reason === 'string' ? log.reason.trim() : '';
+}
 function isOwnedLead(lead: CrmPoolLeadDetail['lead']): lead is CrmPoolLeadOwned {
   return (lead as CrmPoolLeadOwned).phone !== undefined;
 }
@@ -185,11 +199,13 @@ interface LeadDetailProps {
   onDirtyChange?: (dirty: boolean) => void;
   onSavedAndNext?: () => void;
   onFollowupLogged?: (leadId: string, summary: RecentSummary) => void;
+  /** P2-2：本次会话内存中最近一次标记成交的备注（详情日志缺失时兜底） */
+  recentConvertNote?: string;
 }
 
 function LeadDetail({
   detail, data, busy, setSheet, onBack, onReload, toast, variant, isMobile, readOnly = false,
-  sheetMode, setSheetMode, onDirtyChange, onSavedAndNext, onFollowupLogged
+  sheetMode, setSheetMode, onDirtyChange, onSavedAndNext, onFollowupLogged, recentConvertNote = ''
 }: LeadDetailProps) {
   const lead = detail.lead;
   const owned = isOwnedLead(lead) ? lead : null;
@@ -344,6 +360,15 @@ function LeadDetail({
     if (!owned) return;
     const ok = await copyText(owned.phone);
     toast(ok ? '已复制手机号，请切回企业微信添加好友' : '复制失败，请长按手机号手动复制', ok ? 'success' : 'error');
+  }
+
+  /** P2-2：已成交客户详情横幅 → 一键复制成交客户信息（当前客户真实姓名 / 票型 / 成交备注） */
+  async function handleCopyConverted() {
+    if (!owned) return;
+    const note = convertNoteFromLogs(detail.logs) || recentConvertNote || '';
+    const text = convertCopyText(owned.name, (owned.ticket_types || []).join(' / '), note);
+    const ok = await copyText(text);
+    toast(ok ? '已复制成交信息，可直接粘贴到业绩上报备注栏' : `复制失败，请长按手动复制：${text}`, ok ? 'success' : 'error');
   }
 
   function startDial() {
@@ -736,9 +761,12 @@ function LeadDetail({
         </div>
       ) : null}
       {owned?.pool_status === 'converted' ? (
-        <div className="crm-banner crm-banner-ok" data-testid="crm-converted-banner">
+        <div className="crm-banner crm-banner-ok crm-converted-banner" data-testid="crm-converted-banner">
           <CheckCircle2 size={16} />
           <span>该客户已标记成交：不占在库名额、不再参与自动回收，历史跟进完整保留。<a className="crm-inline-link" href="/assessment/report" data-testid="crm-report-link">前往企微业绩上报 ›</a></span>
+          <button type="button" className="btn btn-secondary crm-btn crm-btn-sm crm-convert-copy-btn" data-testid="crm-copy-convert-info" onClick={() => void handleCopyConverted()}>
+            <Copy size={14} />一键复制成交客户信息
+          </button>
         </div>
       ) : null}
 
@@ -844,6 +872,8 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const [sheet, setSheet] = useState<SheetState>(null);
   const [sheetError, setSheetError] = useState('');
   const [convertedNotice, setConvertedNotice] = useState(false);
+  // P2-2：最近一次标记成交时缓存在内存的客户名 / 票型 / 成交备注（仅供顶部横幅一键复制，不落库）
+  const [lastConverted, setLastConverted] = useState<{ leadId: string; name: string; tickets: string; note: string } | null>(null);
   const [followupCache, setFollowupCache] = useState<Record<string, RecentSummary>>({});
   const [poolItems, setPoolItems] = useState<CrmPoolLeadPoolItem[]>(data.pool);
   const [poolPaging, setPoolPaging] = useState(data.poolPaging);
@@ -1150,12 +1180,32 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
     } catch (error) { setSheetError(errorText(error, '停联操作失败，请稍后重试')); }
     finally { setBusy(false); }
   }
+  function leadConvertSummary(leadId: string): { name: string; tickets: string } {
+    const fromDetail = detail && detail.lead.id === leadId ? detail.lead : null;
+    const ownedLead = fromDetail && isOwnedLead(fromDetail)
+      ? fromDetail
+      : [...data.myLeads, ...(data.myHistory || [])].find((item) => item.id === leadId) || null;
+    const name = ownedLead
+      ? ownedLead.name
+      : (fromDetail?.name_masked || data.pool.find((item) => item.id === leadId)?.name_masked || '—');
+    const tickets = ownedLead ? (ownedLead.ticket_types || []).join(' / ') : '';
+    return { name, tickets };
+  }
+
+  async function handleCopyLastConverted() {
+    const text = convertCopyText(lastConverted?.name || '', lastConverted?.tickets || '', lastConverted?.note || '');
+    const ok = await copyText(text);
+    toast(ok ? '已复制成交信息，可直接粘贴到业绩上报备注栏' : `复制失败，请长按手动复制：${text}`, ok ? 'success' : 'error');
+  }
+
   async function confirmConvert(sheetState: Extract<SheetState, { type: 'convert' }>) {
     if (busy) return;
     setBusy(true);
     setSheetError('');
     try {
       await crmPoolApi.convertLead(sheetState.leadId, sheetState.note);
+      const summary = leadConvertSummary(sheetState.leadId);
+      setLastConverted({ leadId: sheetState.leadId, name: summary.name, tickets: summary.tickets, note: String(sheetState.note || '').trim() });
       setSheet(null);
       setSheetError('');
       setConvertedNotice(true);
@@ -1579,6 +1629,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
         onDirtyChange={handleDirtyChange}
         onSavedAndNext={handleSavedAndNext}
         onFollowupLogged={rememberSummary}
+        recentConvertNote={lastConverted && lastConverted.leadId === detail.lead.id ? lastConverted.note : ''}
       />
     );
   }
@@ -1610,9 +1661,12 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
       ) : null}
 
       {convertedNotice ? (
-        <div className="crm-banner crm-banner-ok" data-testid="crm-converted-report-banner">
+        <div className="crm-banner crm-banner-ok crm-converted-banner" data-testid="crm-converted-report-banner">
           <CheckCircle2 size={16} />
           <span>已标记成交。请前往企微完成业绩上报：<a className="crm-inline-link" href="/assessment/report">前往企微业绩上报 ›</a></span>
+          <button type="button" className="btn btn-secondary crm-btn crm-btn-sm crm-convert-copy-btn" data-testid="crm-copy-convert-info" onClick={() => void handleCopyLastConverted()}>
+            <Copy size={14} />一键复制成交客户信息
+          </button>
           <button type="button" className="crm-link-btn" aria-label="关闭成交提示" onClick={() => setConvertedNotice(false)}>关闭</button>
         </div>
       ) : null}
@@ -1804,7 +1858,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
         setCommitResult(next);
         setReport(next.report);
         setRollbackResult(null);
-        toast(next.idempotent ? '批次已导入过：重复提交 0 新增（幂等）' : `批次导入完成：新增主档 ${next.insertedLeads}、订单 ${next.insertedOrders}，对账${next.reconcile.ok ? '通过' : '异常'}`, next.reconcile.ok ? 'success' : 'error');
+        toast(next.idempotent ? '该批次此前已导入，重复提交新增 0 条' : `批次导入完成：新增客户主档 ${next.insertedLeads}、订单 ${next.insertedOrders}，对账${next.reconcile.ok ? '通过' : '异常'}`, next.reconcile.ok ? 'success' : 'error');
         await refreshAll();
       }
     } catch (requestError) {
@@ -1822,7 +1876,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
     try {
       const next = await crmPoolApi.importRollback(batchId);
       setRollbackResult(next);
-      toast(next.alreadyRolledBack ? '该批次已回滚过（幂等，0 变化）' : `已回滚批次：删除主档 ${next.removedLeads}、订单 ${next.removedOrders}，对账${next.reconcile.ok ? '通过' : '异常'}`, 'success');
+      toast(next.alreadyRolledBack ? '该批次此前已回滚，本次无变化' : `已回滚批次：删除客户主档 ${next.removedLeads}、订单 ${next.removedOrders}，对账${next.reconcile.ok ? '通过' : '异常'}`, 'success');
       await refreshAll();
     } catch (requestError) {
       setImportError(errorText(requestError, '批次回滚失败（批次内客户已被领取/跟进时不可回滚）'));
@@ -1914,7 +1968,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
             <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-admin-recycle" disabled={busy === 'recycle'} onClick={() => void runRecycle()}><RotateCcw size={14} />{busy === 'recycle' ? '执行中…' : '执行自动回收'}</button>
           </div>
         </div>
-        <div className="crm-section-title"><h3>当前在库转化</h3><span>24h 首跟达标按严格 &lt; 24h 统计；恰好 24h 视为逾期可回收</span></div>
+        <div className="crm-section-title"><h3>当前在库转化</h3><span>领取后 24 小时内完成首次跟进计为达标；满 24 小时未首跟将进入逾期可回收</span></div>
         <div className="crm-funnel" aria-label="当前在库转化漏斗" data-testid="crm-funnel-current">
           <div><span>当前在库</span><strong>{funnel.current_cycle.held}</strong></div>
           <i>›</i>
@@ -1928,7 +1982,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
           <i>·</i>
           <div><span>逾期未跟（当前在库）</span><strong>{funnel.current_cycle.overdue}</strong></div>
         </div>
-        <div className="crm-section-title"><h3>累计流转（历史日志与跟进记录）</h3><span>与当前在库指标分开统计，不混用分母</span></div>
+        <div className="crm-section-title"><h3>累计流转（历史记录与跟进记录）</h3><span>按历史流转记录累计统计，与上方当前在库人数分开计算</span></div>
         <div className="crm-funnel crm-funnel-cumulative" aria-label="累计流转指标" data-testid="crm-funnel-cumulative">
           <div><span>累计领取</span><strong>{funnel.cumulative.claimed_total}</strong></div>
           <i>·</i>
@@ -1955,7 +2009,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
         </div>
         <div className="crm-btn-row">
           <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-import-precheck" disabled={Boolean(importBusy)} onClick={() => void runImport('precheck')}>{importBusy === 'precheck' ? '预检中…' : '① 合成批次预检'}</button>
-          <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-import-commit" disabled={Boolean(importBusy)} onClick={() => void runImport('commit')}>{importBusy === 'commit' ? '导入中…' : '② 幂等导入并对账'}</button>
+          <button type="button" className="btn btn-primary crm-btn crm-btn-sm" data-testid="crm-import-commit" disabled={Boolean(importBusy)} onClick={() => void runImport('commit')}>{importBusy === 'commit' ? '导入中…' : '② 导入合成批次并对账'}</button>
           <button type="button" className="btn btn-danger-ghost crm-btn crm-btn-sm" data-testid="crm-import-rollback" disabled={Boolean(importBusy)} onClick={() => void runRollback()}>{importBusy === 'rollback' ? '回滚中…' : '③ 按批次一键回滚'}</button>
         </div>
         {importError ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-import-error"><AlertTriangle size={15} /><span>{importError}</span></div> : null}
@@ -1976,7 +2030,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
               </table>
             </div>
           </div>
-        ) : <p className="crm-muted">点击「合成批次预检」查看 689 行合成报表的过滤/合并预检报告；点击「幂等导入并对账」写入合成数据；点击「按批次一键回滚」仅删除未领取、未跟进的批次数据。</p>}
+        ) : <p className="crm-muted">点击「合成批次预检」查看 689 行合成报表的过滤/合并预检报告；点击「导入合成批次并对账」写入合成数据；点击「按批次一键回滚」仅删除未领取、未跟进的批次数据。</p>}
         {commitResult ? (
           <div className={`crm-banner ${commitResult.reconcile.ok ? 'crm-banner-ok' : 'crm-banner-danger'}`} data-testid="crm-import-reconcile">
             <CheckCircle2 size={15} />
@@ -1989,7 +2043,7 @@ function AdminPanel({ data, toast, onChanged, syntheticOnly }: { data: CrmPoolBo
         {rollbackResult ? (
           <div className={`crm-banner ${rollbackResult.reconcile.ok ? 'crm-banner-ok' : 'crm-banner-danger'}`} data-testid="crm-import-rollback-result">
             <RotateCcw size={15} />
-            <span>{rollbackResult.alreadyRolledBack ? '该批次已回滚过（幂等，0 变化）。' : `已回滚：删除主档 ${rollbackResult.removedLeads}、订单 ${rollbackResult.removedOrders}。`} 回滚前 {rollbackResult.before.leads}/{rollbackResult.before.orders} → 回滚后 {rollbackResult.after.leads}/{rollbackResult.after.orders}；对账{rollbackResult.reconcile.ok ? '通过' : '异常'}。</span>
+            <span>{rollbackResult.alreadyRolledBack ? '该批次此前已回滚，本次无变化。' : `已回滚：删除客户主档 ${rollbackResult.removedLeads}、订单 ${rollbackResult.removedOrders}。`} 回滚前 {rollbackResult.before.leads}/{rollbackResult.before.orders} → 回滚后 {rollbackResult.after.leads}/{rollbackResult.after.orders}；对账{rollbackResult.reconcile.ok ? '通过' : '异常'}。</span>
           </div>
         ) : null}
       </section>

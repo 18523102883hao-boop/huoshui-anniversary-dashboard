@@ -197,6 +197,10 @@ test('新媒体·市场部：收藏默认私有 → AI拆解（白名单+模板�
   await expect(page.getByTestId('topic-visibility-filter')).toBeVisible();
   const card = page.locator('article.mkt-item-card', { hasText: title });
   await expect(card).toBeVisible();
+  // P2-3：桌面端（>=768px）详情与点评默认展开、单行手机摘要行隐藏
+  expect(await card.locator('details.mkt-topic-more').evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  await expect(card.getByTestId('mkt-topic-summary')).toBeHidden();
+  await expect(card.locator('.mkt-meta-grid')).toBeVisible();
   await expect(card.getByText('私有 · 仅本人与张浩可见')).toBeVisible();
   await expect(card.getByTestId('topic-share-btn')).toHaveText(/分享到团队选题/);
   // 市场部可编辑 + 白名单 AI 拆解按钮可见
@@ -345,4 +349,74 @@ test('手机端·首页与新媒体：经理默认本部、张浩切部门、私
   } finally {
     await page.request.post('/assessment/api/auth/logout');
   }
+});
+
+test('手机端·营销增长 P2-3：工作台闭环引导条 + 参考区默认收起 + 选题卡精简折叠（高度 <= 320px，核心元素直接可见）', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '手机端专项在 mobile 项目执行');
+  await loginUi(page, '13800000000', '000000');
+
+  // 1. 工作台：闭环 4 步引导条（细框纯文字）+ 底部两张参考大卡收进默认折叠
+  await page.goto('/assessment/marketing?tab=workbench');
+  const guide = page.getByTestId('mkt-workflow-guide');
+  await expect(guide).toBeVisible();
+  const guideText = await guide.innerText();
+  for (const piece of ['①', '同步我的收藏', '②', 'AI 拆解可拍脚本', '③', '分享团队选题', '④', '宣传任务验收', '→']) {
+    expect(guideText, `闭环引导条应包含 ${piece}`).toContain(piece);
+  }
+  const ref = page.locator('details.mkt-workbench-ref');
+  await expect(ref).toHaveCount(1);
+  expect(await ref.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+  await expect(ref.locator('summary')).toHaveText('门禁规则与麦田发布台（点击展开）');
+  const refSummaryBox = await ref.locator('summary').boundingBox();
+  expect(refSummaryBox!.height, '参考区 summary 触控高度 >= 44px').toBeGreaterThanOrEqual(44);
+  await expect(ref.getByText('低粉高赞硬门禁')).toBeHidden();
+  await expectNoHorizontalOverflow(page);
+  await shot(page, 'marketing-p2-workbench-mobile-390');
+  await ref.locator('summary').click();
+  expect(await ref.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  await expect(ref.getByText('低粉高赞硬门禁')).toBeVisible();
+  await expect(ref.getByText('发布闭环 · 麦田发布台')).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+
+  // 2. 选题库：手机端默认折叠详情，核心徽标 / 操作按钮直接可见，卡片高度 <= 320px
+  await page.goto('/assessment/marketing?tab=topics');
+  await expect(page.getByTestId('topic-visibility-filter')).toBeVisible();
+  const firstCard = page.locator('article.mkt-item-card').first();
+  await expect(firstCard).toBeVisible();
+  const more = firstCard.locator('details.mkt-topic-more');
+  await expect(more).toHaveCount(1);
+  expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+  await expect(more.locator('summary')).toHaveText('展开详情与点评');
+  await expect(firstCard.locator('h3')).toBeVisible();
+  await expect(firstCard.locator('.mkt-item-title .mkt-badges').first()).toBeVisible();
+  await expect(firstCard.getByTestId('mkt-topic-summary')).toBeVisible();
+  const summaryText = await firstCard.getByTestId('mkt-topic-summary').innerText();
+  expect(summaryText).toMatch(/^.* · .* · 粉 .+ · 赞 .+ · .+$/);
+  await expect(firstCard.locator('.mkt-item-actions')).toBeVisible();
+  await expect(firstCard.getByTestId('topic-share-btn')).toBeVisible();
+  await expect(firstCard.getByTestId('topic-assign-btn')).toBeVisible();
+  await expect(firstCard.getByTestId('ai-breakdown-btn')).toBeVisible();
+  await expect(firstCard.locator('.mkt-meta-grid')).toBeHidden();
+  await expect(firstCard.locator('.mkt-comments')).toBeHidden();
+  const summaryBox = await more.locator('summary').boundingBox();
+  expect(summaryBox!.height, '选题卡折叠 summary 触控高度 >= 44px').toBeGreaterThanOrEqual(44);
+  for (const btn of await firstCard.locator('.mkt-item-actions .btn').all()) {
+    const box = await btn.boundingBox();
+    expect(box!.height, '选题卡操作按钮高度 >= 44px').toBeGreaterThanOrEqual(44);
+  }
+  const cardBox = await firstCard.boundingBox();
+  expect(cardBox!.height, `手机端选题卡高度 ${cardBox!.height} 应 <= 320px`).toBeLessThanOrEqual(320);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, 'marketing-p2-topics-mobile-390');
+
+  // 展开详情与点评：8 格元信息 / 来源 / 拆解要点与新输入框可见
+  await more.locator('summary').click();
+  expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  await expect(firstCard.locator('.mkt-meta-grid')).toBeVisible();
+  await expect(firstCard.locator('.mkt-notes')).toBeVisible();
+  await expect(firstCard.locator('.mkt-comments')).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await more.locator('summary').click();
+  expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+  await page.request.post('/assessment/api/auth/logout');
 });
