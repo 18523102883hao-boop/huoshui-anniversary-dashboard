@@ -917,6 +917,9 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
   const boundBadge = (
     <span className="mkt-douyin-badge is-bound"><CheckCircle2 size={13} />已绑定{status?.autoRenewable ? ' · 短令牌已到期，点击同步将自动续期' : boundExpiry ? ` · 有效期至 ${boundExpiry}` : ''}</span>
   );
+  const compactBoundBadge = (
+    <span className="mkt-douyin-badge is-bound"><CheckCircle2 size={13} />已绑定{status?.autoRenewable ? ' · 需同步续期' : boundExpiry ? ` · 有效期至 ${boundExpiry.slice(0, 10)}` : ''}</span>
+  );
   const syncButton = (
     <button type="button" className="btn btn-primary mkt-btn-sm mkt-douyin-sync-btn" disabled={syncing} onClick={() => void syncFavorites()} data-testid="douyin-sync-btn">
       <RefreshCw size={14} className={syncing ? 'spin' : undefined} />{syncing ? '正在同步收藏…' : '同步我的抖音收藏'}
@@ -934,7 +937,7 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
             <div className="mkt-douyin-compact-title">
               <span className="mkt-douyin-icon"><QrCode size={15} /></span>
               <strong>我的抖音收藏</strong>
-              {boundBadge}
+              {compactBoundBadge}
             </div>
             <div className="mkt-douyin-actions">
               {syncButton}
