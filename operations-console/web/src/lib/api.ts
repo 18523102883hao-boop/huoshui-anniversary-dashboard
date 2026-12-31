@@ -28,6 +28,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     response = await fetch(apiUrl(path), {
       method,
       credentials: 'same-origin',
+      // P0-1：GET 一律 no-store，防止长驻标签页/回前台命中旧缓存（沿用既有签名与错误透传逻辑）
+      ...(method === 'GET' ? { cache: 'no-store' as RequestCache } : {}),
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       ...(signal ? { signal } : {})

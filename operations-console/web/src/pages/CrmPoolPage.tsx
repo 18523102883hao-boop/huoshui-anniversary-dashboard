@@ -849,10 +849,10 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
               </div>
               <div className="crm-section-title">
                 <h3>可领取公海客户（<span data-testid="crm-pool-total">{poolPaging.total}</span>）</h3>
-                <span>来源：抖音单次票按手机号合并订单 · 每页 {poolPaging.pageSize} 位</span>
+                <span>共 {poolPaging.total} 位 · 按手机号去重 · 每页 {poolPaging.pageSize} 位</span>
               </div>
               {poolError ? <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-pool-error"><AlertTriangle size={15} /><span>{poolError}</span></div> : null}
-              {poolLoading ? <div className="card crm-empty">正在加载公海客户…</div> : poolItems.length === 0 ? <div className="card crm-empty">公海暂无符合条件的客户。{data.actor.canImport ? '可在「管理看板 → 模拟批次导入」导入合成数据。' : ''}</div> : (
+              {poolLoading ? <div className="card crm-empty">正在加载公海客户…</div> : poolItems.length === 0 ? <div className="card crm-empty">公海暂无符合条件的客户。{data.actor.canImport && data.dialPolicy?.syntheticOnly ? '可在「管理看板 → 模拟批次导入」导入合成数据。' : ''}</div> : (
                 <div className="crm-list" data-testid="crm-pool-list">
                   {poolItems.map((item) => {
                     const blockReason = item.claim_block_reason || '';
@@ -1009,7 +1009,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
 
 /* ------------------------------ 管理看板 ------------------------------ */
 
-function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => void }) {
+function AdminPanel({ toast, onChanged, syntheticOnly }: { toast: ToastFn; onChanged: () => void; syntheticOnly: boolean }) {
   const [overview, setOverview] = useState<CrmPoolAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -1190,7 +1190,7 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
         <p className="crm-muted">自动回收幂等：领取 24 小时未首次跟进或连续 7 天无新跟进自动回池，记录回收日志、保留历史、触发 3 天全局冷却与原领取人 7 天限制。当前门店时间 {overview.today} · 生成于 {formatDateTime(overview.generated_at)}。</p>
       </section>
 
-      {overview.actor.canImport ? (
+      {overview.actor.canImport && syntheticOnly ? (
       <section className="card crm-admin-section" data-testid="crm-import-panel">
         <div className="crm-card-head">
           <h2>模拟批次导入（100% 合成夹具，不读取真实 Excel）</h2>
@@ -1299,7 +1299,7 @@ function AdminPanel({ toast, onChanged }: { toast: ToastFn; onChanged: () => voi
         )}
       </section>
 
-      {overview.actor.canImport ? (
+      {overview.actor.canImport && syntheticOnly ? (
       <section className="card crm-admin-section" data-testid="crm-import-audit">
         <div className="crm-card-head"><h2>批次审计记录（{overview.batches.length}）</h2><span className="crm-muted">导入 / 回滚均写入流转审计日志（仅总监可查看批次管理明细）</span></div>
         {overview.batches.length === 0 ? <div className="crm-empty">暂无批次导入记录。</div> : (
@@ -1360,6 +1360,20 @@ export default function CrmPoolPage() {
 
   useEffect(() => { void refresh(); }, [refresh, refreshToken]);
 
+  // P0-1：跨午夜回前台自动重算上海自然日，若与当前数据门店今日不一致则触发刷新（避免长驻标签停留在昨日）
+  const today = data?.today;
+  useEffect(() => {
+    const shanghaiToday = () => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date());
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (shanghaiToday() !== today) setRefreshToken((value) => value + 1);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [today]);
+
   const canManage = Boolean(data?.actor.canManage);
   if (loading && !data) {
     return (
@@ -1381,11 +1395,18 @@ export default function CrmPoolPage() {
     );
   }
 
+  const syntheticOnly = data.dialPolicy?.syntheticOnly === true;
+
   return (
     <div className="crm-pool-page" data-testid="crm-pool-page">
       <PageHeader
         title={CRM_MENU_LABEL}
-        subtitle={<span>{CRM_WECOM_TITLE} · 统一工作台：默认「今日待跟进」，可查「逾期」与「我的客户」；「{CRM_POOL_ENTRY_LABEL}」为内部入口 · 管理看板 · <span className="crm-muted">仅合成数据试点</span></span>}
+        subtitle={syntheticOnly ? (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{CRM_WECOM_TITLE}</span>
+            <span className="crm-badge crm-badge-warn" data-testid="crm-synthetic-mode-badge">测试模式</span>
+          </span>
+        ) : undefined}
         actions={canManage ? (
           <div className="crm-scope-switch" role="tablist" aria-label="视图切换">
             <button type="button" role="tab" aria-selected={!adminMode} data-testid="crm-switch-employee" className={!adminMode ? 'is-active' : ''} onClick={() => setAdminMode(false)}><Users size={14} />统一工作台</button>
@@ -1394,7 +1415,7 @@ export default function CrmPoolPage() {
         ) : <span className="crm-badge crm-badge-info">{data.actor.roleLabel} · {data.actor.name}</span>}
       />
       {adminMode && canManage ? (
-        <AdminPanel toast={toast} onChanged={() => setRefreshToken((v) => v + 1)} />
+        <AdminPanel toast={toast} onChanged={() => setRefreshToken((v) => v + 1)} syntheticOnly={syntheticOnly} />
       ) : (
         <div className="crm-app-shell">
           <div className="crm-employee-head">
