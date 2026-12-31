@@ -899,3 +899,97 @@ textarea::placeholder {
 [hidden] {
   display: none !important;
 }
+
+/* ==========================================================================
+ * P0-4：企微 H5 匿名登录卡品牌头与轻量出口（B+ 四边等宽 1px 细边框，无左侧粗竖条）
+ * 仅视觉层：report.js 与全部既有 DOM id / 表单属性保持零改动。
+ * ========================================================================== */
+#loginCard.report-login-card {
+  padding: 22px 18px 18px;
+  border: 1px solid var(--r-border);
+  border-radius: var(--r-radius-card);
+  background: var(--r-surface);
+}
+
+.report-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 2px 0 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--r-border);
+}
+
+.report-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--r-accent-border);
+  background: var(--r-accent-soft);
+  color: var(--r-accent);
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-brand-title {
+  margin: 4px 0 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--r-text);
+  line-height: 1.3;
+}
+
+.report-brand-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--r-text-sec);
+  line-height: 1.55;
+}
+
+#loginCard #loginForm .field {
+  text-align: left;
+}
+
+.report-login-exit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 12px;
+  border-radius: var(--r-radius-ctrl);
+  border: 1px solid transparent;
+  color: var(--r-accent);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .report-login-exit:hover {
+    background: var(--r-accent-soft);
+    border-color: var(--r-accent-border);
+  }
+}
+
+.report-login-exit:focus-visible {
+  outline: 2px solid var(--r-accent);
+  outline-offset: 2px;
+}
+
+/* 状态 / 无权提示可读性：加深文字对比度并确保长文案安全换行 */
+.status {
+  word-break: break-word;
+}
+
+#status:not(:empty) {
+  color: #163A63;
+  font-weight: 600;
+}
