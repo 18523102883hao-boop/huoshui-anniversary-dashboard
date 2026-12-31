@@ -1223,6 +1223,10 @@ export interface CrmPoolFollowup {
 }
 
 export interface CrmPoolLeadOwned {
+  last_followup_note?: string;
+  last_followup_result?: string;
+  last_followup_result_label?: string;
+  last_followup_kind?: string;
   id: string;
   pool_status: CrmPoolStatus;
   pool_status_label: string;

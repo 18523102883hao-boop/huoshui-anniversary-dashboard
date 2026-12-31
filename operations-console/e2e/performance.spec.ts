@@ -390,13 +390,17 @@ test('社媒桌面全宽内嵌、刷新、切换账号、离线提示、非法�
     };
   });
 
+  const consoleErrors: string[] = [];
   await login(page, ACCOUNTS.admin);
+  page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   await gotoDesktopTab(page, '社媒管理');
   await expect(page).toHaveURL(/\/assessment\/social-media$/);
-  await expect(page.getByText('本机服务 · 状态未知')).toBeVisible();
+  await expect(page.getByText('本机服务 · 未配置')).toBeVisible();
   await expect(page.locator('iframe[title="社媒管理（麦田）"]')).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
-  await shot(page, '11b-admin-social-media');
+  await shot(page, 'social_desktop_1440');
+  expect(probes).toHaveLength(0);
+  expect(consoleErrors).toHaveLength(0);
 
   const openBtn = page.getByRole('button', { name: '新标签打开' });
   await expect(openBtn).toBeDisabled();
@@ -514,7 +518,9 @@ test('社媒手机端（390×844）不渲染本机 iframe、显示引导提示�
     };
   });
 
+  const consoleErrors: string[] = [];
   await login(page, ACCOUNTS.admin);
+  page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   await page.goto(PUBLIC + '/social-media');
   await expect(page).toHaveURL(/\/assessment\/social-media$/);
   await expect(page.getByText('麦田社媒服务运行在电脑本机（127.0.0.1:8787），请在电脑端 Chrome 查看页内大屏')).toBeVisible();
@@ -551,13 +557,13 @@ test('社媒手机端（390×844）不渲染本机 iframe、显示引导提示�
   await expect(page.locator('iframe[title="社媒管理（麦田）"]')).toHaveCount(0);
   await expect(openBtn).toBeEnabled();
   await expectNoHorizontalOverflow(page);
-  await shot(page, '22-mobile-social-media');
+  await shot(page, 'social_mobile_390');
 
   await openBtn.click();
   expect(await page.evaluate(() => Reflect.get(window, '__socialOpen'))).toEqual([first, '_blank', 'noopener,noreferrer']);
 
   await page.getByRole('button', { name: '清除链接' }).click();
   await expect(openBtn).toBeDisabled();
-  expect(probes.length).toBeGreaterThan(0);
-  expect(probes.every((url) => url === 'http://127.0.0.1:8787/')).toBe(true);
+  expect(probes).toHaveLength(0);
+  expect(consoleErrors).toHaveLength(0);
 });

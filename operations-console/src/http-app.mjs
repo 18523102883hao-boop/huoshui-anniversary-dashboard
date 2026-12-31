@@ -34,7 +34,7 @@ import {
 import { createCrmPoolMemoryStore } from './crm-pool-store.mjs';
 import {
   CRM_POOL_LIMIT, CRM_MAX_BATCH_ROWS, CRM_BATCH_ID_PATTERN, CRM_POOL_ERRORS, CRM_RETURN_REASONS, CRM_STOP_REASONS,
-  CRM_INTENT_LABELS, CRM_FOLLOWUP_RESULT_LABELS, CRM_POOL_STATUS_LABELS,
+  CRM_INTENT_LABELS, CRM_FOLLOWUP_RESULTS, CRM_FOLLOWUP_RESULT_LABELS, CRM_POOL_STATUS_LABELS,
   crmPoolError, overdueKindOf, ownerOverdueStats, countClaimedForOwner, toPoolLeadDto, toOwnedLeadDto, toFollowupDto,
   validateFollowupPayload, validateReturnReason, validateStopReason, validateTransferPayload,
   buildCrmPoolOverview, processImportRows, buildSyntheticImportFixture, toMs, isoFromMs,
@@ -2951,7 +2951,7 @@ export function createHandler({ store, initError = null, config = {} }) {
         returnReasons: [...CRM_RETURN_REASONS],
         stopReasons: [...CRM_STOP_REASONS],
         intentLevels: Object.entries(CRM_INTENT_LABELS).map(([value, label]) => ({ value, label })),
-        followupResults: Object.entries(CRM_FOLLOWUP_RESULT_LABELS).map(([value, label]) => ({ value, label })),
+        followupResults: CRM_FOLLOWUP_RESULTS.map((value) => ({ value, label: CRM_FOLLOWUP_RESULT_LABELS[value] })),
         poolStatusLabels: { ...CRM_POOL_STATUS_LABELS }
       }
     };
@@ -3723,7 +3723,8 @@ export function createHandler({ store, initError = null, config = {} }) {
             const followupId = `cpf_${randomUUID().replaceAll('-', '')}`;
             const result = await crmPoolStore.createFollowup({ id: followupId, leadId, actorId: actor.id, actorName: actor.name, ...validated, now: nowIso });
             return ok(response, crmWriteAck('followup', leadId, {
-              followupId: result.followup?.id || followupId, kind: result.followup?.kind || 'followup'
+              followupId: result.followup?.id || followupId, kind: result.followup?.kind || 'followup',
+              lead: { updated_at: result.lead?.updated_at || null }
             }));
           }
           if (actionPath === 'appointment' && method === 'POST') {
@@ -3734,7 +3735,8 @@ export function createHandler({ store, initError = null, config = {} }) {
             const followupId = `cpf_${randomUUID().replaceAll('-', '')}`;
             const result = await crmPoolStore.createFollowup({ id: followupId, leadId, actorId: actor.id, actorName: actor.name, ...validated, now: nowIso });
             return ok(response, crmWriteAck('appointment', leadId, {
-              followupId: result.followup?.id || followupId, kind: 'appointment'
+              followupId: result.followup?.id || followupId, kind: 'appointment',
+              lead: { updated_at: result.lead?.updated_at || null }
             }));
           }
           if (actionPath === 'return' && method === 'POST') {

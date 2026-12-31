@@ -194,10 +194,10 @@ export const crmPoolApi = {
     );
   },
   claim: (id: string) => api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/claim`, {}),
-  followup: (id: string, payload: Record<string, unknown>) =>
-    api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/followups`, payload),
-  appointment: (id: string, payload: Record<string, unknown>) =>
-    api.post<import('./types').CrmPoolLeadDetail & { followup: import('./types').CrmPoolFollowup }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/appointment`, payload),
+  followup: (id: string, payload: Record<string, unknown> & { expectedUpdatedAt?: string | null }) =>
+    api.post<{ lead: { updated_at: string | null }; followupId: string; kind: 'followup' | 'appointment' }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/followups`, payload),
+  appointment: (id: string, payload: Record<string, unknown> & { expectedUpdatedAt?: string | null }) =>
+    api.post<{ lead: { updated_at: string | null }; followupId: string; kind: 'followup' | 'appointment' }>(`/api/crm-pool/leads/${encodeURIComponent(id)}/appointment`, payload),
   returnLead: (id: string, reason: string) =>
     api.post<import('./types').CrmPoolLeadDetail>(`/api/crm-pool/leads/${encodeURIComponent(id)}/return`, { reason }),
   stopLead: (id: string, reason: string) =>
