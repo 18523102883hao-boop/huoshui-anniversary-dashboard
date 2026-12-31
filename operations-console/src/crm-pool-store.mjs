@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { StoreError } from './store-utils.mjs';
 import {
   CRM_BATCH_ID_PATTERN, CRM_MAX_BATCH_ROWS, CRM_POOL_LIMIT,
-  addHours, buildCrmPoolOverview, computeCrmImportFingerprint, countClaimedForOwner, crmPoolError,
+  addHours, buildCrmPoolOverview, computeCrmImportFingerprint, countClaimedForOwner, compareCrmFollowups, crmFollowupSummary, crmPoolError, crmVersionDiffers,
   globalCooldownActive, isoFromMs, normalizeCrmPhone, originalClaimerBlocked, overdueKindOf,
-  sanitizeSourceChannel, sanitizeTicketType, sanitizeTicketTypes, toMs, validateReturnReason, validateStopReason
+  sanitizeSourceChannel, sanitizeTicketType, sanitizeTicketTypes, toMs, toPoolLeadDto, validateCrmExpectedUpdatedAt, validateReturnReason, validateStopReason
 } from './crm-pool-core.mjs';
 
 /**
@@ -138,12 +138,22 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
         return String(a.id).localeCompare(String(b.id));
       });
       const total = sorted.length;
-      const items = sorted.slice((page - 1) * pageSize, page * pageSize).map((lead) => {
-        const out = clone(lead);
-        if (actorId && lead.pool_status === 'pool') {
-          out.original_claimer_blocked = originalClaimerBlocked(db.logs, lead.id, actorId, nowMs);
+      const paged = sorted.slice((page - 1) * pageSize, page * pageSize);
+      const latest = new Map();
+      if (status !== 'pool') {
+        const ids = new Set(paged.filter((lead) => lead.pool_status !== 'pool').map((lead) => lead.id));
+        for (const row of db.followups) {
+          if (!ids.has(row.lead_id)) continue;
+          const prior = latest.get(row.lead_id);
+          if (!prior || compareCrmFollowups(row, prior) < 0) latest.set(row.lead_id, row);
         }
-        return out;
+      }
+      const items = paged.map((lead) => {
+        if (lead.pool_status === 'pool') {
+          const { reason, cooldown_active, ...masked } = toPoolLeadDto(lead, { nowMs, actorId, logs: db.logs });
+          return { ...masked, last_pool_reason: reason };
+        }
+        return { ...clone(lead), ...crmFollowupSummary(latest.get(lead.id)), original_claimer_blocked: false };
       });
       return { items, total, page, pageSize, hasMore: page * pageSize < total };
     },
@@ -160,7 +170,7 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       const fuOffset = Math.max(0, Number.isFinite(Number(followupOffset)) ? Math.floor(Number(followupOffset)) : 0);
       const allFollowups = db.followups
         .filter((row) => String(row.lead_id) === String(lead.id))
-        .slice().sort((a, b) => (toMs(b.created_at) - toMs(a.created_at)) || String(b.id).localeCompare(String(a.id)));
+        .sort(compareCrmFollowups);
       const followups = allFollowups.slice(fuOffset, fuOffset + fuLimit).map(clone);
       const lgLimit = Math.min(100, Math.max(1, Number.isFinite(Number(logLimit)) ? Math.floor(Number(logLimit)) : 50));
       const lgOffset = Math.max(0, Number.isFinite(Number(logOffset)) ? Math.floor(Number(logOffset)) : 0);
@@ -214,12 +224,18 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       pushLog({ lead_id: lead.id, action: 'claim', before_owner_id: '', after_owner_id: actorId, actor_id: actorId, actor_name: actorName }, nowIsoText);
       return clone(lead);
     },
-    async createFollowup({ id, leadId, actorId, actorName = '', kind = 'followup', result = '', intentLevel = '', note = '', nextFollowupAt = null, appointmentAt = null, appointmentNote = '', now } = {}) {
+    async createFollowup({ id, leadId, actorId, actorName = '', kind = 'followup', result = '', intentLevel = '', note = '', nextFollowupAt = null, appointmentAt = null, appointmentNote = '', expectedUpdatedAt, now } = {}) {
+      const expected = validateCrmExpectedUpdatedAt(expectedUpdatedAt);
       const lead = findLead(leadId);
       if (!lead) throw crmPoolError('LEAD_NOT_FOUND');
       if (lead.pool_status !== 'claimed') throw crmPoolError('LEAD_NOT_ACTIVE');
       assertOwner(lead, actorId);
-      const nowIsoText = nowIso(now);
+      const priorVersion = toMs(lead.updated_at);
+      if (expected && crmVersionDiffers(lead.updated_at, expected)) throw crmPoolError('LEAD_VERSION_CONFLICT');
+      // Versions must advance past the 1 ms tolerance, even when writes share a clock tick.
+      const nowMs = toMs(nowIso(now));
+      const priorFollowup = toMs(lead.last_followup_at);
+      const nowIsoText = isoFromMs(Number.isFinite(priorFollowup) ? Math.max(nowMs, priorFollowup + 1) : nowMs);
       const row = {
         id: id || newId('cpf'),
         lead_id: lead.id,
@@ -235,7 +251,7 @@ export function createCrmPoolMemoryStore({ seed = null } = {}) {
       };
       lead.first_followup_at = lead.first_followup_at || nowIsoText;
       lead.last_followup_at = nowIsoText;
-      lead.updated_at = nowIsoText;
+      lead.updated_at = isoFromMs(Number.isFinite(priorVersion) ? Math.max(toMs(nowIsoText), priorVersion + 2) : toMs(nowIsoText));
       if (row.kind === 'appointment') {
         lead.appointment_at = appointmentAt;
         lead.appointment_note = row.appointment_note;

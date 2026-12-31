@@ -746,7 +746,12 @@ test('N4 全部写动作响应零明文 PII：仅返回最小确认载荷，完�
       assert.equal(res.status, 200, `${label}: ${JSON.stringify(res.body).slice(0, 200)}`);
       assert.equal(/1390002\d{4}/.test(res.text), false, `${label} 不得含明文手机号`);
       assert.equal(/合成家长/.test(res.text), false, `${label} 不得含明文姓名`);
-      assert.equal(res.body.data?.lead, undefined, `${label} 不得返回详情 lead`);
+      if (label === 'followup' || label === 'appointment') {
+        assert.deepEqual(Object.keys(res.body.data.lead), ['updated_at']);
+        assert.ok(Number.isFinite(Date.parse(res.body.data.lead.updated_at)));
+      } else {
+        assert.equal(res.body.data?.lead, undefined, `${label} 不得返回详情 lead`);
+      }
       responses.push({ label, keys: Object.keys(res.body.data || {}) });
     };
     for (const id of ids.slice(0, 6)) scan('claim', await coachA.request(`/api/crm-pool/leads/${id}/claim`, { method: 'POST', body: {} }));

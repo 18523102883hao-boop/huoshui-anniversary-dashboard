@@ -1,5 +1,5 @@
 import { StoreError } from './store-utils.mjs';
-import { mapCrmPoolRpcError } from './crm-pool-core.mjs';
+import { mapCrmPoolRpcError, validateCrmExpectedUpdatedAt } from './crm-pool-core.mjs';
 
 /**
  * 模块 4 · CRM 客户公海真实持久化适配器（Supabase/PostgREST 最小权限 RPC，与营销增长中心同款安全模式）。
@@ -151,7 +151,7 @@ export function createCrmPoolPostgrestStore({
           kind: input.kind || 'followup', result: input.result || '', intentLevel: input.intentLevel || '',
           note: input.note || '', nextFollowupAt: input.nextFollowupAt || null,
           appointmentAt: input.appointmentAt || null, appointmentNote: input.appointmentNote || '',
-          now: input.now
+          expectedUpdatedAt: validateCrmExpectedUpdatedAt(input.expectedUpdatedAt), now: input.now
         }
       });
       return normalizeValueDeep(result) || {};

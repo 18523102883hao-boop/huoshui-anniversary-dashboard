@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent } from 'react';
 import { AlertTriangle, ArrowLeft, Copy, ExternalLink, Link2, Monitor, RefreshCw, Trash2, X } from 'lucide-react';
 import { buildSocialEmbedUrl, probeSocialService, socialStorageKey, validSocialLink } from '../lib/social-link';
@@ -8,7 +8,7 @@ const PHONE_VIEW = '(max-width: 767px)';
 const DESKTOP_GUIDE_URL = 'https://www.cqbuddy.com/assessment/social-media';
 const DESKTOP_GUIDE_TEXT = `社媒管理（麦田）请在电脑端 Chrome 打开：${DESKTOP_GUIDE_URL}\n打开前请先在本机启动麦田社媒服务（127.0.0.1:8787）；如 Chrome 弹出本地网络权限，请选择「允许」。`;
 
-type ProbeStatus = '探测中' | '本机服务有响应' | '状态未知';
+type ProbeStatus = '未配置' | '探测中' | '本机服务有响应' | '状态未知';
 
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
@@ -54,9 +54,10 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
   const [mobile, setMobile] = useState(() => window.matchMedia(PHONE_VIEW).matches);
   const [savedLink, setSavedLink] = useState<string | null>(() => readValidSavedLink(storageKey));
   const [editing, setEditing] = useState(false);
-  const [status, setStatus] = useState<ProbeStatus>('探测中');
+  const [status, setStatus] = useState<ProbeStatus>('未配置');
   const [message, setMessage] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  const manualProbeRef = useRef(false);
   const [hintDismissed, setHintDismissed] = useState(false);
 
   useEffect(() => {
@@ -79,6 +80,12 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
   }, [storageKey]);
 
   useEffect(() => {
+    const manualProbe = manualProbeRef.current;
+    manualProbeRef.current = false;
+    if (mobile || (!savedLink && !manualProbe)) {
+      setStatus('未配置');
+      return;
+    }
     setStatus('探测中');
     const signal = new AbortController();
     const timer = window.setTimeout(() => signal.abort('timeout'), 1500);
@@ -92,7 +99,7 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
       window.clearTimeout(timer);
       signal.abort();
     };
-  }, [storageKey, refreshKey]);
+  }, [mobile, savedLink, storageKey, refreshKey]);
 
   function handlePaste(event: ClipboardEvent<HTMLInputElement>) {
     event.preventDefault();
@@ -139,6 +146,7 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
   }
 
   function handleRefresh() {
+    manualProbeRef.current = true;
     setHintDismissed(false);
     setRefreshKey((value) => value + 1);
   }
@@ -257,6 +265,12 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
       ) : null}
 
       <div className="social-card-actions">
+        {!mobile && !hasSaved ? (
+          <button className="btn btn-secondary" type="button" onClick={handleRefresh}>
+            <RefreshCw size={15} />
+            <span>检测连接</span>
+          </button>
+        ) : null}
         {!mobile && editing && hasSaved ? (
           <button className="btn btn-primary" type="button" onClick={handleCancelEdit}>
             取消

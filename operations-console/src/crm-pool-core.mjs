@@ -18,7 +18,7 @@ export const CRM_ORIGINAL_CLAIMER_DAYS = 7;
 export const CRM_POOL_STATUSES = Object.freeze(['pool', 'claimed', 'converted', 'invalid_stopped']);
 export const CRM_POOL_STATUS_LABELS = Object.freeze({ pool: '公海', claimed: '跟进中', converted: '已成交', invalid_stopped: '无效停联' });
 export const CRM_FOLLOWUP_RESULTS = Object.freeze(['connected', 'no_answer', 'invalid_number', 'refused']);
-export const CRM_FOLLOWUP_RESULT_LABELS = Object.freeze({ connected: '已接通', no_answer: '未接通', invalid_number: '空号', refused: '明确拒联' });
+export const CRM_FOLLOWUP_RESULT_LABELS = Object.freeze({ connected: '已接通', no_answer: '未接通', invalid_number: '空号', refused: '明确拒联', appointment: '预约到店' });
 export const CRM_INTENT_LEVELS = Object.freeze(['', 'high', 'medium', 'low', 'none']);
 export const CRM_INTENT_LABELS = Object.freeze({ '': '待判断', high: '高', medium: '中', low: '低', none: '无意向' });
 export const CRM_RETURN_REASONS = Object.freeze(['暂无意向', '未接通', '预算不符', '其他']);
@@ -37,8 +37,8 @@ export const CRM_RECYCLE_REASONS = Object.freeze({
   no_first_followup_24h: 'system_no_first_followup_24h',
   no_followup_7d: 'system_no_followup_7d'
 });
-export const CRM_SOURCE_CHANNELS = Object.freeze(['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他']);
-export const CRM_TICKET_TYPES = Object.freeze(['成人单次票', '亲子单次票', '儿童单次票', '其他']);
+export const CRM_SOURCE_CHANNELS = Object.freeze(['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他', '抖音团购', '美团大众', '小红书', '转介绍']);
+export const CRM_TICKET_TYPES = Object.freeze(['成人单次票', '亲子单次票', '儿童单次票', '次卡', '周卡', '月卡', '年卡', '私教课', '泳训课', '其他']);
 export const CRM_DIAL_MODES = Object.freeze(['simulated', 'tel']);
 export const CRM_STAFF_DEPARTMENTS = Object.freeze(['huiji', 'yongxun']);
 export const CRM_DEPARTMENTS = Object.freeze(['huiji', 'yongxun', 'admin', '']);
@@ -125,6 +125,7 @@ export const CRM_POOL_ERRORS = Object.freeze({
   CAPACITY_LIMIT_REACHED: [409, '在库已达上限 20 人，请先跟进、成交、停联或退回后再领取'],
   OVERDUE_CLAIM_BLOCKED: [409, '名下有超期未跟进客户，请先消化后再领取新客户'],
   NOT_LEAD_OWNER: [403, '仅当前归属人可操作该客户'],
+  LEAD_VERSION_CONFLICT: [409, '该客户已被另一端更新，请刷新核对后再保存（你的备注内容已保留）'],
   LEAD_NOT_ACTIVE: [409, '当前客户状态不可执行该操作'],
   INVALID_REASON: [400, '请选择有效的原因'],
   INVALID_ACTION: [400, '不支持的客户流转操作'],
@@ -291,10 +292,45 @@ export function toPoolLeadDto(lead, { nowMs, logs = [], actorId = '', originalCl
   };
 }
 
+// Date.parse 保留到毫秒。对数据库时间戳补回小数秒的微秒部分。
+function subMillisecondMicros(value) {
+  const fraction = String(value ?? '').match(/T\d{2}:\d{2}:\d{2}\.\d{3}(\d+)/)?.[1];
+  return fraction ? Math.round(Number(`0.${fraction}`) * 1000) : 0;
+}
+
+export function crmVersionDiffers(current, expected) {
+  const delta = (toMs(current) - toMs(expected)) * 1000
+    + subMillisecondMicros(current) - subMillisecondMicros(expected);
+  return Math.abs(delta) > 1000;
+}
+export function compareCrmFollowups(a, b) {
+  const byTime = (toMs(b.created_at) || 0) - (toMs(a.created_at) || 0);
+  const byFraction = subMillisecondMicros(b.created_at) - subMillisecondMicros(a.created_at);
+  const aId = String(a.id ?? '');
+  const bId = String(b.id ?? '');
+  return byTime || byFraction || (aId < bId ? 1 : aId > bId ? -1 : 0);
+}
+
+export function crmFollowupSummary(row) {
+  return {
+    last_followup_note: Array.from(String(row?.note ?? '')).slice(0, 120).join(''),
+    last_followup_result: row?.kind === 'appointment' ? 'appointment' : (row?.result ?? ''),
+    last_followup_kind: row?.kind ?? ''
+  };
+}
+
 /** 归属人/主管/管理员可见的完整客户 DTO（含明文手机号与姓名；含跟进/预约/成交状态） */
 export function toOwnedLeadDto(lead, { nowMs, followups = [] } = {}) {
   const kind = overdueKindOf(lead, nowMs);
+  const leadFollowups = (Array.isArray(followups) ? followups : [])
+    .filter((item) => String(item.lead_id) === String(lead.id))
+    .sort(compareCrmFollowups);
+  const summary = crmFollowupSummary(leadFollowups[0] ?? {
+    note: lead.last_followup_note, result: lead.last_followup_result, kind: lead.last_followup_kind
+  });
   return {
+    ...summary,
+    last_followup_result_label: CRM_FOLLOWUP_RESULT_LABELS[summary.last_followup_result] || '',
     id: lead.id,
     pool_status: lead.pool_status,
     pool_status_label: CRM_POOL_STATUS_LABELS[lead.pool_status] || lead.pool_status,
@@ -327,9 +363,7 @@ export function toOwnedLeadDto(lead, { nowMs, followups = [] } = {}) {
     overdue_kind: kind,
     created_at: lead.created_at || null,
     updated_at: lead.updated_at || null,
-    followups: (Array.isArray(followups) ? followups : [])
-      .filter((item) => String(item.lead_id) === String(lead.id))
-      .slice().sort((a, b) => toMs(b.created_at) - toMs(a.created_at))
+    followups: leadFollowups
   };
 }
 
@@ -348,7 +382,7 @@ export function toFollowupDto(row) {
     appointment_note: row.appointment_note || '',
     actor_id: row.actor_id || '',
     actor_name: row.actor_name || '',
-    created_at: row.created_at || null
+    created_at: row.created_at ? isoFromMs(toMs(row.created_at)) : null
   };
 }
 
@@ -361,8 +395,20 @@ function optionalIso(value, field) {
   return isoFromMs(ms);
 }
 
+export function validateCrmExpectedUpdatedAt(value) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return null;
+  const text = typeof value === 'string' ? value.trim() : '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:0\d|1[0-5]):[0-5]\d)$/.exec(text);
+  const date = match && new Date(`${match[1]}-${match[2]}-${match[3]}T00:00:00Z`);
+  if (!match || match[1] === '0000' || !Number.isFinite(toMs(text)) || date.getUTCDate() !== Number(match[3])) {
+    throw crmPoolError('INVALID_FOLLOWUP', 'expectedUpdatedAt');
+  }
+  return text;
+}
+
 export function validateFollowupPayload(payload, { nowMs = Date.now() } = {}) {
   const body = payload && typeof payload === 'object' ? payload : {};
+  const expectedUpdatedAt = validateCrmExpectedUpdatedAt(body.expectedUpdatedAt);
   const kind = body.kind === 'appointment' ? 'appointment' : 'followup';
   const result = String(body.result ?? '').trim();
   const intentLevel = String(body.intentLevel ?? body.intent_level ?? '').trim();
@@ -373,11 +419,11 @@ export function validateFollowupPayload(payload, { nowMs = Date.now() } = {}) {
   const appointmentNote = String(body.appointmentNote ?? body.appointment_note ?? '').trim().slice(0, 500);
   if (kind === 'appointment') {
     if (!appointmentAt) throw crmPoolError('INVALID_APPOINTMENT', 'appointmentAt');
-    return { kind, result: '', intentLevel, note, nextFollowupAt, appointmentAt, appointmentNote };
+    return { kind, result: '', intentLevel, note, nextFollowupAt, appointmentAt, appointmentNote, expectedUpdatedAt };
   }
   if (!CRM_FOLLOWUP_RESULTS.includes(result)) throw crmPoolError('INVALID_FOLLOWUP', 'result');
   if (kind === 'followup' && nextFollowupAt && toMs(nextFollowupAt) < nowMs - 60000) throw crmPoolError('INVALID_FOLLOWUP', 'nextFollowupAt');
-  return { kind, result, intentLevel, note, nextFollowupAt, appointmentAt, appointmentNote };
+  return { kind, result, intentLevel, note, nextFollowupAt, appointmentAt, appointmentNote, expectedUpdatedAt };
 }
 
 export function validateReturnReason(reason) {

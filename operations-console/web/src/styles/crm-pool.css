@@ -295,7 +295,7 @@ button.crm-lead-row:hover { border-color: #c9d2df; background: #f8fafc; }
   .crm-pool-page .s4-page-header .muted { margin-top: 0 !important; }
   .crm-top-actions { gap: 5px; }
   .crm-top-capacity { min-height: 32px; padding: 0 8px; font-size: 12px; }
-  .crm-scope-switch button { min-height: 32px; padding: 0 7px; font-size: 11.5px; }
+  .crm-scope-switch button { min-height: 44px; padding: 0 7px; font-size: 11.5px; }
   .crm-icon-btn { width: 34px; min-width: 34px; min-height: 34px !important; }
   .crm-tabs { position: sticky; top: calc(52px + var(--s4-sat, 0px)); z-index: 20; background: #eceff4; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .crm-tabs button { min-height: 42px; font-size: 12.5px; padding: 0 4px; }

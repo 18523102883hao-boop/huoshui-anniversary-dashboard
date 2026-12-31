@@ -21,7 +21,12 @@ import type {
 
 type ToastFn = ReturnType<typeof useToast>;
 type DetailSheetMode = null | 'followup' | 'appt' | 'more';
-interface RecentSummary { resultLabel: string; note: string; createdAt: string }
+interface RecentSummary { resultLabel: string; note: string }
+
+function persistedSummary(lead: CrmPoolLeadOwned): RecentSummary | undefined {
+  if (!lead.last_followup_result_label && !lead.last_followup_note) return;
+  return { resultLabel: lead.last_followup_result_label || '已跟进', note: lead.last_followup_note || '' };
+}
 
 type SheetState =
   | { type: 'dialer'; phone: string; name: string; stage: 'calling' | 'talking'; hint: string }
@@ -34,7 +39,7 @@ type SheetState =
   | { type: 'single-return'; leadId: string; leadName: string }
   | null;
 
-const CRM_SOURCE_FILTERS = ['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他'];
+const CRM_SOURCE_FILTERS = ['排卡课', '其他表', '抖音单次票', '到店登记', '活动报名', '线上咨询', '其他', '抖音团购', '美团大众', '小红书', '转介绍'];
 const POOL_PAGE_SIZE = 30;
 const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -190,6 +195,7 @@ interface LeadDetailProps {
   setSheet: React.Dispatch<React.SetStateAction<SheetState>>;
   onBack: () => void;
   onReload: () => Promise<void>;
+  onRefreshConflict?: () => Promise<void>;
   toast: ToastFn;
   variant: 'page' | 'cockpit' | 'drawer';
   isMobile: boolean;
@@ -204,7 +210,7 @@ interface LeadDetailProps {
 }
 
 function LeadDetail({
-  detail, data, busy, setSheet, onBack, onReload, toast, variant, isMobile, readOnly = false,
+  detail, data, busy, setSheet, onBack, onReload, onRefreshConflict, toast, variant, isMobile, readOnly = false,
   sheetMode, setSheetMode, onDirtyChange, onSavedAndNext, onFollowupLogged, recentConvertNote = ''
 }: LeadDetailProps) {
   const lead = detail.lead;
@@ -225,6 +231,7 @@ function LeadDetail({
   const [apptAt, setApptAt] = useState(() => toLocalInput(owned?.appointment_at) || defaultFutureInput(27));
   const [apptNote, setApptNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [versionConflict, setVersionConflict] = useState('');
   const [followupError, setFollowupError] = useState('');
   const [appointmentError, setAppointmentError] = useState('');
   const [pendingApptRetry, setPendingApptRetry] = useState(false);
@@ -308,13 +315,14 @@ function LeadDetail({
     }
   }
 
-  // 仅在客户或状态切换时重置表单；同一客户保存后刷新详情（detail 对象更新）时保留输入，避免「跟进已保存，预约未保存」时丢失预约内容
+  // 仅在切换客户时重置表单；同一客户刷新状态或详情时保留草稿。
   useEffect(() => {
     setResult('');
     setIntent(owned?.intent_level || '');
     setNote('');
     setFollowupError('');
     setAppointmentError('');
+    setVersionConflict('');
     setPendingApptRetry(false);
     setClaimError('');
     setNextPreset('');
@@ -323,9 +331,9 @@ function LeadDetail({
     setApptAt(toLocalInput(owned?.appointment_at) || defaultFutureInput(27));
     setApptNote('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail.lead.id, detail.lead.pool_status]);
+  }, [detail.lead.id]);
 
-  const dirty = note.trim().length > 0;
+  const dirty = Boolean(note.trim() || (withAppt && apptNote.trim()));
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -395,8 +403,27 @@ function LeadDetail({
     setSheetMode(mode);
   }
 
+  function showVersionConflict(error: unknown, prefix = '') {
+    if (!(error instanceof ApiError) || error.status !== 409) return false;
+    setVersionConflict(prefix + errorText(error, '客户记录已更新，请刷新最新记录'));
+    return true;
+  }
+
+  async function refreshVersion() {
+    if (!onRefreshConflict || saving) return;
+    setSaving(true);
+    try {
+      await onRefreshConflict();
+      setVersionConflict('');
+    } catch (error) {
+      toast(errorText(error, '刷新失败，草稿已保留，请稍后重试'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function saveFollowup(options: { andNext?: boolean } = {}) {
-    if (!owned || saving) return;
+    if (!owned || saving || versionConflict) return;
     if (!perms.can_followup || owned.pool_status !== 'claimed') return;
     // 上一次「跟进已保存、预约未保存」：主按钮直接重试预约，保留跟进内容不丢
     if (pendingApptRetry && withAppt) {
@@ -417,19 +444,19 @@ function LeadDetail({
     const stopped = result === 'invalid_number' || result === 'refused';
     const resultLabel = data.dictionaries.followupResults.find((item) => item.value === result)?.label || result;
     const wantAppt = withAppt && !stopped;
-    let followupOk = false;
     try {
-      await crmPoolApi.followup(owned.id, {
-        result, intentLevel: intent, note,
+      const res = await crmPoolApi.followup(owned.id, {
+        result, intentLevel: intent, note, expectedUpdatedAt: owned.updated_at,
         ...(result === 'connected' || result === 'no_answer' ? { nextFollowupAt: localInputToIso(nextFollowup) } : {})
       });
-      followupOk = true;
-      onFollowupLogged?.(owned.id, { resultLabel, note, createdAt: new Date().toISOString() });
-      // 第一段已成功：立即清空跟进草稿，保证预约失败时不会重复提交跟进
-      setResult('');
-      setNote('');
+      onFollowupLogged?.(owned.id, { resultLabel, note: Array.from(note.trim()).slice(0, 120).join('') });
+      function clearFollowupDraft() {
+        setResult('');
+        setNote('');
+      }
       setFollowupError('');
       if (stopped) {
+        clearFollowupDraft();
         setWithAppt(false);
         setPendingApptRetry(false);
         setAppointmentError('');
@@ -442,6 +469,7 @@ function LeadDetail({
       if (wantAppt) {
         const appointmentAt = localInputToIso(apptAt);
         if (!appointmentAt) {
+          clearFollowupDraft();
           const msg = '跟进已保存，预约未保存：请选择有效的到店时间';
           setPendingApptRetry(true);
           setAppointmentError(msg);
@@ -450,7 +478,11 @@ function LeadDetail({
           return;
         }
         try {
-          await crmPoolApi.appointment(owned.id, { appointmentAt, appointmentNote: apptNote, nextFollowupAt: localInputToIso(nextFollowup) });
+          await crmPoolApi.appointment(owned.id, {
+            appointmentAt, appointmentNote: apptNote, nextFollowupAt: localInputToIso(nextFollowup),
+            expectedUpdatedAt: res.lead.updated_at
+          });
+          clearFollowupDraft();
           toast(`已保存跟进与预约到店：${formatDateTime(appointmentAt)}`, 'success');
           setWithAppt(false);
           setPendingApptRetry(false);
@@ -462,9 +494,11 @@ function LeadDetail({
           return;
         } catch (error) {
           // 第 1 步成功而第 2 步失败：明确 Toast + 内联提示，完整保留预约输入并允许单独重试预约
+          setPendingApptRetry(true);
+          if (showVersionConflict(error, '跟进已保存，预约未保存。')) return;
+          clearFollowupDraft();
           const detailMsg = errorText(error, '请稍后重试');
           const msg = `跟进已保存，预约未保存：${detailMsg}`;
-          setPendingApptRetry(true);
           setAppointmentError(msg);
           setFollowupError('');
           toast(msg, 'error');
@@ -472,6 +506,7 @@ function LeadDetail({
           return;
         }
       }
+      clearFollowupDraft();
       toast('跟进已保存，历史记录已留痕', 'success');
       setWithAppt(false);
       setApptNote('');
@@ -480,17 +515,17 @@ function LeadDetail({
       if (options.andNext) onSavedAndNext?.();
     } catch (error) {
       // 跟进本身保存失败：保留全部输入并允许重试提交
+      if (showVersionConflict(error)) return;
       const msg = errorText(error, '保存跟进失败，已保留输入内容，请检查网络后重试');
       setFollowupError(msg);
       toast(msg, 'error');
     } finally {
       setSaving(false);
-      void followupOk;
     }
   }
 
   async function saveAppointmentOnly() {
-    if (!owned || saving) return;
+    if (!owned || saving || versionConflict) return;
     const appointmentAt = localInputToIso(apptAt);
     if (!appointmentAt) {
       const msg = pendingApptRetry ? '跟进已保存，预约未保存：请选择有效的到店时间' : '请选择有效的到店时间';
@@ -504,7 +539,14 @@ function LeadDetail({
     setSaving(true);
     setAppointmentError('');
     try {
-      await crmPoolApi.appointment(owned.id, { appointmentAt, appointmentNote: apptNote, nextFollowupAt: localInputToIso(nextFollowup) });
+      await crmPoolApi.appointment(owned.id, {
+        appointmentAt, appointmentNote: apptNote, nextFollowupAt: localInputToIso(nextFollowup),
+        expectedUpdatedAt: owned.updated_at
+      });
+      if (pendingApptRetry) {
+        setNote('');
+        setResult('');
+      }
       toast(`预约已保存：${formatDateTime(appointmentAt)}`, 'success');
       setApptNote('');
       setPendingApptRetry(false);
@@ -513,6 +555,7 @@ function LeadDetail({
       setSheetMode((current) => (current === 'appt' || current === 'followup' ? null : current));
       await onReload();
     } catch (error) {
+      if (showVersionConflict(error, pendingApptRetry ? '跟进已保存，预约未保存。' : '')) return;
       const detailMsg = errorText(error, '保存预约失败，请稍后重试');
       const msg = pendingApptRetry ? `跟进已保存，预约未保存：${detailMsg}` : detailMsg;
       setAppointmentError(msg);
@@ -571,6 +614,16 @@ function LeadDetail({
             <span className="crm-muted">拨打结果必填；空号/拒联保存后自动停联</span>
           </div>
         )}
+        {versionConflict ? (
+          <div className="crm-banner crm-banner-danger" role="alert" data-testid="crm-version-conflict-banner">
+            <AlertTriangle size={15} />
+            <div className="crm-followup-error-actions">
+              <span>{versionConflict}</span>
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" disabled={saving}
+                onClick={() => void refreshVersion()}>刷新最新记录</button>
+            </div>
+          </div>
+        ) : null}
         <div className="crm-field">
           <label>拨打结果</label>
           <div className="crm-chips" role="group" aria-label="拨打结果">
@@ -630,12 +683,12 @@ function LeadDetail({
                 <AlertTriangle size={15} />
                 <div className="crm-followup-error-actions">
                   <span>{appointmentError}</span>
-                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-appointment-retry" disabled={saving} onClick={() => void saveAppointmentOnly()}>重试预约</button>
+                  <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-appointment-retry" disabled={saving || Boolean(versionConflict)} onClick={() => void saveAppointmentOnly()}>重试预约</button>
                 </div>
               </div>
             ) : null}
             <div className="crm-appt-actions">
-              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-save-appointment" disabled={saving} onClick={() => void saveAppointmentOnly()}>{saving ? '保存中…' : '仅保存预约'}</button>
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-save-appointment" disabled={saving || Boolean(versionConflict)} onClick={() => void saveAppointmentOnly()}>{saving ? '保存中…' : '仅保存预约'}</button>
               {pendingApptRetry ? <span className="crm-muted">跟进已保存，仅需重试预约</span> : null}
             </div>
           </div>
@@ -645,21 +698,21 @@ function LeadDetail({
             <AlertTriangle size={15} />
             <div className="crm-followup-error-actions">
               <span>{followupError}</span>
-              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-followup-retry" disabled={saving} onClick={() => void saveFollowup()}>重试提交</button>
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-sm" data-testid="crm-followup-retry" disabled={saving || Boolean(versionConflict)} onClick={() => void saveFollowup()}>重试提交</button>
             </div>
           </div>
         ) : null}
         <div className={variant === 'cockpit' && !inSheet ? 'crm-form-actions is-cockpit' : 'crm-form-actions'}>
           {variant === 'cockpit' && !inSheet ? (
             <>
-              <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-save-and-next" disabled={saving} onClick={() => void saveFollowup({ andNext: true })}>
+              <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-save-and-next" disabled={saving || Boolean(versionConflict)} onClick={() => void saveFollowup({ andNext: true })}>
                 {saving ? '保存中…' : pendingApptRetry && withAppt ? '重试保存预约' : '保存并下一位'}
                 <span className="crm-kbd-hint">⌘↵</span>
               </button>
-              <button type="button" className="btn btn-secondary crm-btn crm-btn-block" data-testid="crm-save-followup" disabled={saving} onClick={() => void saveFollowup()}>{saving ? '保存中…' : '仅保存'}</button>
+              <button type="button" className="btn btn-secondary crm-btn crm-btn-block" data-testid="crm-save-followup" disabled={saving || Boolean(versionConflict)} onClick={() => void saveFollowup()}>{saving ? '保存中…' : '仅保存'}</button>
             </>
           ) : (
-            <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-save-followup" disabled={saving} onClick={() => void saveFollowup()}>{primaryLabel}</button>
+            <button type="button" className="btn btn-primary crm-btn crm-btn-block" data-testid="crm-save-followup" disabled={saving || Boolean(versionConflict)} onClick={() => void saveFollowup()}>{primaryLabel}</button>
           )}
         </div>
       </section>
@@ -874,7 +927,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const [convertedNotice, setConvertedNotice] = useState(false);
   // P2-2：最近一次标记成交时缓存在内存的客户名 / 票型 / 成交备注（仅供顶部横幅一键复制，不落库）
   const [lastConverted, setLastConverted] = useState<{ leadId: string; name: string; tickets: string; note: string } | null>(null);
-  const [followupCache, setFollowupCache] = useState<Record<string, RecentSummary>>({});
+  const [recentSummaries, setRecentSummaries] = useState<Record<string, RecentSummary>>({});
   const [poolItems, setPoolItems] = useState<CrmPoolLeadPoolItem[]>(data.pool);
   const [poolPaging, setPoolPaging] = useState(data.poolPaging);
   const [poolFilters, setPoolFilters] = useState({ source: data.poolPaging.source || '', search: data.poolPaging.search || '' });
@@ -907,7 +960,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   useEffect(() => { setSheetError(''); }, [sheet?.type]);
 
   const rememberSummary = useCallback((leadId: string, summary: RecentSummary) => {
-    setFollowupCache((prev) => ({ ...prev, [leadId]: summary }));
+    setRecentSummaries((prev) => ({ ...prev, [leadId]: summary }));
   }, []);
   const handleDirtyChange = useCallback((dirty: boolean) => { dirtyRef.current = dirty; }, []);
 
@@ -987,20 +1040,17 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   const detailIdRef = useRef<string | null>(null);
   detailIdRef.current = detailId;
 
-  const loadDetail = useCallback(async (id: string, { silent = false } = {}) => {
+  const loadDetail = useCallback(async (id: string, { silent = false, preserveOnError = false } = {}) => {
     if (!silent) { setDetail(null); setDetailLoading(true); }
     try {
       const next = await crmPoolApi.lead(id);
       setDetail(next);
-      const first = next.followups?.[0];
-      if (first && isOwnedLead(next.lead)) {
-        rememberSummary(next.lead.id, {
-          resultLabel: first.kind === 'appointment' ? '预约到店' : (first.result_label || first.result || '已跟进'),
-          note: first.note || first.appointment_note || '',
-          createdAt: first.created_at || new Date().toISOString()
-        });
+      if (isOwnedLead(next.lead)) {
+        const summary = persistedSummary(next.lead);
+        if (summary) rememberSummary(next.lead.id, summary);
       }
     } catch (error) {
+      if (preserveOnError) throw error;
       suppressAutoSelectRef.current = true;
       toast(errorText(error, '客户详情加载失败，可能已被回收或无权查看'), 'error');
       setDetailId(null); setDetail(null);
@@ -1386,7 +1436,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
 
   function renderTodayRow(lead: CrmPoolLeadOwned) {
     const flag = todo.flags[lead.id];
-    const summary = followupCache[lead.id];
+    const summary = recentSummaries[lead.id] ?? persistedSummary(lead);
     return (
       <button key={lead.id} type="button" className={`card crm-lead-row crm-todo-row${detailId === lead.id ? ' is-selected' : ''}`} data-testid="crm-today-item" onClick={() => openDetail(lead.id)}>
         <div className="crm-lead-main">
@@ -1471,7 +1521,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   }
 
   function renderMineRow(lead: CrmPoolLeadOwned) {
-    const summary = followupCache[lead.id];
+    const summary = recentSummaries[lead.id] ?? persistedSummary(lead);
     return (
       <button key={lead.id} type="button" className={`card crm-lead-row crm-mine-row${detailId === lead.id ? ' is-selected' : ''}`} data-testid="crm-mine-item" onClick={() => openDetail(lead.id)}>
         <div className="crm-lead-main">
@@ -1621,6 +1671,7 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
         setSheet={setSheet}
         onBack={backToList}
         onReload={reloadAll}
+        onRefreshConflict={() => loadDetail(detail.lead.id, { silent: true, preserveOnError: true })}
         toast={toast}
         variant={variant}
         isMobile={isMobile && variant !== 'cockpit'}

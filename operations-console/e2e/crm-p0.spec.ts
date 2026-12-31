@@ -570,3 +570,100 @@ test('CRM P1·旧深链未登录：/assessment/crm-pool/?crmTab=pool 与 /assess
   await expectNoHorizontalOverflow(page);
   await shot(page, `crm-p0-${suffix}-wecom-deeplink-mine`);
 });
+
+test('CRM P3 手机 390×844 团队切换热区和公海首客', async ({ page, baseURL, isMobile }, testInfo) => {
+  test.skip(!isMobile, '手机项目验收');
+  await ensureBatchImported(baseURL || '');
+  await loginCrmP0Ui(page, '13800000000', '000000');
+  await page.goto('/assessment/crm-pool?crmTab=pool');
+  const buttons = [page.getByTestId('crm-switch-employee'), page.getByTestId('crm-switch-admin')];
+  const heights: number[] = [];
+  for (const button of buttons) {
+    await expect(button).toBeVisible();
+    const box = await button.boundingBox();
+    heights.push(box!.height);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(page.viewportSize()).toEqual({ width: 390, height: 844 });
+  const firstLead = page.getByTestId('crm-pool-item').first();
+  await expect(firstLead).toBeVisible();
+  const y = (await firstLead.boundingBox())!.y;
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  console.log(`P3 mobile switch heights=${heights.join(',')} pool first y=${y} overflow=${overflow}`);
+  await testInfo.attach('CRM 手机测量', { body: JSON.stringify({ heights, y, overflow }), contentType: 'application/json' });
+  expect(y).toBeLessThan(320);
+  expect(overflow).toBe(0);
+  await shot(page, 'crm_pool_mobile_390', { fullPage: false, scale: 'css' });
+  await buttons[1].click();
+  await expect(page.getByTestId('crm-admin-panel')).toBeVisible();
+  await shot(page, 'crm_switch_mobile_390', { fullPage: false, scale: 'css' });
+});
+
+test('CRM P3 双会话版本冲突保留草稿，复核后连续保存且刷新仍见摘要', async ({ page, baseURL, isMobile }) => {
+  await ensureBatchImported(baseURL || '');
+  const { phone, password, leadId } = await ensureClaimedLeadForCoach(baseURL || '');
+  const other = await apiClient(baseURL || '', phone, password);
+  try {
+    const endpoint = `/assessment/api/crm-pool/leads/${leadId}`;
+    const before = await other.get(endpoint);
+    const serverNow = (await other.get('/assessment/api/crm-pool/bootstrap')).json.data.serverNow;
+    const initial = await other.post(`${endpoint}/followups`, {
+      result: 'connected', note: '初始跟进摘要', nextFollowupAt: serverNow,
+      expectedUpdatedAt: before.json.data.lead.updated_at
+    });
+    expect(initial.status).toBe(200);
+    await loginCrmP0Ui(page, phone, password);
+    await page.goto('/assessment/crm-pool?crmTab=today');
+    await page.reload();
+    await expect(page.getByTestId('crm-today-item').filter({ hasText: '最近：已接通 · 初始跟进摘要' })).toBeVisible();
+    await page.getByTestId('crm-tab-mine').click();
+    const row = page.getByTestId('crm-mine-item').filter({ hasText: '最近：已接通 · 初始跟进摘要' });
+    await expect(row).toBeVisible();
+    if (!isMobile) await shot(page, 'crm_persisted_summary_desktop_1440', { fullPage: false, mask: [page.getByTestId('crm-lead-phone')], maskColor: '#e5e7eb' });
+    await row.click();
+    await expect(page.getByTestId('crm-timeline')).toContainText('初始跟进摘要');
+    if (isMobile) await page.getByTestId('crm-thumb-followup').click();
+    await page.getByTestId('crm-result-connected').click();
+    await page.getByTestId('crm-followup-note').fill('本端跟进草稿');
+    await page.getByTestId('crm-followup-next').fill(localInput(3));
+    await page.getByTestId('crm-followup-with-appt').check();
+    const appointmentAt = localInput(27);
+    await page.getByTestId('crm-appointment-time').fill(appointmentAt);
+    await page.getByTestId('crm-appointment-note').fill('本端预约草稿');
+
+    const remote = await other.post(`${endpoint}/followups`, {
+      result: 'no_answer', note: '另一端保存的记录', expectedUpdatedAt: initial.json.data.lead.updated_at
+    });
+    expect(remote.status).toBe(200);
+    const conflict = page.waitForResponse((res) => res.url().endsWith(`/leads/${leadId}/followups`) && res.request().method() === 'POST');
+    await page.getByTestId('crm-save-followup').click();
+    expect((await conflict).status()).toBe(409);
+    const banner = page.getByTestId('crm-version-conflict-banner');
+    await expect(banner).toContainText('客户已被另一端更新');
+    await expect(page.getByTestId('crm-followup-note')).toHaveValue('本端跟进草稿');
+    await expect(page.getByTestId('crm-appointment-time')).toHaveValue(appointmentAt);
+    await expect(page.getByTestId('crm-appointment-note')).toHaveValue('本端预约草稿');
+    if (!isMobile) {
+      await banner.scrollIntoViewIfNeeded();
+      await shot(page, 'crm_version_conflict_desktop_1440', { mask: [page.getByTestId('crm-lead-phone')], maskColor: '#e5e7eb' });
+    }
+    await banner.getByRole('button', { name: '刷新最新记录' }).click();
+    await expect(banner).toBeHidden();
+    await expect(page.getByTestId('crm-timeline')).toContainText('另一端保存的记录');
+    await expect(page.getByTestId('crm-followup-note')).toHaveValue('本端跟进草稿');
+    await expect(page.getByTestId('crm-appointment-note')).toHaveValue('本端预约草稿');
+
+    const followed = page.waitForResponse((res) => res.url().endsWith(`/leads/${leadId}/followups`) && res.request().method() === 'POST');
+    const appointed = page.waitForResponse((res) => res.url().endsWith(`/leads/${leadId}/appointment`) && res.request().method() === 'POST');
+    await page.getByTestId('crm-save-followup').click();
+    const [followup, appointment] = await Promise.all([followed, appointed]);
+    expect(followup.status()).toBe(200);
+    expect(appointment.status()).toBe(200);
+    expect(appointment.request().postDataJSON().expectedUpdatedAt).toBe((await followup.json()).data.lead.updated_at);
+    await expect(page.getByTestId('crm-timeline')).toContainText('本端预约草稿');
+    await page.reload();
+    await expect(page.getByTestId('crm-today-item').filter({ hasText: '最近：预约到店' })).toBeVisible();
+    await page.getByTestId('crm-tab-mine').click();
+    await expect(page.getByTestId('crm-mine-item').filter({ hasText: '最近：预约到店' })).toBeVisible();
+  } finally { await other.dispose(); }
+});
