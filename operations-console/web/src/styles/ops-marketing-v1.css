@@ -462,3 +462,53 @@
     border-left: none;
   }
 }
+
+/* ==================== P0-6 营销增长去重：紧凑抖音条 + 手机筛选网格/横向 Tab ==================== */
+[data-ops-ui="v1"] .mkt-douyin-card.is-compact {
+  padding: 10px 14px;
+}
+
+[data-ops-ui="v1"] .mkt-douyin-compact-title strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ops-text);
+}
+
+[data-ops-ui="v1"] .mkt-douyin-compact-title .mkt-douyin-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .mkt-tabs {
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [data-ops-ui="v1"] .mkt-toolbar-left {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  [data-ops-ui="v1"] .mkt-toolbar-left .mkt-search {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+
+  [data-ops-ui="v1"] .mkt-toolbar-left .mkt-filter {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  [data-ops-ui="v1"] .mkt-toolbar-left > .btn,
+  [data-ops-ui="v1"] .mkt-toolbar-left > .mkt-export-links {
+    grid-column: 1 / -1;
+  }
+}
