@@ -411,7 +411,7 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
                 >
                   <FileText size={14} />预览建议草稿 → 人工确认入草稿
                 </button>
-                <span className="s4-caption">确认前零写入；确认后仅入草稿箱（draft），不自动下发</span>
+                <span className="s4-caption">确认前零写入；确认后仅存入待审草稿箱，不自动下发</span>
               </div>
             ) : null}
           </div>

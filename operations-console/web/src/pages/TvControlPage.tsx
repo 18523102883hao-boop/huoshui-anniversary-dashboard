@@ -247,7 +247,7 @@ export function TvControlPage() {
                   href="/assessment/tv/?shader=0"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="btn btn-secondary tv-ctrl-revoke-btn"
+                  className="btn btn-secondary tv-ctrl-details-btn"
                 >
                   <Monitor size={15} />
                   <span>低配节能模式 (?shader=0)</span>

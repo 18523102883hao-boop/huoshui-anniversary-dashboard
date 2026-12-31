@@ -759,3 +759,11 @@
   margin: 0;
   color: var(--ops-text-sec);
 }
+
+[data-ops-ui="v1"] .tv-ctrl-details-btn {
+  min-height: 34px;
+  height: auto;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  text-decoration: none;
+}
