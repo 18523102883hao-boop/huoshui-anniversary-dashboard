@@ -315,7 +315,7 @@ function LeadDetail({
     }
   }
 
-  // 仅在客户或状态切换时重置表单；同一客户保存后刷新详情（detail 对象更新）时保留输入，避免「跟进已保存，预约未保存」时丢失预约内容
+  // 仅在切换客户时重置表单；同一客户刷新状态或详情时保留草稿。
   useEffect(() => {
     setResult('');
     setIntent(owned?.intent_level || '');
@@ -331,7 +331,7 @@ function LeadDetail({
     setApptAt(toLocalInput(owned?.appointment_at) || defaultFutureInput(27));
     setApptNote('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail.lead.id, detail.lead.pool_status]);
+  }, [detail.lead.id]);
 
   const dirty = Boolean(note.trim() || (withAppt && apptNote.trim()));
   useEffect(() => {

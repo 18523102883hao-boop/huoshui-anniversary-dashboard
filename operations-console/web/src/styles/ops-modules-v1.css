@@ -1053,6 +1053,12 @@
     gap: 2px 8px !important;
     align-items: center !important;
   }
+  [data-ops-ui="v1"] .crm-pool-page .s4-page-header > div:first-child {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    column-gap: 6px;
+  }
   [data-ops-ui="v1"] .crm-pool-page .s4-page-header h1 {
     font-size: 17px !important;
     line-height: 1.2 !important;

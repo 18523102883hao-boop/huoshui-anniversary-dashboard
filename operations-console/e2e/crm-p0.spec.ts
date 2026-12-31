@@ -593,10 +593,10 @@ test('CRM P3 手机 390×844 团队切换热区和公海首客', async ({ page, 
   await testInfo.attach('CRM 手机测量', { body: JSON.stringify({ heights, y, overflow }), contentType: 'application/json' });
   expect(y).toBeLessThan(320);
   expect(overflow).toBe(0);
-  await shot(page, 'crm_pool_mobile_390');
+  await shot(page, 'crm_pool_mobile_390', { fullPage: false, scale: 'css' });
   await buttons[1].click();
   await expect(page.getByTestId('crm-admin-panel')).toBeVisible();
-  await shot(page, 'crm_switch_mobile_390');
+  await shot(page, 'crm_switch_mobile_390', { fullPage: false, scale: 'css' });
 });
 
 test('CRM P3 双会话版本冲突保留草稿，复核后连续保存且刷新仍见摘要', async ({ page, baseURL, isMobile }) => {
@@ -619,7 +619,7 @@ test('CRM P3 双会话版本冲突保留草稿，复核后连续保存且刷新�
     await page.getByTestId('crm-tab-mine').click();
     const row = page.getByTestId('crm-mine-item').filter({ hasText: '最近：已接通 · 初始跟进摘要' });
     await expect(row).toBeVisible();
-    if (!isMobile) await shot(page, 'crm_persisted_summary_desktop_1440');
+    if (!isMobile) await shot(page, 'crm_persisted_summary_desktop_1440', { fullPage: false, mask: [page.getByTestId('crm-lead-phone')], maskColor: '#e5e7eb' });
     await row.click();
     await expect(page.getByTestId('crm-timeline')).toContainText('初始跟进摘要');
     if (isMobile) await page.getByTestId('crm-thumb-followup').click();
@@ -645,7 +645,7 @@ test('CRM P3 双会话版本冲突保留草稿，复核后连续保存且刷新�
     await expect(page.getByTestId('crm-appointment-note')).toHaveValue('本端预约草稿');
     if (!isMobile) {
       await banner.scrollIntoViewIfNeeded();
-      await shot(page, 'crm_version_conflict_desktop_1440');
+      await shot(page, 'crm_version_conflict_desktop_1440', { mask: [page.getByTestId('crm-lead-phone')], maskColor: '#e5e7eb' });
     }
     await banner.getByRole('button', { name: '刷新最新记录' }).click();
     await expect(banner).toBeHidden();
@@ -662,6 +662,8 @@ test('CRM P3 双会话版本冲突保留草稿，复核后连续保存且刷新�
     expect(appointment.request().postDataJSON().expectedUpdatedAt).toBe((await followup.json()).data.lead.updated_at);
     await expect(page.getByTestId('crm-timeline')).toContainText('本端预约草稿');
     await page.reload();
+    await expect(page.getByTestId('crm-today-item').filter({ hasText: '最近：预约到店' })).toBeVisible();
+    await page.getByTestId('crm-tab-mine').click();
     await expect(page.getByTestId('crm-mine-item').filter({ hasText: '最近：预约到店' })).toBeVisible();
   } finally { await other.dispose(); }
 });

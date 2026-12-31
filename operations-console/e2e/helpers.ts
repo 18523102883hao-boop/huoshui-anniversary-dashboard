@@ -81,10 +81,10 @@ export async function gotoDesktopTab(page: Page, name: string) {
   await page.locator('.sidebar-nav').getByRole('link', { name }).click();
 }
 
-export async function shot(page: Page, name: string) {
+export async function shot(page: Page, name: string, options: Parameters<Page['screenshot']>[0] = {}) {
   if (!process.env.ASSESSMENT_SCREENSHOT_DIR) return;
   await page.waitForTimeout(320); // 等待过渡动效结束，截图才是最终视觉状态
-  await page.screenshot({ path: `${process.env.ASSESSMENT_SCREENSHOT_DIR}/${name}.png`, fullPage: true });
+  await page.screenshot({ fullPage: true, ...options, path: `${process.env.ASSESSMENT_SCREENSHOT_DIR}/${name}.png` });
 }
 
 /**

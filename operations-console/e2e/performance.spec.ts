@@ -1,8 +1,12 @@
 import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
-import { ACCOUNTS, expectNoHorizontalOverflow, gotoDesktopTab, login, shot } from './helpers';
+import { ACCOUNTS, expectNoHorizontalOverflow, gotoDesktopTab, login, resetSyntheticState, shot } from './helpers';
 
 const PUBLIC = '/assessment';
+
+test.beforeEach(async ({ request }) => {
+  await resetSyntheticState(request);
+});
 const managerAccount = (mobile: boolean) => {
   const phone = ['138', '0000', mobile ? '0005' : '0004'].join('');
   return { phone, password: phone.slice(-6) };
@@ -398,7 +402,7 @@ test('社媒桌面全宽内嵌、刷新、切换账号、离线提示、非法�
   await expect(page.getByText('本机服务 · 未配置')).toBeVisible();
   await expect(page.locator('iframe[title="社媒管理（麦田）"]')).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
-  await shot(page, 'social_desktop_1440');
+  await shot(page, 'social_desktop_1440', { fullPage: false });
   expect(probes).toHaveLength(0);
   expect(consoleErrors).toHaveLength(0);
 
@@ -481,7 +485,7 @@ test('社媒桌面全宽内嵌、刷新、切换账号、离线提示、非法�
 
   // 跨账号隔离：经理看不到总监链接，可独立保存并清除
   await page.request.post('/api/auth/logout');
-  await login(page, { ...managerAccount(false), password: 'SyntheticManager2026' });
+  await enterManager(page, false);
   await page.goto(PUBLIC + '/social-media');
   await expect(iframe).toHaveCount(0);
   await expect(openBtn).toBeDisabled();
@@ -557,7 +561,7 @@ test('社媒手机端（390×844）不渲染本机 iframe、显示引导提示�
   await expect(page.locator('iframe[title="社媒管理（麦田）"]')).toHaveCount(0);
   await expect(openBtn).toBeEnabled();
   await expectNoHorizontalOverflow(page);
-  await shot(page, 'social_mobile_390');
+  await shot(page, 'social_mobile_390', { fullPage: false, scale: 'css' });
 
   await openBtn.click();
   expect(await page.evaluate(() => Reflect.get(window, '__socialOpen'))).toEqual([first, '_blank', 'noopener,noreferrer']);
