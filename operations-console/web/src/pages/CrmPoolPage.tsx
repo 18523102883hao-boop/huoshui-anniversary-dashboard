@@ -1240,7 +1240,7 @@ function AdminPanel({ toast, onChanged, syntheticOnly }: { toast: ToastFn; onCha
 
       <section className="card crm-admin-section" data-testid="crm-admin-owners">
         <div className="crm-card-head"><h2>每人领取 / 跟进 / 转化明细</h2><span className="crm-muted">一键转交或离职回池：同步转移权限并撤销旧归属人访问，留审计日志</span></div>
-        {overview.owners.length === 0 ? <div className="crm-empty">暂无人员数据；请先导入合成批次并领取客户。</div> : (
+        {overview.owners.length === 0 ? <div className="crm-empty">{syntheticOnly ? '暂无人员数据；请先导入合成批次并领取客户。' : '暂无人员数据。'}</div> : (
           <div className="crm-table-wrap">
             <table className="crm-table crm-owners-table">
               <thead><tr><th>员工</th><th className="num">在库(当前)</th><th className="num">领取(累计)</th><th className="num">24h首跟(当前)</th><th className="num">意向(当前)</th><th className="num">预约(当前)</th><th className="num">成交(当前)</th><th className="num">退回(累计)</th><th className="num">逾期(当前)</th><th>主管操作</th></tr></thead>
