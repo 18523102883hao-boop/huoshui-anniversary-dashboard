@@ -851,7 +851,7 @@
   }
 }
 
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   [data-ops-ui="v1"] .drawer {
     width: 100vw;
     top: auto;

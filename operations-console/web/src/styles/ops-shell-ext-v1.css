@@ -16,7 +16,7 @@
   }
 }
 
-@media (min-width: 752px) and (max-width: 1079px) {
+@media (min-width: 768px) and (max-width: 1079px) {
   .s4-app[data-ops-ui="v1"] .app-main.full-bleed {
     margin-left: 0 !important;
     padding: 0 !important;
@@ -25,7 +25,7 @@
   }
 }
 
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   .s4-app[data-ops-ui="v1"] .app-main.full-bleed {
     margin-left: 0 !important;
     padding: calc(52px + var(--s4-sat)) 0 calc(58px + var(--s4-sab)) 0 !important;
@@ -611,7 +611,7 @@
   color: var(--ops-text);
 }
 
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   [data-ops-ui="v1"] .social-setup-stage {
     padding: 14px 12px 24px;
   }

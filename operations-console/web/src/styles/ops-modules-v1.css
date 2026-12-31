@@ -836,8 +836,8 @@
   padding: 10px 0 0;
 }
 
-/* ==================== 手机端细节精修（<=751px） ==================== */
-@media (max-width: 751px) {
+/* ==================== 手机端细节精修（<=767px） ==================== */
+@media (max-width: 767px) {
   /* CRM KPI「在库 0/20 / 21/25」单行不换行 */
   [data-ops-ui="v1"] .crm-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1032,12 +1032,79 @@
   color: var(--ops-warn);
 }
 
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   [data-ops-ui="v1"] .tasks-view-tab {
     min-height: 44px;
     padding: 6px 14px;
   }
   [data-ops-ui="v1"] .tasks-kpi-card-btn {
     min-height: 44px;
+  }
+}
+
+/* ==================== P1-1 客户 CRM 双端重构（B+ 四边 1px 细框；覆盖旧版 CRM 规则的紧凑覆写） ==================== */
+[data-ops-ui="v1"] .crm-pool-page .s4-page-header h1 {
+  color: var(--ops-text);
+}
+
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .crm-pool-page .s4-page-header {
+    margin-bottom: 4px !important;
+    gap: 4px 8px !important;
+    align-items: center !important;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .s4-page-header h1 {
+    font-size: 17px !important;
+    line-height: 1.2 !important;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .s4-page-header .muted {
+    margin-top: 0 !important;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .crm-top-actions {
+    gap: 4px !important;
+    flex-wrap: nowrap;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .crm-top-capacity {
+    min-height: 28px;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .crm-scope-switch {
+    padding: 1px;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .crm-scope-switch button {
+    min-height: 28px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .crm-scope-sep {
+    font-size: 10px;
+    padding: 0;
+  }
+  [data-ops-ui="v1"] .crm-pool-page .crm-icon-btn {
+    width: 30px;
+    min-width: 30px;
+    min-height: 30px !important;
+  }
+  [data-ops-ui="v1"] .crm-lead-row {
+    padding: 9px 10px;
+  }
+  [data-ops-ui="v1"] .crm-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    padding: 8px 9px;
+  }
+  [data-ops-ui="v1"] .crm-meta-grid > div {
+    gap: 2px;
+  }
+  [data-ops-ui="v1"] .crm-meta-grid span {
+    font-size: 10.5px;
+  }
+  [data-ops-ui="v1"] .crm-meta-grid strong {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  [data-ops-ui="v1"] .crm-tabs button {
+    min-height: 42px;
   }
 }

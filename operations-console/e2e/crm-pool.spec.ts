@@ -145,7 +145,7 @@ test('CRM公海·员工全闭环：分页/筛选/详情返回保持、脱敏→�
   await loginCrm(page, '13800000001', '000001');
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
-  await page.getByTestId('crm-pool-entry').click();
+  await page.getByTestId('crm-tab-pool').click();
   await expect(page.getByTestId('crm-pool-capacity-banner')).toContainText('在库 0/20');
   const inlineMetrics = await page.getByTestId('crm-capacity-inline').evaluate((el) => {
     const style = window.getComputedStyle(el);
@@ -227,7 +227,7 @@ test('CRM公海·员工全闭环：分页/筛选/详情返回保持、脱敏→�
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
 
   // 第二轮：领取 → 长列表滚动后打开「退回公海」底部弹层 + m3 焦点陷阱/关闭归还/内联错误
-  await page.getByTestId('crm-pool-entry').click();
+  await page.getByTestId('crm-tab-pool').click();
   await clickFirstClaimable(page);
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('1/20');
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -268,7 +268,7 @@ test('CRM公海·员工全闭环：分页/筛选/详情返回保持、脱敏→�
   await page.getByTestId('crm-confirm-return').click();
   await expect(page.getByTestId('crm-sheet-return')).toBeHidden();
   await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
-  await page.getByTestId('crm-pool-entry').click();
+  await page.getByTestId('crm-tab-pool').click();
   const coolingCard = page.locator('[data-testid="crm-pool-item"]', { hasText: '冷却中' }).first();
   await expect(coolingCard).toBeVisible();
   await expect(coolingCard).toContainText('冷却至');
@@ -388,17 +388,17 @@ test('CRM公海·列表返回恢复：筛选 + 第 2 页 + 滚动锚点，进入
   test.skip(isMobile, DESKTOP_ONLY);
   await ensureBatchImported(baseURL || '');
   await loginCrm(page, '13800000003', '000003');
-  await page.getByTestId('crm-pool-entry').click();
+  await page.getByTestId('crm-tab-pool').click();
   await expect(page.getByTestId('crm-pool-total')).toBeVisible();
   await page.getByTestId('crm-pool-source').selectOption('排卡课');
   await expect(page.getByTestId('crm-pool-list')).toBeVisible();
   await page.getByTestId('crm-pool-next').click();
   await expect(page.getByTestId('crm-pool-page-info')).toContainText('第 2 /');
   const listBefore = await page.locator('[data-testid="crm-pool-item"]').evaluateAll((items) => items.map((item) => item.getAttribute('data-lead-id')));
-  await page.locator('[data-testid="crm-pool-item"]').nth(6).scrollIntoViewIfNeeded();
+  await page.locator('[data-testid="crm-pool-item"]').nth(15).scrollIntoViewIfNeeded();
   const scrollBefore = await page.evaluate(() => window.scrollY);
   expect(scrollBefore).toBeGreaterThan(80);
-  await page.locator('[data-testid="crm-pool-item"]').nth(6).getByTestId('crm-pool-detail-btn').click();
+  await page.locator('[data-testid="crm-pool-item"]').nth(15).getByTestId('crm-pool-detail-btn').click();
   await expect(page.getByTestId('crm-lead-detail')).toBeVisible();
   await expect(page.getByTestId('crm-lead-detail')).toContainText('公海 · 脱敏');
   await page.getByTestId('crm-detail-back').click();
@@ -439,15 +439,14 @@ test('CRM公海·手机端：工作台三Tab + 客户公海内部入口、325 �
   await loginCrm(page, '13800000002', '000002');
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page.getByTestId('crm-tab-today')).toBeVisible();
-  await expect(page.getByTestId('crm-tab-overdue')).toBeVisible();
   await expect(page.getByTestId('crm-tab-mine')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-entry')).toBeVisible();
-  expect(await page.getByRole('tab', { name: /公海/ }).count()).toBe(0);
+  await expect(page.getByTestId('crm-tab-pool')).toBeVisible();
+  expect(await page.getByRole('tab', { name: /公海/ }).count()).toBe(1);
   await expectNoHorizontalOverflow(page);
   await shot(page, 'crm-pool-mobile-today.png');
 
   // 客户公海内部入口：服务端分页 30/页、总数 325、DOM/首屏高度可控；「在库 X/20」不折行
-  await page.getByTestId('crm-pool-entry').click();
+  await page.getByTestId('crm-tab-pool').click();
   await expect(page.getByTestId('crm-pool-list')).toBeVisible();
   await expect(page.getByTestId('crm-pool-total')).not.toHaveText('0');
   await expect(page.locator('[data-testid="crm-pool-item"]')).toHaveCount(30);
@@ -470,7 +469,9 @@ test('CRM公海·手机端：工作台三Tab + 客户公海内部入口、325 �
   await expectNoHorizontalOverflow(page);
   await shot(page, 'crm-pool-mobile-pool-masked.png');
 
-  // 筛选 + 第 2 页 + 滚动锚点 → 详情返回保持
+  // 筛选（手机端折叠面板）+ 第 2 页 + 滚动锚点 → 详情返回保持
+  await page.getByTestId('crm-pool-filter-toggle').click();
+  await expect(page.getByTestId('crm-pool-source')).toBeVisible();
   await page.getByTestId('crm-pool-source').selectOption('排卡课');
   await expect(page.getByTestId('crm-pool-list')).toBeVisible();
   await expect(page.locator('[data-testid="crm-pool-item"]').first()).toContainText('排卡课');
@@ -533,7 +534,6 @@ test('CRM公海·手机端：工作台三Tab + 客户公海内部入口、325 �
   await shot(page, 'crm-pool-mobile-dialer.png');
   await page.getByTestId('crm-dial-end').click();
   await expect(page.getByTestId('crm-sheet-dialer')).toBeHidden();
-  await expect(page.getByTestId('crm-followup-card')).toBeVisible();
 
   // m3：移动端 toast 位于底部导航上方安全区，与顶部栏/页面标题不重叠
   const toastBox = await page.locator('.toast').last().boundingBox();
@@ -545,10 +545,19 @@ test('CRM公海·手机端：工作台三Tab + 客户公海内部入口、325 �
   expect(overlapsTopbar).toBe(false);
   expect(toastBox!.y + toastBox!.height).toBeLessThanOrEqual(viewport.height + 1);
 
-  // 退回弹层：固定在视口底部且完整可见、无横向溢出
+  // 底部固定拇指栏「记跟进」→ 半屏合一表单 Sheet
+  await expect(page.getByTestId('crm-thumb-bar')).toBeVisible();
+  await page.getByTestId('crm-thumb-followup').click();
+  await expect(page.getByTestId('crm-sheet-followup')).toBeVisible();
+  await expect(page.getByTestId('crm-followup-card')).toBeVisible();
+  await page.getByTestId('crm-sheet-followup').getByRole('button', { name: '关闭弹层' }).click();
+  await expect(page.getByTestId('crm-sheet-followup')).toBeHidden();
+
+  // 底部拇指栏「更多」→ 退回公海（弹层固定在视口底部且完整可见、无横向溢出）
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await page.getByTestId('crm-return-btn').scrollIntoViewIfNeeded();
-  await page.getByTestId('crm-return-btn').click();
+  await page.getByTestId('crm-thumb-more').click();
+  await expect(page.getByTestId('crm-sheet-more')).toBeVisible();
+  await page.getByTestId('crm-more-return').click();
   await expect(page.getByTestId('crm-sheet-return')).toBeVisible();
   const box = await page.getByTestId('crm-sheet-return').boundingBox();
   expect(box!.y).toBeGreaterThanOrEqual(0);
@@ -582,8 +591,8 @@ test('CRM公海·路由一致：/assessment/crm-pool 与 /assessment/#/crm-pool 
   await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByTestId('crm-tab-overdue')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-entry')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-mine')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-pool')).toBeVisible();
 });
 
 /* ============================== R3-04 手机端：跟进历史真实总数与加载更多 ============================== */
@@ -771,7 +780,9 @@ test('CRM公海·R4-02 手机端保存跟进与延迟第 2 页重叠：旧分页
   await loadMore.click();
   await Promise.race([page2Arrived, new Promise((_, reject) => setTimeout(() => reject(new Error('第 2 页分页请求未发出')), 10000))]);
 
-  // 旧第 2 页请求挂起期间通过正常表单保存新跟进 → 详情刷新至 121 条，同时作废旧分页请求
+  // 旧第 2 页请求挂起期间通过底部拇指栏「记跟进」半屏合一表单保存新跟进 → 详情刷新至 121 条，同时作废旧分页请求
+  await page.getByTestId('crm-thumb-followup').click();
+  await expect(page.getByTestId('crm-sheet-followup')).toBeVisible();
   await page.getByTestId('crm-result-connected').click();
   await page.getByTestId('crm-intent-high').click();
   await page.getByTestId('crm-followup-note').fill(NEW_NOTE);

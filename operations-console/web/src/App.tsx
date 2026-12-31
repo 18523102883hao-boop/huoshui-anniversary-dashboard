@@ -202,7 +202,7 @@ export function App() {
       />
       <Route
         path="/performance"
-        element={hasVenueAccess ? <AppLayout fullBleed><PerformancePage role={role} /></AppLayout> : <Navigate to={home} replace />}
+        element={hasVenueAccess ? <AppLayout fullBleed opsUiV1><PerformancePage role={role} /></AppLayout> : <Navigate to={home} replace />}
       />
       <Route
         path="/tasks"

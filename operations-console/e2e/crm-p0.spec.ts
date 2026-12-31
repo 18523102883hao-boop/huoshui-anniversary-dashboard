@@ -3,17 +3,16 @@ import { expect, test } from './fixtures';
 import { expectNoHorizontalOverflow, resetSyntheticState, shot } from './helpers';
 
 /**
- * 客户 CRM 系统 P0 双端回归（全合成数据 mock-server，不连线上）：
- * - 经营中枢一级菜单统一「客户 CRM 系统」，企微展示标题「28度客户CRM」；
- * - 统一工作台默认「今日待跟进」，展示「逾期」「我的客户」，「客户公海」收为内部入口；
- * - 企微入口 /assessment/crm-pool/ 未登录显示登录页，登录后直达统一工作台默认今日待跟进；
- * - 兼容旧链接（物理路径 / 尾斜杠 / Hash 深链 / ?crmTab=pool|mine|today 查询串），权限与领取归属/跟进/退回不变；
- * - 每个用例前经 --allow-reset 测试专用端点重置合成内存夹具，独立运行与合并运行均不依赖用例顺序。
+ * 客户 CRM 系统 P1 双端回归（全合成数据 mock-server，不连线上）：
+ * - 顶栏瘦身：标题「客户 CRM 系统」+ 仅在测试模式展示「测试模式」徽标 + 在库胶囊 + 刷新 + 「统一工作台 ｜ 团队管理」；
+ * - 一级三栏平铺：今日待办 / 我的客户 / 客户公海（无旧「客户公海」内部入口卡片与「返回统一工作台」夹层）；
+ * - 旧深链 100% 兼容：?crmTab=today|overdue|mine|pool（物理路径查询串与 Hash 深链）；overdue 落今日待办并自动选中「逾期优先」；
+ * - 今日待办按客户去重 + 横滑快捷筛选胶囊；详情时间轴置顶 + 手机底部拇指栏 + 半屏合一 Sheet + 电脑驾驶舱；
+ * - 企微入口 /assessment/crm-pool/ 未登录显示登录页，登录后直达今日待办；角色权限与领取/跟进/成交/退回不变。
  */
 
 const DESKTOP_ONLY = '桌面端执行一次即可';
 
-// 共享内存 mock-server 夹具隔离：每个用例开始前重置为初始合成种子，消除用例/文件顺序依赖。
 test.beforeEach(async ({ request }) => {
   await resetSyntheticState(request);
 });
@@ -39,7 +38,11 @@ async function ensureBatchImported(baseURL: string) {
   } finally { await admin.dispose(); }
 }
 
-/* ============================== 客户 CRM 系统 P0：统一命名 / 统一工作台 / 逾期 / 公海内部入口 / 旧链接 ============================== */
+function localInput(hoursFromNow: number): string {
+  const d = new Date(Date.now() + hoursFromNow * 3600 * 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 async function submitLoginForm(page: import('@playwright/test').Page, phone: string, password: string) {
   await expect(page.locator('.login-card')).toBeVisible();
@@ -74,9 +77,9 @@ async function ensureClaimedLeadForCoach(baseURL: string) {
   throw new Error('无法准备在库客户用于逾期视图回归');
 }
 
-/* ============================== 桌面：一级菜单 / 企微标题 / 统一工作台 / 内部入口 ============================== */
+/* ============================== 桌面：P1 顶栏 / 一级三栏 / 视图切换 ============================== */
 
-test('CRM P0·桌面：一级菜单统一「客户 CRM 系统」、企微标题「28度客户CRM」、统一工作台默认今日待跟进与客户公海内部入口', async ({ page, isMobile }) => {
+test('CRM P1·桌面：顶栏瘦身 + 一级三栏平铺今日待办/我的客户/客户公海 + 统一工作台｜团队管理切换 + 去内部入口夹层', async ({ page, isMobile }) => {
   test.skip(isMobile, DESKTOP_ONLY);
   await loginCrmP0Ui(page, '13800000000', '000000');
   await expect(page.getByTestId('s4-home')).toBeVisible();
@@ -91,75 +94,71 @@ test('CRM P0·桌面：一级菜单统一「客户 CRM 系统」、企微标题�
   await expect(page).toHaveURL(/\/assessment\/crm-pool\/?$/);
   await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
 
-  // 2. 企微展示标题「28度客户CRM」+ 页面一级标题「客户 CRM 系统」+ 统一工作台视图按钮
+  // 2. 顶栏瘦身：标题 + 仅测试模式徽标 + 在库胶囊 + 刷新 + 统一工作台 ｜ 团队管理
   await expect(page).toHaveTitle('28度客户CRM');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('客户 CRM 系统');
-  await expect(page.locator('.crm-pool-page .s4-page-header')).toContainText('28度客户CRM');
+  await expect(page.getByTestId('crm-synthetic-mode-badge')).toHaveText('测试模式');
+  await expect(page.getByTestId('crm-top-capacity')).toContainText('在库');
+  await expect(page.getByTestId('crm-capacity-held')).toHaveText('0/20');
+  await expect(page.getByTestId('crm-refresh-btn')).toHaveAttribute('aria-label', '刷新客户数据');
   await expect(page.getByTestId('crm-switch-employee')).toHaveText('统一工作台');
-  await expect(page.getByTestId('crm-switch-admin')).toBeVisible();
+  await expect(page.getByTestId('crm-switch-admin')).toHaveText('团队管理');
+  await expect(page.locator('.crm-scope-switch')).toContainText('统一工作台');
+  await expect(page.locator('.crm-scope-switch')).toContainText('｜');
+  await expect(page.locator('.crm-scope-switch')).toContainText('团队管理');
+  // 已删除冗余身份条、4 张空心统计卡、客户公海内部入口与返回按钮
+  await expect(page.locator('.crm-employee-head')).toHaveCount(0);
+  await expect(page.locator('.crm-strip')).toHaveCount(0);
+  await expect(page.getByTestId('crm-pool-entry')).toHaveCount(0);
+  await expect(page.getByTestId('crm-pool-back')).toHaveCount(0);
 
-  // 3. 默认今日待跟进；主分区仅 今日待跟进 / 逾期 / 我的客户
-  const tablist = page.getByRole('tablist', { name: '统一工作台分区' });
+  // 3. 一级三栏平铺：今日待办 / 我的客户 / 客户公海（均为 role=tab）
+  const tablist = page.getByRole('tablist', { name: '客户工作台分区' });
   const tabs = tablist.getByRole('tab');
   await expect(tabs).toHaveCount(3);
-  expect((await tabs.allInnerTexts()).map((text) => text.replace(/\d+/g, '').replace(/\s+/g, ''))).toEqual(['今日待跟进', '逾期', '我的客户']);
+  expect((await tabs.allInnerTexts()).map((text) => text.replace(/\d+/g, '').replace(/\s+/g, ''))).toEqual(['今日待办', '我的客户', '客户公海']);
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('crm-today-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-today-panel')).toContainText('今日待跟进');
-  await expect(page.getByTestId('crm-tab-overdue')).toBeVisible();
-  await expect(page.getByTestId('crm-tab-mine')).toBeVisible();
-  await expect(page.getByRole('tab', { name: /公海/ })).toHaveCount(0);
+  // 无在库客户时今日待办给行动化空态（去公海领客户），不再让员工回上方找入口
+  await expect(page.getByTestId('crm-empty-go-pool')).toBeVisible();
   await expectNoHorizontalOverflow(page);
   await shot(page, 'crm-p0-desktop-today');
 
-  // 4. 客户公海收为内部入口：工作台内二级入口（非 tab），可进入公海并返回原分区
-  const entry = page.getByTestId('crm-pool-entry');
-  await expect(entry).toBeVisible();
-  await expect(entry).toContainText('客户公海');
-  await expect(entry).toContainText('内部入口');
-  await expect(entry).not.toHaveAttribute('role', 'tab');
-
-  await page.getByTestId('crm-tab-overdue').click();
-  await expect(page.getByTestId('crm-overdue-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-tab-overdue')).toHaveAttribute('aria-selected', 'true');
-  await shot(page, 'crm-p0-desktop-overdue-tab-empty');
-
   await page.getByTestId('crm-tab-mine').click();
   await expect(page.getByTestId('crm-mine-panel')).toBeVisible();
-  await entry.click();
-  await expect(page.getByTestId('crm-pool-panel')).toBeVisible();
-  await expect(entry).toHaveAttribute('aria-current', 'page');
-  await shot(page, 'crm-p0-desktop-pool-entry');
-  await page.getByTestId('crm-pool-back').click();
-  await expect(page.getByTestId('crm-mine-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-mine')).toHaveAttribute('aria-selected', 'true');
+  await shot(page, 'crm-p0-desktop-mine-empty');
 
-  await page.getByTestId('crm-tab-today').click();
-  await entry.click();
+  await page.getByTestId('crm-tab-pool').click();
   await expect(page.getByTestId('crm-pool-panel')).toBeVisible();
-  await page.getByTestId('crm-pool-back').click();
-  await expect(page.getByTestId('crm-today-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-pool')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('crm-pool-total')).toBeVisible();
+  await expect(page.locator('.crm-split-placeholder')).toHaveCount(0);
+  await expect(page.getByTestId('crm-pool-entry')).toHaveCount(0);
+  await shot(page, 'crm-p0-desktop-pool');
 
-  // 5. 统一工作台 ↔ 管理看板切换后回到默认今日待跟进
+  // 4. 统一工作台 ↔ 团队管理切换后回到默认今日待办
   await page.getByTestId('crm-switch-admin').click();
   await expect(page.getByTestId('crm-admin-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-admin-owners')).toBeVisible();
   await page.getByTestId('crm-switch-employee').click();
   await expect(page.getByTestId('crm-today-panel')).toBeVisible();
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
 
-  // 6. 离开 CRM 路由恢复原文档标题
+  // 5. 离开 CRM 路由恢复原文档标题
   await page.locator('.sidebar-nav').getByRole('link', { name: '经营首页', exact: true }).click();
   await expect(page.getByTestId('s4-home')).toBeVisible();
   await expect(page).toHaveTitle('28° 活水泳训 · 管理中枢');
 });
 
-/* ============================== 双端：旧链接 / 角色权限 / 领取归属、跟进、退回 ============================== */
+/* ============================== 双端：旧深链 / 角色权限 / 领取 → 跟进 → 退回 / 成交 ============================== */
 
-test('CRM P0·旧链接与权限：默认今日待跟进，?crmTab 物理与 Hash 深链直达内部入口/我的客户，角色权限与领取归属/跟进/退回保持', async ({ page, baseURL, isMobile }) => {
+test('CRM P1·旧链接与权限：默认今日待办，?crmTab=today|overdue|mine|pool 及 Hash 深链全部兼容，领取→合一跟进→退回/成交闭环保留', async ({ page, baseURL, isMobile }) => {
   const suffix = isMobile ? 'mobile' : 'desktop';
   await ensureBatchImported(baseURL || '');
   await loginCrmP0Ui(page, '13800000001', '000001');
 
-  // 匿名与市场部角色仍不可访问 CRM 接口；非 HTML 的匿名校验请求与已登录市场部页面壳保持 401/403（HTML 导航登录页见下方企微入口用例）
+  // 匿名与市场部角色仍不可访问 CRM 接口
   const anon = await request.newContext({ baseURL });
   try {
     expect((await anon.get('/assessment/api/crm-pool/bootstrap')).status()).toBe(401);
@@ -172,28 +171,29 @@ test('CRM P0·旧链接与权限：默认今日待跟进，?crmTab 物理与 Has
     expect((await marketing.get('/assessment/crm-pool')).status).toBe(403);
   } finally { await marketing.dispose(); }
 
-  // 旧链接 1：物理路径 / 尾斜杠 / Hash 深链全部兼容，默认今日待跟进
+  // 旧链接 1：物理路径 / 尾斜杠 / Hash 深链全部兼容，默认今日待办 + 全部筛选
   for (const path of ['/assessment/crm-pool', '/assessment/crm-pool/', '/assessment/#/crm-pool']) {
     await page.goto(path);
     await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('crm-employee')).toBeVisible();
     await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('crm-today-panel')).toBeVisible();
+    await expect(page.getByTestId('crm-filter-all')).toHaveAttribute('aria-pressed', 'true');
     await expect(page).toHaveTitle('28度客户CRM');
   }
 
-  // 旧链接 2：?crmTab=pool（物理查询串 / Hash 深链查询串）直达客户公海内部入口
+  // 旧链接 2：?crmTab=pool（物理查询串 / Hash 深链查询串）直达一级「客户公海」
   for (const path of ['/assessment/crm-pool?crmTab=pool', '/assessment/#/crm-pool?crmTab=pool']) {
     await page.goto(path);
     await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('crm-pool-panel')).toBeVisible();
-    await expect(page.getByTestId('crm-pool-entry')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByTestId('crm-tab-pool')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('crm-pool-total')).not.toHaveText('0');
-    await page.getByTestId('crm-pool-back').click();
+    await page.getByTestId('crm-tab-today').click();
     await expect(page.getByTestId('crm-today-panel')).toBeVisible();
   }
 
-  // 旧链接 3：?crmTab=mine / today / 未知值回落今日待跟进
+  // 旧链接 3：?crmTab=mine / today / 未知值回落今日待办
   for (const path of ['/assessment/crm-pool?crmTab=mine', '/assessment/#/crm-pool?crmTab=mine']) {
     await page.goto(path);
     await expect(page.getByTestId('crm-mine-panel')).toBeVisible({ timeout: 15000 });
@@ -203,44 +203,115 @@ test('CRM P0·旧链接与权限：默认今日待跟进，?crmTab 物理与 Has
     await page.goto(path);
     await expect(page.getByTestId('crm-today-panel')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('crm-filter-all')).toHaveAttribute('aria-pressed', 'true');
+  }
+  // 旧链接 4：?crmTab=overdue 落到「今日待办」并自动选中「逾期优先」筛选胶囊
+  for (const path of ['/assessment/crm-pool?crmTab=overdue', '/assessment/#/crm-pool?crmTab=overdue']) {
+    await page.goto(path);
+    await expect(page.getByTestId('crm-today-panel')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('crm-filter-overdue')).toHaveAttribute('aria-pressed', 'true');
   }
 
-  // 角色权限：一线员工无管理看板切换，管理接口 403
+  // 角色权限：一线员工无团队管理切换，管理接口 403
   await page.goto('/assessment/crm-pool');
   await expect(page.getByTestId('crm-employee')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId('crm-switch-admin')).toHaveCount(0);
   expect((await page.request.get('/assessment/api/crm-pool/admin/overview')).status()).toBe(403);
 
-  // 领取归属 → 跟进 → 退回公海（经内部入口进入公海，兼容现有数据与流转）
-  await page.getByTestId('crm-pool-entry').click();
+  // 领取归属 → 合一表单记录跟进（桌面内联 / 手机半屏 Sheet）→ 退回公海
+  await page.getByTestId('crm-tab-pool').click();
   await expect(page.getByTestId('crm-pool-panel')).toBeVisible();
   const claimBtn = page.locator('[data-testid="crm-pool-item"] [data-testid="crm-claim-btn"]:not([disabled])').first();
-  if (await claimBtn.count()) {
-    await claimBtn.click();
-    await expect(page.getByTestId('crm-lead-detail')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId('crm-lead-status')).toContainText('跟进中');
-    const phone = (await page.getByTestId('crm-lead-phone').innerText()).trim();
-    expect(/^1390002\d{4}$/.test(phone)).toBe(true);
-    await expect(page.getByTestId('crm-followup-card')).toBeVisible();
-    await page.getByTestId('crm-result-connected').click();
-    await page.getByTestId('crm-intent-medium').click();
-    await page.getByTestId('crm-followup-note').fill('CRM P0 合成回归：内部入口领取后跟进');
-    await page.getByTestId('crm-save-followup').click();
-    await expect(page.getByTestId('crm-timeline')).toContainText('CRM P0 合成回归：内部入口领取后跟进', { timeout: 10000 });
-    await page.getByTestId('crm-return-btn').click();
-    await expect(page.getByTestId('crm-sheet-return')).toBeVisible();
-    await page.locator('[data-testid="crm-sheet-return"] [data-reason="暂无意向"]').click();
-    await page.getByTestId('crm-confirm-return').click();
-    await expect(page.getByTestId('crm-sheet-return')).toBeHidden({ timeout: 10000 });
-    await expect(page.getByTestId('crm-mine-panel')).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-    await shot(page, `crm-p0-${suffix}-after-return`);
+  await expect(claimBtn).toBeVisible();
+  await claimBtn.click();
+  await expect(page.getByTestId('crm-lead-detail')).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId('crm-lead-status')).toContainText('跟进中');
+  await expect(page.getByTestId('crm-capacity-held')).toHaveText('1/20');
+  const phone = (await page.getByTestId('crm-lead-phone').innerText()).trim();
+  expect(/^1390002\d{4}$/.test(phone)).toBe(true);
+
+  if (isMobile) {
+    await expect(page.getByTestId('crm-thumb-bar')).toBeVisible();
+    await page.getByTestId('crm-thumb-followup').click();
+    await expect(page.getByTestId('crm-sheet-followup')).toBeVisible();
   }
+  await expect(page.getByTestId('crm-followup-card')).toBeVisible();
+  await page.getByTestId('crm-result-connected').click();
+  await page.getByTestId('crm-intent-medium').click();
+  await page.getByTestId('crm-followup-note').fill('CRM P1 合成回归：领取后记录首次跟进');
+  await page.getByTestId('crm-followup-next').fill(localInput(2));
+  await page.getByTestId('crm-save-followup').click();
+  await expect(page.getByTestId('crm-timeline')).toContainText('CRM P1 合成回归：领取后记录首次跟进', { timeout: 10000 });
+  if (isMobile) await expect(page.getByTestId('crm-sheet-followup')).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, `crm-p1-${suffix}-after-followup`);
+
+  // 更多 → 退回公海（手机走底部拇指栏「更多」抽屉，电脑走「更多」下拉）
+  if (isMobile) {
+    await page.getByTestId('crm-thumb-more').click();
+    await expect(page.getByTestId('crm-sheet-more')).toBeVisible();
+    await expect(page.getByTestId('crm-sheet-more')).toContainText('3 天内公海暂不可领');
+    await page.getByTestId('crm-more-return').click();
+  } else {
+    await page.getByTestId('crm-more-btn').click();
+    await page.getByTestId('crm-return-btn').click();
+  }
+  await expect(page.getByTestId('crm-sheet-return')).toBeVisible();
+  await page.locator('[data-testid="crm-sheet-return"] [data-reason="暂无意向"]').click();
+  await page.getByTestId('crm-confirm-return').click();
+  await expect(page.getByTestId('crm-sheet-return')).toBeHidden({ timeout: 10000 });
+  await expect(page.getByTestId('crm-mine-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-mine')).toHaveAttribute('aria-selected', 'true');
+  await expectNoHorizontalOverflow(page);
+  await shot(page, `crm-p1-${suffix}-after-return`);
+
+  // 再领一位 → 合一表单（跟进 + 顺带预约到店）→ 标记成交 → 给出「前往企微业绩上报」入口
+  await page.getByTestId('crm-tab-pool').click();
+  const claimBtn2 = page.locator('[data-testid="crm-pool-item"] [data-testid="crm-claim-btn"]:not([disabled])').first();
+  await expect(claimBtn2).toBeVisible();
+  await claimBtn2.click();
+  await expect(page.getByTestId('crm-lead-detail')).toBeVisible({ timeout: 15000 });
+  if (isMobile) {
+    await page.getByTestId('crm-thumb-appt').click();
+    await expect(page.getByTestId('crm-sheet-appt')).toBeVisible();
+    await expect(page.getByTestId('crm-followup-with-appt')).toBeChecked();
+  }
+  await page.getByTestId('crm-result-connected').click();
+  await page.getByTestId('crm-followup-note').fill('CRM P1 合成回归：跟进与预约一次保存');
+  await page.getByTestId('crm-followup-next').fill(localInput(3));
+  if (!isMobile) {
+    await page.getByTestId('crm-followup-with-appt').check();
+  }
+  await page.getByTestId('crm-appointment-time').fill(localInput(27));
+  await page.getByTestId('crm-appointment-note').fill('周末亲子体验课');
+  await page.getByTestId('crm-save-followup').click();
+  await expect(page.getByTestId('crm-timeline')).toContainText('周末亲子体验课', { timeout: 10000 });
+  await expect(page.getByTestId('crm-timeline')).toContainText('CRM P1 合成回归：跟进与预约一次保存');
+
+  if (isMobile) {
+    await page.getByTestId('crm-thumb-more').click();
+    await expect(page.getByTestId('crm-sheet-more')).toBeVisible();
+    await page.getByTestId('crm-more-convert').click();
+  } else {
+    await page.getByTestId('crm-more-btn').click();
+    await page.getByTestId('crm-convert-btn').click();
+  }
+  await expect(page.getByTestId('crm-sheet-convert')).toBeVisible();
+  await page.getByTestId('crm-convert-note').fill('CRM P1 合成成交：亲子年卡');
+  await page.getByTestId('crm-confirm-convert').click();
+  await expect(page.getByTestId('crm-sheet-convert')).toBeHidden({ timeout: 10000 });
+  await expect(page.getByTestId('crm-lead-status')).toContainText('已成交', { timeout: 10000 });
+  await expect(page.getByTestId('crm-converted-banner')).toBeVisible();
+  await expect(page.getByTestId('crm-report-link')).toHaveAttribute('href', '/assessment/report');
+  await expect(page.getByTestId('crm-converted-banner')).toContainText('前往企微业绩上报');
+  await expectNoHorizontalOverflow(page);
+  await shot(page, `crm-p1-${suffix}-after-convert`);
 });
 
-/* ============================== 双端：逾期 Tab ============================== */
+/* ============================== 双端：今日待办去重 + 逾期优先筛选 ============================== */
 
-test('CRM P0·逾期视图：默认今日待跟进，逾期 Tab 展示服务端逾期客户与原因，点击可进入详情并返回', async ({ page, baseURL, isMobile }) => {
+test('CRM P1·今日待办：逾期客户置顶并展示原因，快捷胶囊「逾期优先」可筛选，点击进入详情并返回', async ({ page, baseURL, isMobile }) => {
   const suffix = isMobile ? 'mobile' : 'desktop';
   await ensureBatchImported(baseURL || '');
   const coach = await ensureClaimedLeadForCoach(baseURL || '');
@@ -263,38 +334,41 @@ test('CRM P0·逾期视图：默认今日待跟进，逾期 Tab 展示服务端�
   await page.goto('/assessment/crm-pool');
   await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
 
-  // 默认仍是今日待跟进；逾期提醒条与跳转按钮可见
+  // 默认今日待办；逾期提醒条与「只看逾期」按钮可见
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('crm-today-panel')).toBeVisible();
   await expect(page.getByTestId('crm-overdue-banner')).toBeVisible();
-  await expect(page.getByTestId('crm-overdue-count')).toContainText('1');
-  await expect(page.getByTestId('crm-tab-overdue-count')).toHaveText('1');
+  await expect(page.getByTestId('crm-overdue-banner')).toContainText('已暂停领取新客户');
+  await expect(page.getByTestId('crm-tab-today-count')).toHaveText('1');
+  await expect(page.getByTestId('crm-filter-overdue-count')).toHaveText('1');
+  await expect(page.getByTestId('crm-filter-nofirst-count')).toHaveText('1');
+  await expect(page.getByTestId('crm-today-item')).toContainText('24 小时内未首跟');
   await expectNoHorizontalOverflow(page);
 
+  // 只看逾期 → 今日待办 + 逾期优先筛选（去重后仅 1 位）
   await page.getByTestId('crm-overdue-view-btn').click();
-  await expect(page.getByTestId('crm-overdue-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-tab-overdue')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByTestId('crm-overdue-item')).toHaveCount(1);
-  await expect(page.getByTestId('crm-overdue-item')).toContainText('24 小时内未首跟');
-  await expect(page.getByTestId('crm-overdue-panel')).toContainText('逾期未跟进（1）');
+  await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('crm-filter-overdue')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('crm-today-item')).toHaveCount(1);
+  await expect(page.getByTestId('crm-today-item')).toContainText('24 小时内未首跟');
   await expectNoHorizontalOverflow(page);
-  await shot(page, `crm-p0-${suffix}-overdue`);
+  await shot(page, `crm-p1-${suffix}-today-overdue`);
 
-  await page.getByTestId('crm-overdue-item').click();
+  await page.getByTestId('crm-today-item').click();
   await expect(page.getByTestId('crm-lead-detail')).toBeVisible();
   await expect(page.getByTestId('crm-lead-status')).toContainText('跟进中');
+  await expect(page.getByTestId('crm-timeline')).toBeVisible();
   await page.getByTestId('crm-detail-back').click();
-  await expect(page.getByTestId('crm-overdue-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-overdue-item')).toHaveCount(1);
+  await expect(page.getByTestId('crm-today-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-today-item')).toHaveCount(1);
 });
 
-/* ============================== 手机端：底部导航 / 抽屉 / 默认工作台 / 内部入口 ============================== */
+/* ============================== 手机端：底部导航 / 抽屉 / 公海首屏直见 / 详情时间轴 + 拇指栏 ============================== */
 
-test('CRM P0·手机端：底部导航与抽屉统一「客户 CRM 系统」、默认今日待跟进、内部入口进入公海并返回、无横向溢出', async ({ page, baseURL, isMobile }) => {
+test('CRM P1·手机端：三栏平铺 + 公海首屏直见客户（y<320）+ 详情时间轴置顶 + 底部拇指栏 + 半屏合一面板，无横向溢出', async ({ page, baseURL, isMobile }) => {
   test.skip(!isMobile, '手机端专项在 mobile 项目执行');
   await ensureBatchImported(baseURL || '');
   await loginCrmP0Ui(page, '13800000001', '000001');
-  // 拆分模式下教练登录后默认落地 CoachMate 体测端（真实 /overview），先进入经营端 CRM 页面再验证 S4 手机导航壳
   await page.goto('/assessment/crm-pool');
   await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
 
@@ -304,9 +378,7 @@ test('CRM P0·手机端：底部导航与抽屉统一「客户 CRM 系统」、�
   expect(bottomLabels).toEqual(['客户', '总览', '体测', '更多']);
   await bottomNav.getByRole('link', { name: '客户', exact: true }).click();
   await expect(page.getByTestId('crm-pool-page')).toBeVisible({ timeout: 15000 });
-  await expect(page).toHaveURL(/\/assessment\/crm-pool\/?$/);
-
-  // 顶栏标题与抽屉菜单统一「客户 CRM 系统」，抽屉无「客户公海」
+  // 顶栏标题与抽屉菜单统一「客户 CRM 系统」
   await expect(page.locator('.s4-mobile-bar-title')).toHaveText('客户 CRM 系统');
   await page.getByRole('button', { name: '打开导航' }).click();
   await expect(page.locator('.s4-drawer.open')).toBeVisible();
@@ -315,50 +387,102 @@ test('CRM P0·手机端：底部导航与抽屉统一「客户 CRM 系统」、�
   await expect(page.locator('.s4-drawer-nav').getByRole('link', { name: '客户公海', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '关闭抽屉' }).click();
 
-  // 默认今日待跟进 + 三 Tab + 内部入口
+  // 一级三栏平铺
   await expect(page.getByTestId('crm-employee')).toBeVisible();
   await expect(page).toHaveTitle('28度客户CRM');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('客户 CRM 系统');
-  const tabs = page.getByRole('tablist', { name: '统一工作台分区' }).getByRole('tab');
+  const tabs = page.getByRole('tablist', { name: '客户工作台分区' }).getByRole('tab');
   await expect(tabs).toHaveCount(3);
-  expect((await tabs.allInnerTexts()).map((text) => text.replace(/\d+/g, '').replace(/\s+/g, ''))).toEqual(['今日待跟进', '逾期', '我的客户']);
+  expect((await tabs.allInnerTexts()).map((text) => text.replace(/\d+/g, '').replace(/\s+/g, ''))).toEqual(['今日待办', '我的客户', '客户公海']);
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('crm-today-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-entry')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-entry')).toContainText('客户公海');
-  await expect(page.getByTestId('crm-pool-entry')).toContainText('内部入口');
+  await expect(page.getByTestId('crm-pool-entry')).toHaveCount(0);
+  await expect(page.getByTestId('crm-pool-back')).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
   await shot(page, 'crm-p0-mobile-today');
 
-  // 逾期 Tab
-  await page.getByTestId('crm-tab-overdue').click();
-  await expect(page.getByTestId('crm-overdue-panel')).toBeVisible();
-  await expectNoHorizontalOverflow(page);
-  await shot(page, 'crm-p0-mobile-overdue-empty');
-
-  // 内部入口 → 客户公海（脱敏列表）→ 返回统一工作台
-  await page.getByTestId('crm-pool-entry').click();
+  // 客户公海：首屏直见第 1 位客户与领取按钮（y < 320），单行搜索 + 折叠筛选
+  await page.getByTestId('crm-tab-pool').click();
   await expect(page.getByTestId('crm-pool-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-total')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-entry')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('crm-tab-pool')).toHaveAttribute('aria-selected', 'true');
+  const firstCard = await page.locator('[data-testid="crm-pool-item"]').first().boundingBox();
+  const firstClaim = await page.locator('[data-testid="crm-pool-item"] [data-testid="crm-claim-btn"]').first().boundingBox();
+  expect(firstCard, '第 1 位公海客户应可见').not.toBeNull();
+  expect(firstCard!.y, `手机公海首客 y=${firstCard!.y} 应 < 320`).toBeLessThan(320);
+  expect(firstClaim!.y).toBeLessThan(844);
+  await expect(page.locator('.crm-pool-filter-panel')).toBeHidden();
+  await page.getByTestId('crm-pool-filter-toggle').click();
+  await expect(page.locator('.crm-pool-filter-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-pool-source')).toBeVisible();
   await expectNoHorizontalOverflow(page);
-  await shot(page, 'crm-p0-mobile-pool-entry');
-  await page.getByTestId('crm-pool-back').click();
-  await expect(page.getByTestId('crm-overdue-panel')).toBeVisible();
+  await shot(page, 'crm-p0-mobile-pool-first-screen');
 
-  // 我的客户 Tab
+  // 领取 → 详情时间轴置顶 + 底部固定拇指栏 + 半屏合一 Sheet
+  await page.locator('[data-testid="crm-pool-item"] [data-testid="crm-claim-btn"]:not([disabled])').first().click();
+  await expect(page.getByTestId('crm-lead-detail')).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId('crm-lead-status')).toContainText('跟进中');
+  await expect(page.getByTestId('crm-timeline')).toBeVisible();
+  const timelineBox = await page.getByTestId('crm-timeline').boundingBox();
+  expect(timelineBox, '时间轴应在首屏可见').not.toBeNull();
+  expect(timelineBox!.y, `手机详情时间轴 y=${timelineBox!.y} 应 < 844`).toBeLessThan(844);
+  await expect(page.getByTestId('crm-thumb-bar')).toBeVisible();
+  const thumbButtons = page.locator('.crm-thumb-btn');
+  await expect(thumbButtons).toHaveCount(5);
+  for (let i = 0; i < 5; i += 1) {
+    const box = await thumbButtons.nth(i).boundingBox();
+    expect(box!.height, `拇指栏按钮 ${i} 高度应 >= 48px`).toBeGreaterThanOrEqual(48);
+  }
+  const barBox = await page.getByTestId('crm-thumb-bar').boundingBox();
+  const navBox = await bottomNav.boundingBox();
+  expect(barBox!.y + barBox!.height).toBeLessThanOrEqual(navBox!.y + 2);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, 'crm-p0-mobile-detail');
+
+  // 记跟进半屏 Sheet：合一表单（拨打结果 / 意向 / 备注 / 快捷下次跟进 / 顺带预约到店）
+  await page.getByTestId('crm-thumb-followup').click();
+  await expect(page.getByTestId('crm-sheet-followup')).toBeVisible();
+  await expect(page.getByTestId('crm-followup-card')).toBeVisible();
+  await expect(page.getByTestId('crm-result-connected')).toBeVisible();
+  await expect(page.getByTestId('crm-followup-note')).toBeVisible();
+  for (const preset of ['today_pm', 'tomorrow_10', 'three_days', 'weekend', 'custom']) {
+    await expect(page.getByTestId(`crm-next-preset-${preset}`)).toBeVisible();
+  }
+  const sheetBox = await page.getByTestId('crm-sheet-followup').boundingBox();
+  expect(sheetBox!.y).toBeGreaterThan(0);
+  expect(sheetBox!.y + sheetBox!.height).toBeLessThanOrEqual(845);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, 'crm-p0-mobile-followup-sheet');
+  await page.getByTestId('crm-sheet-followup').getByRole('button', { name: '关闭弹层' }).click();
+  await expect(page.getByTestId('crm-sheet-followup')).toBeHidden();
+
+  // 约到店半屏 Sheet：自动勾选顺带预约到店并展开到店时间
+  await page.getByTestId('crm-thumb-appt').click();
+  await expect(page.getByTestId('crm-sheet-appt')).toBeVisible();
+  await expect(page.getByTestId('crm-followup-with-appt')).toBeChecked();
+  await expect(page.getByTestId('crm-appointment-time')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('crm-sheet-appt')).toBeHidden();
+
+  // 我的客户：搜索/筛选/排序 + 最近跟进摘要
+  await page.getByTestId('crm-detail-back').click();
+  await expect(page.getByTestId('crm-pool-panel')).toBeVisible();
   await page.getByTestId('crm-tab-mine').click();
   await expect(page.getByTestId('crm-mine-panel')).toBeVisible();
+  await expect(page.getByTestId('crm-mine-search')).toBeVisible();
+  await page.getByTestId('crm-mine-search').fill('不存在的关键词xyz');
+  await expect(page.getByTestId('crm-empty-clear-filter')).toBeVisible();
+  await page.getByTestId('crm-empty-clear-filter').click();
+  await expect(page.getByTestId('crm-mine-item').first()).toBeVisible();
+  await expect(page.getByTestId('crm-mine-item').first()).toContainText('最近');
   await expectNoHorizontalOverflow(page);
 });
 
 /* ============================== 企微入口默认页 / 旧深链未登录 ============================== */
 
-test('CRM P0·企微入口默认页：未登录打开 /assessment/crm-pool/ 展示登录页（非 401 JSON），登录后直达统一工作台默认今日待跟进，企微 UA 壳正常', async ({ page, baseURL, isMobile }) => {
+test('CRM P1·企微入口默认页：未登录打开 /assessment/crm-pool/ 展示登录页（非 401 JSON），登录后直达今日待办，企微 UA 壳正常', async ({ page, baseURL, isMobile }) => {
   const suffix = isMobile ? 'mobile' : 'desktop';
   const account = isMobile ? { phone: '13800000001', password: '000001' } : { phone: '13800000000', password: '000000' };
 
-  // 企微内置浏览器 UA + HTML 导航匿名请求入口壳：200 HTML（不是 401 JSON，也不跳转企微报单 OAuth），含 SPA 挂载点与 base，不含任何客户数据
   const wecom = await request.newContext({
     baseURL,
     extraHTTPHeaders: {
@@ -379,7 +503,6 @@ test('CRM P0·企微入口默认页：未登录打开 /assessment/crm-pool/ 展�
     }
   } finally { await wecom.dispose(); }
 
-  // 浏览器流程：未登录打开企微应用主页候选地址 → 登录页（文档标题 28度客户CRM）→ 登录后停留在 /assessment/crm-pool/ 并默认今日待跟进
   await page.goto('/assessment/crm-pool/');
   await expect(page.locator('.login-card')).toBeVisible({ timeout: 15000 });
   await expect(page).toHaveTitle('28度客户CRM');
@@ -393,31 +516,29 @@ test('CRM P0·企微入口默认页：未登录打开 /assessment/crm-pool/ 展�
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('客户 CRM 系统');
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('crm-today-panel')).toBeVisible();
-  await expect(page.getByTestId('crm-pool-entry')).toBeVisible();
+  await expect(page.getByTestId('crm-tab-pool')).toBeVisible();
   await expectNoHorizontalOverflow(page);
   await shot(page, `crm-p0-${suffix}-wecom-entry-today`);
 });
 
-test('CRM P0·旧深链未登录：/assessment/crm-pool/?crmTab=pool 与 /assessment/#/crm-pool?crmTab=mine 登录后保留分区，默认页与权限不变', async ({ page, baseURL, isMobile }) => {
+test('CRM P1·旧深链未登录：/assessment/crm-pool/?crmTab=pool 与 /assessment/#/crm-pool?crmTab=mine 登录后保留分区，默认页与权限不变', async ({ page, baseURL, isMobile }) => {
   const suffix = isMobile ? 'mobile' : 'desktop';
   await ensureBatchImported(baseURL || '');
 
-  // 旧物理深链 ?crmTab=pool：未登录先显示登录页，登录后直接进入客户公海内部入口，可返回统一工作台默认今日待跟进
   await page.goto('/assessment/crm-pool/?crmTab=pool');
   await expect(page.locator('.login-card')).toBeVisible({ timeout: 15000 });
   await expect(page).toHaveTitle('28度客户CRM');
   await submitLoginForm(page, '13800000001', '000001');
   await expect(page).toHaveURL(/\/assessment\/crm-pool\/\?crmTab=pool$/);
   await expect(page.getByTestId('crm-pool-panel')).toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId('crm-pool-entry')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('crm-tab-pool')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('crm-pool-total')).toHaveText('325');
   await expectNoHorizontalOverflow(page);
   await shot(page, `crm-p0-${suffix}-wecom-deeplink-pool`);
-  await page.getByTestId('crm-pool-back').click();
+  await page.getByTestId('crm-tab-today').click();
   await expect(page.getByTestId('crm-today-panel')).toBeVisible();
   await expect(page.getByTestId('crm-tab-today')).toHaveAttribute('aria-selected', 'true');
 
-  // 退出后打开旧 Hash 深链 ?crmTab=mine：未登录先显示登录页，登录后保留「我的客户」分区
   await page.request.post('/assessment/api/auth/logout');
   await page.goto('/assessment/#/crm-pool?crmTab=mine');
   await expect(page.locator('.login-card')).toBeVisible({ timeout: 15000 });
