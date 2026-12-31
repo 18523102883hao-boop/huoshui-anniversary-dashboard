@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Copy, Lock, RefreshCw, ArrowRight } from 'lucide-react';
-import { managerReportsApi } from '../lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Copy, Lock, RefreshCw, ArrowRight, FilePlus2 } from 'lucide-react';
+import { ApiError, managerReportsApi, tasksApi } from '../lib/api';
+import {
+  MANAGER_DRAFT_WARNING, alertsTotal, buildAlertsDraft, buildBannerDraft, buildManagerDraftCreatePayload,
+  draftNoticeText, validateManagerDraft
+} from '../lib/manager-report-draft';
+import type { ManagerDraftVisibility } from '../lib/manager-report-draft';
 import type { ManagerCardItem, ManagerReportRedBanner, ManagerReportsOverview } from '../lib/types';
+import { ModalDialog } from '../components/ModalDialog';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
 import { EmptyState, SkeletonCards, SkeletonRows } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
@@ -13,6 +19,18 @@ type DrawerState =
   | { kind: 'full_report'; manager: ManagerCardItem }
   | { kind: 'alerts'; manager: ManagerCardItem }
   | null;
+
+type DraftSource =
+  | { kind: 'banner'; banner: ManagerReportRedBanner }
+  | { kind: 'alerts'; manager: ManagerCardItem };
+
+interface DraftFormState {
+  source: DraftSource;
+  title: string;
+  detail: string;
+  dueDate: string;
+  visibility: ManagerDraftVisibility;
+}
 
 const RED_TAG_LABEL: Record<ManagerReportRedBanner['kind'], string> = {
   cross_day_shift: '跨日疑似错位',
@@ -80,6 +98,12 @@ export default function ManagerReportsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [drawer, setDrawer] = useState<DrawerState>(null);
+  // P2-1：红条 / 一线异常 → 追办草稿三段式人工确认门禁（未确认零写入，确认后仅入待审草稿箱）
+  const [draft, setDraft] = useState<DraftFormState | null>(null);
+  const [draftSaving, setDraftSaving] = useState(false);
+  const [draftError, setDraftError] = useState('');
+  const [draftNotice, setDraftNotice] = useState<{ deduped: boolean; text: string } | null>(null);
+  const draftBusyRef = useRef(false);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -121,6 +145,65 @@ export default function ManagerReportsPage() {
       toast('当前浏览器受限，请长按文字手动复制', 'error');
     }
   }, [toast]);
+
+  function openBannerDraft(banner: ManagerReportRedBanner) {
+    if (!data) return;
+    const next = buildBannerDraft(data, banner);
+    setDraft({ source: { kind: 'banner', banner }, title: next.title, detail: next.detail, dueDate: next.dueDate, visibility: next.visibility });
+    setDraftError('');
+    setDrawer(null);
+  }
+
+  function openAlertsDraft(manager: ManagerCardItem) {
+    if (!data) return;
+    const next = buildAlertsDraft(data.asOfDate, manager);
+    setDraft({ source: { kind: 'alerts', manager }, title: next.title, detail: next.detail, dueDate: next.dueDate, visibility: next.visibility });
+    setDraftError('');
+    setDrawer(null);
+  }
+
+  function closeDraft() {
+    if (draftSaving || draftBusyRef.current) return;
+    setDraft(null);
+    setDraftError('');
+  }
+
+  async function confirmDraft() {
+    if (!draft || !data || draftBusyRef.current) return;
+    const validation = validateManagerDraft(draft);
+    if (validation) {
+      setDraftError(validation);
+      return;
+    }
+    draftBusyRef.current = true;
+    setDraftSaving(true);
+    setDraftError('');
+    try {
+      const preset = draft.source.kind === 'banner'
+        ? buildBannerDraft(data, draft.source.banner)
+        : buildAlertsDraft(data.asOfDate, draft.source.manager);
+      const payload = buildManagerDraftCreatePayload({
+        title: draft.title,
+        detail: draft.detail,
+        dueDate: draft.dueDate,
+        visibility: draft.visibility,
+        sourceDedupeKey: preset.sourceDedupeKey
+      });
+      const result = await tasksApi.create(payload);
+      const deduped = Boolean((result as unknown as { deduped?: boolean }).deduped) || result.count === 0;
+      setDraft(null);
+      setDraftError('');
+      setDraftNotice({ deduped, text: draftNoticeText(deduped, payload.title) });
+      void loadData(true);
+    } catch (requestError) {
+      setDraftError(requestError instanceof ApiError
+        ? `${requestError.message}（请重试）`
+        : '确认入草稿失败，请重试（未写入任何内容）');
+    } finally {
+      draftBusyRef.current = false;
+      setDraftSaving(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -212,6 +295,16 @@ export default function ManagerReportsPage() {
           <RefreshCw size={14} className={refreshing ? 'spin' : ''} />
         </button>
       </div>
+
+      {/* P2-1：人工确认入草稿 / 幂等去重后的顶部状态条（仅提示已入待审草稿箱，不自动下发） */}
+      {draftNotice ? (
+        <div className="mgr-draft-notice" role="status" data-testid="mgr-draft-notice">
+          <CheckCircle2 size={15} />
+          <span>{draftNotice.text}</span>
+          <a className="mgr-draft-notice-link" href="/assessment/tasks?focus=drafts">前往任务盯办审核并下发 ›</a>
+          <button type="button" className="mgr-draft-notice-close" aria-label="关闭草稿提示" onClick={() => setDraftNotice(null)}>关闭</button>
+        </div>
+      ) : null}
 
       {/* 部分数据源降级提示 */}
       {degradedNames.length > 0 ? (
@@ -594,6 +687,17 @@ export default function ManagerReportsPage() {
                 </ul>
               </div>
             ) : null}
+            <div className="mgr-drawer-actions">
+              <button
+                type="button"
+                className="btn btn-primary mgr-draft-trigger"
+                data-testid="mgr-banner-create-draft"
+                onClick={() => openBannerDraft(drawer.banner)}
+              >
+                <FilePlus2 size={14} />
+                生成追办草稿
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -672,9 +776,115 @@ export default function ManagerReportsPage() {
                 </ul>
               ) : <div>无</div>}
             </div>
+            {alertsTotal(drawer.manager) > 0 ? (
+              <div className="mgr-drawer-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary mgr-draft-trigger"
+                  data-testid="mgr-alerts-create-draft"
+                  onClick={() => openAlertsDraft(drawer.manager)}
+                >
+                  <FilePlus2 size={14} />
+                  生成追办草稿
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </SlideOverDrawer>
+
+      {/* P2-1：追办草稿三段式人工确认弹窗（取消零写入 / 人工确认后才写入待审草稿箱） */}
+      <ModalDialog
+        open={draft !== null}
+        title="生成追办草稿（需人工确认）"
+        description="三段式门禁：核对依据 → 人工确认入草稿 → 任务盯办审核并下发"
+        onClose={closeDraft}
+        width={640}
+        testId="mgr-draft-modal"
+        footer={draft ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary mgr-draft-cancel-btn"
+              data-testid="mgr-draft-cancel"
+              disabled={draftSaving}
+              onClick={closeDraft}
+            >
+              取消（零写入）
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary mgr-draft-confirm-btn"
+              data-testid="mgr-draft-confirm"
+              disabled={draftSaving}
+              onClick={() => void confirmDraft()}
+            >
+              {draftSaving ? '写入中…' : '人工确认入草稿'}
+            </button>
+          </>
+        ) : null}
+      >
+        {draft ? (
+          <div className="mgr-draft-form">
+            <div className="mgr-draft-warning" role="note">{MANAGER_DRAFT_WARNING}</div>
+            <div className="mgr-draft-field">
+              <label className="field-label" htmlFor="mgr-draft-title">草稿标题 *</label>
+              <input
+                id="mgr-draft-title"
+                className="input"
+                data-testid="mgr-draft-title"
+                value={draft.title}
+                maxLength={160}
+                onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                placeholder="例如：核账追办｜泳训部·周经理跨日差额"
+              />
+            </div>
+            <div className="mgr-draft-field">
+              <label className="field-label" htmlFor="mgr-draft-detail">依据明细</label>
+              <textarea
+                id="mgr-draft-detail"
+                className="input mgr-draft-textarea"
+                data-testid="mgr-draft-detail"
+                rows={9}
+                maxLength={1000}
+                value={draft.detail}
+                onChange={(event) => setDraft({ ...draft, detail: event.target.value })}
+              />
+            </div>
+            <div className="mgr-draft-row">
+              <div className="mgr-draft-field">
+                <label className="field-label" htmlFor="mgr-draft-due">截止日（默认次日，可清空）</label>
+                <input
+                  id="mgr-draft-due"
+                  className="input"
+                  type="date"
+                  data-testid="mgr-draft-due"
+                  value={draft.dueDate}
+                  onChange={(event) => setDraft({ ...draft, dueDate: event.target.value })}
+                />
+              </div>
+              <div className="mgr-draft-field">
+                <label className="field-label" htmlFor="mgr-draft-visibility">可见范围</label>
+                <select
+                  id="mgr-draft-visibility"
+                  className="input"
+                  data-testid="mgr-draft-visibility"
+                  value={draft.visibility}
+                  onChange={(event) => setDraft({ ...draft, visibility: event.target.value as ManagerDraftVisibility })}
+                >
+                  <option value="team">团队公开</option>
+                  <option value="director_only">仅总监可见</option>
+                </select>
+              </div>
+            </div>
+            {draftError ? (
+              <div className="field-error mgr-draft-error" role="alert" data-testid="mgr-draft-error">
+                <AlertTriangle size={14} /> {draftError}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </ModalDialog>
     </section>
   );
 }

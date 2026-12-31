@@ -2,7 +2,7 @@ import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 import {
   ACCOUNTS, expectNoHorizontalOverflow, expectReadablePrimaryButton,
-  gotoDesktopTab, login, openDesktopNav, shot
+  gotoDesktopTab, login, openDesktopNav, resetSyntheticState, shot
 } from './helpers';
 
 const MANAGER = { phone: '13800000004', initialPassword: '000004' };
@@ -104,6 +104,148 @@ test.describe('经理日报 & 管理动作 · 双端与硬隔离验收', () => {
     // 8. 点击「前往任务盯办」直达 /assessment/tasks
     await page.getByRole('link', { name: /前往任务盯办/ }).click();
     await expect(page).toHaveURL(/\/assessment\/tasks$/);
+  });
+
+  test('P2-1 红条 / 一线异常一键生成追办草稿：三段式确认 → 取消零写入 → 人工确认入草稿 → 重复确认幂等去重', async ({ page, isMobile, request }) => {
+    test.skip(isMobile, '追办草稿三段式确认在桌面端验收');
+    await resetSyntheticState(request);
+    const taskPosts: Array<Record<string, unknown>> = [];
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && /\/api\/tasks$/.test(new URL(req.url()).pathname)) {
+        try { taskPosts.push(req.postDataJSON() as Record<string, unknown>); } catch { taskPosts.push({}); }
+      }
+    });
+    await login(page, ACCOUNTS.admin);
+    await gotoDesktopTab(page, '经理日报');
+    await expect(page.getByTestId('manager-reports-page')).toBeVisible();
+
+    // 1. 红条抽屉内新增「生成追办草稿」，原有只读警示文案原样保留
+    await page.getByTestId('mgr-red-banner-item').first().click();
+    const drawer = page.locator('.drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText('只读核对说明：本页面不提供“自动对齐 / 自动改目标 / 自动扣分”。差额核清前严禁覆盖任何一方数据。');
+    await expect(drawer.getByTestId('mgr-banner-create-draft')).toBeVisible();
+    await drawer.getByTestId('mgr-banner-create-draft').click();
+
+    // 2. 三段式确认弹窗：警示条 + 预填可编辑字段
+    const modal = page.getByTestId('mgr-draft-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText('未点击确认前不会写入任何内容；确认后仅存入任务盯办『待审草稿箱』，不会自动下发或发送消息。');
+    await expect(modal.getByTestId('mgr-draft-title')).not.toHaveValue('');
+    const bannerDetail = await modal.getByTestId('mgr-draft-detail').inputValue();
+    expect(bannerDetail).toContain('汇报日期：');
+    expect(bannerDetail).toContain('部门：泳训部');
+    expect(bannerDetail).toContain('经理：周经理');
+    expect(bannerDetail).toContain('逐单与核对线索：');
+    await expect(modal.getByTestId('mgr-draft-due')).toHaveValue('2026-12-22');
+    await expect(modal.getByTestId('mgr-draft-visibility')).toHaveValue('team');
+
+    // 3. 取消（零写入）：关闭弹窗且零 API 调用、无状态条
+    await modal.getByTestId('mgr-draft-cancel').click();
+    await expect(modal).toBeHidden();
+    expect(taskPosts.length, '取消后不得发起任何写入请求').toBe(0);
+    await expect(page.getByTestId('mgr-draft-notice')).toHaveCount(0);
+
+    // 4. 再次打开红条草稿：必填校验拦截空标题（仍零写入）
+    await page.getByTestId('mgr-red-banner-item').first().click();
+    await page.locator('.drawer').getByTestId('mgr-banner-create-draft').click();
+    await expect(modal).toBeVisible();
+    await modal.getByTestId('mgr-draft-title').fill('   ');
+    await modal.getByTestId('mgr-draft-confirm').click();
+    await expect(modal.getByTestId('mgr-draft-error')).toContainText('请填写草稿标题');
+    await expect(modal).toBeVisible();
+    expect(taskPosts.length, '空标题校验不得发起写入请求').toBe(0);
+
+    // 5. 人工确认入草稿：可编辑标题/截止日，仅写入待审草稿
+    await modal.getByTestId('mgr-draft-title').fill('E2E 追办草稿：泳训跨日差额');
+    await modal.getByTestId('mgr-draft-due').fill('2026-12-23');
+    await modal.getByTestId('mgr-draft-confirm').click();
+    await expect(modal).toBeHidden({ timeout: 15000 });
+    expect(taskPosts.length).toBe(1);
+    const bannerPayload = taskPosts[0];
+    expect(bannerPayload.title).toBe('E2E 追办草稿：泳训跨日差额');
+    expect(bannerPayload.status).toBe('draft');
+    expect(bannerPayload.assigneeUserIds).toEqual([]);
+    expect(bannerPayload.visibility).toBe('team');
+    expect(bannerPayload.dueDate).toBe('2026-12-23');
+    expect(bannerPayload.sourceType).toBe('chat');
+    expect(bannerPayload.sourceTitle).toBe('经理日报 · 追办草稿');
+    expect(String(bannerPayload.sourceDedupeKey)).toMatch(/^mgr-report:banner:[A-Za-z0-9:_.-]{1,150}$/);
+    expect(String(bannerPayload.sourceDedupeKey)).toMatch(/^[A-Za-z0-9:_.-]{8,160}$/);
+    const notice = page.getByTestId('mgr-draft-notice');
+    await expect(notice).toBeVisible();
+    await expect(notice.getByRole('link', { name: '前往任务盯办审核并下发 ›' })).toHaveAttribute('href', '/assessment/tasks?focus=drafts');
+    await expect(notice).toContainText('待审草稿箱');
+
+    // 待审草稿箱真实落库且仅 1 条
+    const tasksAfterFirst = await (await page.request.get('/assessment/api/tasks')).json();
+    const createdDrafts = (tasksAfterFirst.data.tasks as Array<Record<string, unknown>>)
+      .filter((task) => task.sourceTitle === '经理日报 · 追办草稿');
+    expect(createdDrafts.length).toBe(1);
+    expect(createdDrafts[0].status).toBe('draft');
+    expect(createdDrafts[0].title).toBe('E2E 追办草稿：泳训跨日差额');
+    expect(createdDrafts[0].sourceDedupeKey).toBe(bannerPayload.sourceDedupeKey);
+
+    // 6. 同一红条再次确认：服务端按 sourceDedupeKey 幂等去重，不重复创建
+    await page.getByTestId('mgr-red-banner-item').first().click();
+    await page.locator('.drawer').getByTestId('mgr-banner-create-draft').click();
+    await expect(modal).toBeVisible();
+    await modal.getByTestId('mgr-draft-confirm').click();
+    await expect(modal).toBeHidden({ timeout: 15000 });
+    expect(taskPosts.length).toBe(2);
+    expect(taskPosts[1].sourceDedupeKey).toBe(bannerPayload.sourceDedupeKey);
+    await expect(notice).toContainText('未重复创建');
+    const tasksAfterDedupe = await (await page.request.get('/assessment/api/tasks')).json();
+    expect((tasksAfterDedupe.data.tasks as Array<Record<string, unknown>>)
+      .filter((task) => task.sourceDedupeKey === bannerPayload.sourceDedupeKey).length).toBe(1);
+
+    // 7. 一线异常抽屉（三类总人数 > 0）同样提供「生成追办草稿」，可清空截止日并按部门幂等去重
+    await notice.getByRole('button', { name: '关闭草稿提示' }).click();
+    await expect(notice).toHaveCount(0);
+    await page.getByTestId('mgr-card-swim').getByRole('button', { name: /连续 0 单/ }).click();
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText('一线异常归口');
+    await drawer.getByTestId('mgr-alerts-create-draft').click();
+    await expect(modal).toBeVisible();
+    const alertsTitle = await modal.getByTestId('mgr-draft-title').inputValue();
+    expect(alertsTitle).toContain('泳训部·周经理');
+    const alertsDetail = await modal.getByTestId('mgr-draft-detail').inputValue();
+    expect(alertsDetail).toContain('一线昨日漏报（3 人）：教练丙、教练丁、教练乙');
+    expect(alertsDetail).toContain('教练丙（20 天）');
+    expect(alertsDetail).toContain('高过程低成交（1 人）');
+    expect(alertsDetail).toContain('教练乙（资源 14 · 电话 36 · 体验 4 · 私教 10 · 月累 0 元）');
+    await expect(modal.getByTestId('mgr-draft-due')).toHaveValue('2026-12-22');
+    await modal.getByTestId('mgr-draft-due').fill('');
+    await modal.getByTestId('mgr-draft-visibility').selectOption('director_only');
+    await modal.getByTestId('mgr-draft-confirm').click();
+    await expect(modal).toBeHidden({ timeout: 15000 });
+    expect(taskPosts.length).toBe(3);
+    const alertsPayload = taskPosts[2];
+    expect(alertsPayload.status).toBe('draft');
+    expect(alertsPayload.assigneeUserIds).toEqual([]);
+    expect(alertsPayload.dueDate).toBeNull();
+    expect(alertsPayload.visibility).toBe('director_only');
+    expect(alertsPayload.sourceTitle).toBe('经理日报 · 追办草稿');
+    expect(String(alertsPayload.sourceDedupeKey)).toMatch(/^mgr-report:alerts:2026-12-21:[A-Za-z0-9:_.-]+$/);
+    expect(String(alertsPayload.sourceDedupeKey)).toMatch(/^[A-Za-z0-9:_.-]{8,160}$/);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('待审草稿箱');
+
+    // 同部门同截点再次确认 → 幂等去重
+    await page.getByTestId('mgr-card-swim').getByRole('button', { name: /连续 0 单/ }).click();
+    await page.locator('.drawer').getByTestId('mgr-alerts-create-draft').click();
+    await expect(modal).toBeVisible();
+    await modal.getByTestId('mgr-draft-confirm').click();
+    await expect(modal).toBeHidden({ timeout: 15000 });
+    expect(taskPosts.length).toBe(4);
+    expect(taskPosts[3].sourceDedupeKey).toBe(alertsPayload.sourceDedupeKey);
+    await expect(notice).toContainText('未重复创建');
+    const tasksFinal = await (await page.request.get('/assessment/api/tasks')).json();
+    const drafts = (tasksFinal.data.tasks as Array<Record<string, unknown>>)
+      .filter((task) => task.sourceTitle === '经理日报 · 追办草稿');
+    expect(drafts.length).toBe(2);
+    expect(new Set(drafts.map((task) => task.sourceDedupeKey)).size).toBe(2);
+    await expectNoHorizontalOverflow(page);
   });
 
   test('手机端（390×844 / 360×800）：A1 底栏 4 格、总入口、3 张 3 行卡、底部抽屉与零横向溢出', async ({ page, isMobile }) => {
