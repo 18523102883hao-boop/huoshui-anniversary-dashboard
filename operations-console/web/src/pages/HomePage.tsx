@@ -67,6 +67,32 @@ function resolveTierParam(ev: AdvisorEvidenceRef): string {
   return String(ev.pct ?? 100);
 }
 
+/**
+ * P0-5：逐单快照同步陈旧判定（Asia/Shanghai 时区）
+ * 1) synced_at 为空或不可解析；
+ * 2) 同步时间所在上海自然日早于今日，且当前北京时间已过 08:30；
+ * 3) 距当前超过 24 小时。
+ * 任一命中即视为「同步陈旧/未更新」，与业务差额（home-verify-pill）明确区分。
+ */
+function isSnapshotStale(syncedAt: string | null | undefined, now: Date = new Date()): boolean {
+  if (!syncedAt) return true;
+  const syncedMs = Date.parse(syncedAt);
+  if (!Number.isFinite(syncedMs)) return true;
+  const nowMs = now.getTime();
+  if (nowMs - syncedMs > 24 * 3600 * 1000) return true;
+  const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const syncedDay = dayFmt.format(new Date(syncedMs));
+  const today = dayFmt.format(now);
+  if (syncedDay < today) {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false })
+      .formatToParts(now);
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value || 0);
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+    if (hour * 60 + minute >= 8 * 60 + 30) return true;
+  }
+  return false;
+}
+
 function DealsTable({ model, deals }: { model: S4Model; deals: PerfSnapshot['deals'] }) {
   if (!deals || deals.length === 0) return <div className="s4-empty">当前筛选条件下暂无成交记录。</div>;
   return (
@@ -538,8 +564,8 @@ export default function HomePage() {
         deduped,
         title: action.title,
         text: deduped
-          ? '该建议已在待审草稿箱（重复点击已自动幂等去重，未双建）。'
-          : '已人工确认写入待审草稿箱（status=draft，未自动下发，仍需前往任务盯办另行下发）。'
+          ? '该建议已在待审草稿箱中（未重复创建）。'
+          : '已人工确认存入待审草稿箱（未自动下发，仍需前往任务盯办另行下发）。'
       });
       setDraftTarget(null);
       setRefreshToken((v) => v + 1);
@@ -571,6 +597,7 @@ export default function HomePage() {
   }, [sheet, model]);
 
   const asOfText = model ? formatBjTimestamp(model.meta?.synced_at).slice(0, 16) : '—';
+  const snapshotStale = model ? isSnapshotStale(model.meta?.synced_at || null) : false;
   const displayedRangeButtons: { key: string; label: string; onClick: () => void; active: boolean }[] = model ? [
     { key: 'month', label: '本月', active: view === 'month' && range === 'month', onClick: () => { setView('month'); setRange('month'); } },
     { key: 'week', label: '本周', active: view === 'month' && range === 'week', onClick: () => { setView('month'); setRange('week'); } },
@@ -675,6 +702,14 @@ export default function HomePage() {
         </div>
       </div>
 
+      {/* P0-5：同步陈旧/未更新独立警示（与业务差额 home-verify-pill 明确区分） */}
+      {snapshotStale ? (
+        <div className="s4-stale-banner" role="status" data-testid="home-stale-banner">
+          <AlertTriangle size={15} />
+          <span>逐单数据尚未更新至今日（上次同步 {asOfText}），以下为上次同步结果。</span>
+        </div>
+      ) : null}
+
       <div className="ops-mobile-range-seg" role="tablist" aria-label="移动端区间切换" data-testid="mobile-range-seg">
         {displayedRangeButtons.map((btn) => (
           <button
@@ -749,7 +784,6 @@ export default function HomePage() {
               <span className="mono" data-testid="home-countdown">距本期截止（UTC+8） {countdown}</span>
             </div>
             <h2 className="hero-statement">{heroStatement}</h2>
-            <p className="hero-sub">时间进度与目标完成率独立展示；核账待核优先于部门互差，差额只读标方向不推断原因。</p>
             <div className="hero-scope-metrics" data-testid="home-scope-metrics">
               <span>范围 <strong data-testid="home-scope-label">{scopeName}</strong></span>
               <span>金额 <strong className="mono" data-testid="home-scope-actual">{d.currency(selection.actual)}</strong></span>
@@ -938,7 +972,7 @@ export default function HomePage() {
           </section>
 
           <div className="s4-footnote">
-            说明：口径与旧版业绩看板同源，金额按 BigInt 精确聚合；测试账号与零元占位行已过滤；核账差额只读标方向不推断原因。
+            说明：口径与旧版业绩看板同源，金额按分精确聚合；测试账号与零元占位行已过滤；核账差额只读标方向不推断原因。
             金额配平 {model.balance.moneyOk ? '通过' : '待核'}，笔数配平 {model.balance.countOk ? '通过' : '待核'}。
             <a href="/assessment/performance" className="s4-link">旧版业绩看板独立入口（/assessment/performance）›</a>
           </div>
@@ -1069,16 +1103,15 @@ export default function HomePage() {
         {draftTarget ? (
           <>
             <div className="s4-warn-banner">
-              <strong>未点击确认前对草稿箱与任务表零写入</strong>
-              <div>确认后仅以当前总监身份写入一条 <code>status=draft · sourceType=chat</code> 草稿（带幂等去重键，重复确认返回同一条），不会自动下发为 open，也不会外发企微/飞书消息。</div>
+              <strong>未点击确认前不会写入任何内容</strong>
+              <div>确认后仅存入待审草稿箱，不会自动下发或发送消息。</div>
             </div>
             <div className="s4-kv-grid">
               <div className="s4-kv"><span>草稿标题</span><strong>{draftTarget.action.title}</strong></div>
-              <div className="s4-kv"><span>写入状态</span><strong className="mono">draft（待审草稿）</strong></div>
-              <div className="s4-kv"><span>来源标识</span><strong className="mono">chat · Sales 28 参谋</strong></div>
+              <div className="s4-kv"><span>状态</span><strong>待审草稿</strong></div>
+              <div className="s4-kv"><span>来源</span><strong>Sales 28 参谋建议</strong></div>
               <div className="s4-kv"><span>可见范围</span><strong>{draftTarget.action.visibility === 'director_only' ? '仅总监可见' : '团队公开'}</strong></div>
               <div className="s4-kv"><span>归属 / 拟指派</span><strong>{draftTarget.action.department || '跨部门'} · {draftTarget.action.assignee || '待认领'}</strong></div>
-              <div className="s4-kv"><span>幂等去重键</span><strong className="mono" style={{ wordBreak: 'break-all' }}>{draftTarget.action.suggestedDraftKey}</strong></div>
             </div>
             <p className="s4-draft-detail">{draftTarget.action.detail}</p>
             {draftTarget.action.evidenceRef ? (

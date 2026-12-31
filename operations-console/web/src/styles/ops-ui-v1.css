@@ -1352,3 +1352,30 @@
     max-height: calc(92dvh - var(--s4-sat));
   }
 }
+
+/* ==================== P0-5 经营首页：同步陈旧/未更新独立警示条（与业务差额区分） ==================== */
+[data-ops-ui="v1"] .s4-stale-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px clamp(16px, 1.8vw, 24px) 0;
+  padding: 9px 12px;
+  border: 1px solid var(--ops-warn-border);
+  border-radius: 8px;
+  background: var(--ops-warn-bg);
+  color: var(--ops-warn);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+[data-ops-ui="v1"] .s4-stale-banner svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+@media (max-width: 751px) {
+  [data-ops-ui="v1"] .s4-stale-banner {
+    margin: 8px calc(12px + var(--s4-sar)) 0 calc(12px + var(--s4-sal));
+  }
+}
