@@ -550,7 +550,7 @@ test('CRM公海·手机端：工作台三Tab + 客户公海内部入口、325 �
   await page.getByTestId('crm-thumb-followup').click();
   await expect(page.getByTestId('crm-sheet-followup')).toBeVisible();
   await expect(page.getByTestId('crm-followup-card')).toBeVisible();
-  await expect(page.getByTestId('crm-sheet-followup').getByRole('button', { name: '关闭弹层' }).click());
+  await page.getByTestId('crm-sheet-followup').getByRole('button', { name: '关闭弹层' }).click();
   await expect(page.getByTestId('crm-sheet-followup')).toBeHidden();
 
   // 底部拇指栏「更多」→ 退回公海（弹层固定在视口底部且完整可见、无横向溢出）

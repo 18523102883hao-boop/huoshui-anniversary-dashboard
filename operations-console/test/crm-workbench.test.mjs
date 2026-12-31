@@ -5,7 +5,7 @@ import {
   CRM_BASE_TITLE, CRM_MENU_LABEL, CRM_NEXT_PRESETS, CRM_POOL_ENTRY_LABEL, CRM_TODAY_FILTERS,
   CRM_WECOM_TITLE, CRM_WORKBENCH_TABS, buildTodayTodo, documentTitleForRoute, filterTodayTodo,
   formatLocalInput, matchesLeadSearch, nextFollowupPresetValue, overdueReasonLabel,
-  ownerFirstFollowupRate, queryClosedLeads, queryMineLeads, resolveCrmTab, resolveCrmTodayFilter,
+  ownerFirstFollowupRate, pickNextLeadId, queryClosedLeads, queryMineLeads, resolveCrmTab, resolveCrmTodayFilter,
   sortOwnerStats
 } from '../web/src/lib/crm-workbench.ts';
 import { resolveAppRoute } from '../web/src/lib/routes.ts';
@@ -216,6 +216,25 @@ test('CRM P1 团队管理：支持按逾期数 / 24h 首跟率 / 在库数排序
   assert.deepEqual(sortOwnerStats(owners, 'overdue').map((o) => o.owner_id), ['demo_coach_b', 'demo_coach_a', 'demo_coach_c']);
   assert.deepEqual(sortOwnerStats(owners, 'firstRate').map((o) => o.owner_id), ['demo_coach_c', 'demo_coach_a', 'demo_coach_b']);
   assert.deepEqual(sortOwnerStats(owners, 'holding').map((o) => o.owner_id), ['demo_coach_a', 'demo_coach_c', 'demo_coach_b']);
+});
+
+test('CRM P1 保存并下一位：列表 2→1 当前客户已移出仍切到最后 1 位；仅剩当前 1 位返回 null；列表内循环回绕；空列表返回 null', () => {
+  // 1) 今日待办只剩 2 位 [A, B]，办完 A 后 A 移出列表 → 剩余 ['B'] 仍应切到 B
+  assert.equal(pickNextLeadId(['B'], 'A'), 'B');
+  // 2) 仅剩当前客户 1 位 → 已是最后一位
+  assert.equal(pickNextLeadId(['A'], 'A'), null);
+  // 3) 仍在列表内循环切下一位（含末尾回绕）
+  assert.equal(pickNextLeadId(['A', 'B'], 'A'), 'B');
+  assert.equal(pickNextLeadId(['A', 'B', 'C'], 'B'), 'C');
+  assert.equal(pickNextLeadId(['A', 'B', 'C'], 'C'), 'A');
+  // 4) 空列表 / null 当前客户
+  assert.equal(pickNextLeadId([], 'A'), null);
+  assert.equal(pickNextLeadId([], null), null);
+  // 当前客户不在列表且列表为空
+  assert.equal(pickNextLeadId([], 'Z'), null);
+  // 当前客户未定位（null）时回到列表首位
+  assert.equal(pickNextLeadId(['B', 'C'], null), 'B');
+  assert.equal(pickNextLeadId(['A'], null), 'A');
 });
 
 /* ------------------------------ 源码契约 ------------------------------ */

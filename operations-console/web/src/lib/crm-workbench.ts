@@ -422,3 +422,22 @@ export function sortOwnerStats<T extends CrmOwnerStatLike>(owners: readonly T[],
     return String(a.owner_name || a.owner_id).localeCompare(String(b.owner_name || b.owner_id), 'zh-CN');
   });
 }
+
+/* ------------------------------ 保存并下一位 ------------------------------ */
+
+/**
+ * 保存并下一位：根据最新可见列表挑选下一位客户。
+ * - 空列表 → null；
+ * - 当前客户已不在列表内（如完成跟进后移出「今日待办」）→ 回到剩余列表首位；
+ * - 仅剩当前客户一位 → null；
+ * - 仍在列表内 → 循环取下一位（末尾回绕；若下一位等于当前客户也返回 null）。
+ */
+export function pickNextLeadId(ids: readonly string[], currentId: string | null): string | null {
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  const current = currentId || null;
+  const idx = current ? ids.indexOf(current) : -1;
+  if (idx < 0) return ids[0] || null;
+  if (ids.length <= 1) return null;
+  const next = ids[(idx + 1) % ids.length] || null;
+  return next && next !== current ? next : null;
+}

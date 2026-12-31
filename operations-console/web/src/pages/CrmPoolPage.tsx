@@ -8,7 +8,7 @@ import { ApiError, crmPoolApi } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import {
   CRM_MENU_LABEL, CRM_NEXT_PRESETS, CRM_TODAY_FILTERS, CRM_WECOM_TITLE, CRM_WORKBENCH_TABS,
-  buildTodayTodo, filterTodayTodo, nextFollowupPresetValue, overdueReasonLabel, ownerFirstFollowupRate,
+  buildTodayTodo, filterTodayTodo, nextFollowupPresetValue, overdueReasonLabel, ownerFirstFollowupRate, pickNextLeadId,
   queryClosedLeads, queryMineLeads, resolveCrmTab, resolveCrmTodayFilter, sortOwnerStats
 } from '../lib/crm-workbench';
 import type {
@@ -1050,12 +1050,9 @@ function EmployeeWorkbench({ data, onRefresh, toast }: { data: CrmPoolBootstrap;
   }
 
   function handleSavedAndNext() {
-    const ids = currentListIdsRef.current;
-    const currentId = detailIdRef.current;
-    if (ids.length <= 1) { toast('已是最后一位客户', 'info'); return; }
-    const idx = currentId ? ids.indexOf(currentId) : -1;
-    const nextId = idx >= 0 ? ids[(idx + 1) % ids.length] : ids[0];
-    if (!nextId || nextId === currentId) { toast('已是最后一位客户', 'info'); return; }
+    // 修复：当前客户完成跟进后可能已从「今日待办」等列表移出（剩余 1 位也应切换到它），由纯函数统一判断
+    const nextId = pickNextLeadId(currentListIdsRef.current, detailIdRef.current);
+    if (!nextId) { toast('已是最后一位客户', 'info'); return; }
     suppressAutoSelectRef.current = false;
     setDetailSheet(null);
     setDetailId(nextId);
