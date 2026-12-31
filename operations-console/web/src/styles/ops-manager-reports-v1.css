@@ -926,3 +926,162 @@
   font-weight: 650;
   font-size: 12.5px;
 }
+
+/* ==================== P2-1 经理日报：红条 / 一线异常 → 追办草稿三段式人工确认 ==================== */
+[data-ops-ui="v1"] .mgr-draft-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ops-ok-bg);
+  border: 1px solid var(--ops-ok-border);
+  color: var(--ops-ok);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+[data-ops-ui="v1"] .mgr-draft-notice > svg {
+  flex: none;
+}
+
+[data-ops-ui="v1"] .mgr-draft-notice-link {
+  color: var(--ops-accent);
+  font-weight: 650;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+[data-ops-ui="v1"] .mgr-draft-notice-close {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+[data-ops-ui="v1"] .mgr-drawer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+[data-ops-ui="v1"] .mgr-draft-trigger {
+  min-height: 34px;
+  gap: 6px;
+}
+
+[data-ops-ui="v1"] .mgr-draft-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .mgr-draft-warning {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ops-warn-bg);
+  border: 1px solid var(--ops-warn-border);
+  color: var(--ops-warn);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+[data-ops-ui="v1"] .mgr-draft-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .mgr-draft-field .field-label {
+  margin-bottom: 4px;
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+[data-ops-ui="v1"] .mgr-draft-form .input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+[data-ops-ui="v1"] .mgr-draft-textarea {
+  min-height: 156px;
+  height: auto;
+  padding: 9px 10px;
+  line-height: 1.6;
+  font-size: 13px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+[data-ops-ui="v1"] .mgr-draft-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+[data-ops-ui="v1"] .mgr-draft-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+[data-ops-ui="v1"] .mgr-draft-error svg {
+  flex: none;
+}
+
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .mgr-m-detail-btn,
+  [data-ops-ui="v1"] .mgr-m-copy-full,
+  [data-ops-ui="v1"] .mgr-refresh-btn {
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .mgr-refresh-btn {
+    min-width: 44px;
+    justify-content: center;
+  }
+
+  [data-ops-ui="v1"] .mgr-drawer-actions .mgr-draft-trigger {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  [data-ops-ui="v1"] .mgr-draft-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-ops-ui="v1"] .mgr-draft-form .input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  [data-ops-ui="v1"] .mgr-draft-textarea {
+    min-height: 132px;
+  }
+
+  [data-ops-ui="v1"] .mgr-draft-cancel-btn,
+  [data-ops-ui="v1"] .mgr-draft-confirm-btn {
+    flex: 1 1 0;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  [data-ops-ui="v1"] .mgr-draft-notice-close {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

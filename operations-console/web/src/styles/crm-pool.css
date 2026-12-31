@@ -397,3 +397,34 @@ button.crm-lead-row:hover { border-color: #c9d2df; background: #f8fafc; }
   .crm-admin .crm-owners-table td:last-child { min-width: 0 !important; }
   .crm-drawer { width: 100vw; border-left: 0; padding: 10px 10px calc(20px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* ==================== P2-2 成交后复制接力 + P2-5 移动端 >=44px 触控热区 ==================== */
+.crm-converted-banner { align-items: center; flex-wrap: wrap; }
+.crm-converted-banner > svg { margin-top: 0; }
+.crm-converted-banner > span { flex: 1 1 240px; min-width: 0; }
+.crm-convert-copy-btn { flex: none; min-height: 30px; white-space: nowrap; }
+
+@media (max-width: 767px) {
+  .crm-converted-banner > span { flex: 1 1 100%; }
+  .crm-converted-banner .crm-convert-copy-btn { min-height: 44px; flex: 1 1 auto; justify-content: center; }
+
+  .crm-back-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 6px 8px 6px 4px;
+  }
+
+  .crm-tabs button { min-height: 44px; }
+  .crm-filter-chip { min-height: 44px; }
+  .crm-pool-search-row .input { min-height: 44px !important; }
+  .crm-pool-search-btn,
+  .crm-pool-filter-toggle { min-height: 44px; }
+  /* 公海行内按钮按规格保持 38px（不放大到 44px），确保首屏首客 y 仍 < 320px */
+  .crm-pool-item .crm-pool-actions .crm-btn { min-height: 38px; }
+
+  .crm-owner-sort-row .crm-btn { min-height: 44px; }
+  .crm-admin .crm-mini-select { min-height: 44px !important; }
+  .crm-admin .crm-lead-row-actions .crm-btn,
+  .crm-admin .crm-owner-actions .crm-btn { min-height: 44px; }
+}

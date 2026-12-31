@@ -45,6 +45,22 @@ const REASON_LABELS: Record<string, string> = {
   outside_window: '发布时间超出近30天窗口'
 };
 const ROLE_LABELS: Record<string, string> = { admin: '总监', manager: '经理', marketing: '市场部同事', coach: '教练' };
+const WORKFLOW_STEPS = ['同步我的收藏', 'AI 拆解可拍脚本', '分享团队选题', '宣传任务验收'];
+const WORKFLOW_NUMS = ['①', '②', '③', '④'];
+
+/** 手机端（<=767px）响应式断点：用于选题卡默认折叠与工作台参考区收起（与 CSS 767/768 断点一致） */
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(query).matches : false));
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const media = window.matchMedia(query);
+    const onChange = () => setMatches(media.matches);
+    onChange();
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
 
 function lineLabel(value: string) { return LINE_LABELS[value] || '通用'; }
 function platformLabel(value: string) { return PLATFORM_LABELS[value] || value || '—'; }
@@ -1069,7 +1085,7 @@ function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onO
 }) {
   const { actor, overview, config, meta } = data;
   const counts = overview.counts;
-  const isMobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+  const isMobile = useMediaQuery('(max-width: 767px)');
   return (
     <div className="mkt-tab-body">
       {actor.role === 'manager' ? (
@@ -1079,6 +1095,16 @@ function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onO
         </div>
       ) : null}
       <DouyinFavoritesCard onChanged={onChanged} onOpenTopic={onOpenTopic} toast={toast} />
+      {/* P2-3：工作台闭环 4 步引导条（纯文字 + 细箭头 + 四边 1px 细框，零左粗竖条） */}
+      <div className="mkt-workflow-guide" data-testid="mkt-workflow-guide" role="note" aria-label="营销闭环四步">
+        {WORKFLOW_STEPS.map((step, index) => (
+          <span className="mkt-workflow-step" key={step}>
+            <span className="mkt-workflow-no">{WORKFLOW_NUMS[index]}</span>
+            <span>{step}</span>
+            {index < WORKFLOW_STEPS.length - 1 ? <span className="mkt-workflow-arrow" aria-hidden="true">→</span> : null}
+          </span>
+        ))}
+      </div>
       <div className="mkt-kpi-grid">
         <button type="button" className="mkt-kpi-card" onClick={() => onOpenTab('topics')}>
           <span>已核实低粉高赞</span>
@@ -1154,7 +1180,10 @@ function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onO
         </section>
       </div>
 
-      <div className="mkt-card-grid-2">
+      {/* P2-3：手机端默认收起底部两张参考大卡；桌面端（>=768px）保持默认展开、隐藏 summary */}
+      <details className="mkt-workbench-ref" data-testid="mkt-workbench-ref" open={!isMobile}>
+        <summary>门禁规则与麦田发布台（点击展开）</summary>
+        <div className="mkt-card-grid-2">
         <section className="card mkt-panel">
           <div className="mkt-panel-head">
             <h2 className="h2">低粉高赞硬门禁</h2>
@@ -1193,7 +1222,8 @@ function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onO
           </div>
           <div className="mkt-caption">评分口径：{meta.scoreDimensions.map((d) => `${d.label} ${config.weights[d.key as keyof typeof config.weights]}%`).join(' · ')}</div>
         </section>
-      </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -1698,6 +1728,7 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
   data: MarketingBootstrap; onChanged: () => Promise<void> | void; onOpenTasks: () => void;
   selectedTopic: string | null; onOpenTopic: (id: string | null) => void; toast: ToastFn;
 }) {
+  const isMobile = useMediaQuery('(max-width: 767px)');
   const toolbarRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (selectedTopic) toolbarRef.current?.scrollIntoView({ block: 'center' });
@@ -1819,6 +1850,13 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
                     {canEditTopic ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => { setEditing(topic); setFormOpen(true); }}><Pencil size={13} />编辑</button> : null}
                   </div>
                 </div>
+                {/* P2-3：手机端选题卡默认只展示标题 / 核心徽标 / 单行摘要 / 操作按钮；详情与点评收进折叠区 */}
+                <div className="mkt-topic-summary" data-testid="mkt-topic-summary">
+                  {`${platformLabel(topic.platform)} · ${topic.author_name || '—'} · 粉 ${displayMetric(topic.author_fans)} · 赞 ${displayMetric(topic.likes)} · ${topic.publish_date || '—'}`}
+                </div>
+                <details className="mkt-topic-more" open={!isMobile}>
+                  <summary>展开详情与点评</summary>
+                  <div className="mkt-topic-more-body">
                 <div className="mkt-meta-grid">
                   <div><span>平台</span><strong>{platformLabel(topic.platform)}</strong></div>
                   <div><span>作者</span><strong>{topic.author_name || '—'}</strong></div>
@@ -1850,6 +1888,8 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
                   </div>
                 ) : null}
                 <CommentThread data={data} targetType="topic" targetId={topic.id} onChanged={onChanged} toast={toast} />
+                  </div>
+                </details>
               </article>
             );
           })}

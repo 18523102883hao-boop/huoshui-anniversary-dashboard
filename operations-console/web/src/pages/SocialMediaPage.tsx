@@ -1,11 +1,37 @@
 import { useEffect, useState } from 'react';
 import type { ClipboardEvent } from 'react';
-import { AlertTriangle, ExternalLink, Link2, Monitor, RefreshCw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Copy, ExternalLink, Link2, Monitor, RefreshCw, Trash2, X } from 'lucide-react';
 import { buildSocialEmbedUrl, probeSocialService, socialStorageKey, validSocialLink } from '../lib/social-link';
+import { useToast } from '../components/Toast';
 
 const PHONE_VIEW = '(max-width: 767px)';
+const DESKTOP_GUIDE_URL = 'https://www.cqbuddy.com/assessment/social-media';
+const DESKTOP_GUIDE_TEXT = `社媒管理（麦田）请在电脑端 Chrome 打开：${DESKTOP_GUIDE_URL}\n打开前请先在本机启动麦田社媒服务（127.0.0.1:8787）；如 Chrome 弹出本地网络权限，请选择「允许」。`;
 
 type ProbeStatus = '探测中' | '本机服务有响应' | '状态未知';
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* 降级到 execCommand */ }
+  try {
+    const helper = document.createElement('textarea');
+    helper.value = text;
+    helper.setAttribute('readonly', 'true');
+    helper.style.position = 'fixed';
+    helper.style.opacity = '0';
+    document.body.appendChild(helper);
+    helper.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(helper);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 function readValidSavedLink(storageKey: string): string | null {
   try {
@@ -23,6 +49,7 @@ function readValidSavedLink(storageKey: string): string | null {
  * - 手机端（<= 767px）：不渲染本机 127.0.0.1 iframe，展示深蓝引导卡片并保留链接管理能力。
  */
 export function SocialMediaPage({ accountId }: { accountId: string }) {
+  const toast = useToast();
   const storageKey = socialStorageKey(accountId);
   const [mobile, setMobile] = useState(() => window.matchMedia(PHONE_VIEW).matches);
   const [savedLink, setSavedLink] = useState<string | null>(() => readValidSavedLink(storageKey));
@@ -126,6 +153,12 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
     setEditing(false);
   }
 
+  /** P2-4：手机端复制电脑端访问指引（含正式地址与本机启动麦田服务提示） */
+  async function handleCopyGuide() {
+    const ok = await copyToClipboard(DESKTOP_GUIDE_TEXT);
+    toast(ok ? '已复制电脑端访问指引，请在电脑上粘贴打开' : `复制失败，请长按手动复制：${DESKTOP_GUIDE_TEXT}`, ok ? 'success' : 'error');
+  }
+
   const hasSaved = Boolean(savedLink);
   const embedUrl = !mobile && savedLink && !editing ? buildSocialEmbedUrl(savedLink) : null;
   const statusBadgeClass = status === '本机服务有响应'
@@ -191,6 +224,66 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
     );
   }
 
+  const managementBlocks = (
+    <>
+      <div className="social-form-block">
+        <label className="field-label" htmlFor="social-paste">粘贴本机服务链接</label>
+        <input
+          id="social-paste"
+          className="input"
+          type="password"
+          value=""
+          onChange={() => {}}
+          onPaste={handlePaste}
+          onDrop={(event) => event.preventDefault()}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="在此粘贴本机社媒工具链接（不回显明文）"
+        />
+        <p className="caption social-status-caption" aria-live="polite">
+          {message || (hasSaved ? '已保存链接' : '尚未保存链接')}
+        </p>
+      </div>
+
+      {status === '状态未知' ? (
+        <div className="social-disconnect-guide" role="note">
+          <strong>断连排查步骤</strong>
+          <ol>
+            <li>确认当前电脑本机麦田服务已启动并监听 <code>127.0.0.1:8787</code>；</li>
+            <li>首次在 Chrome 打开时，如出现本地网络权限弹窗请选择「允许」；</li>
+            <li>若仍无法内嵌展示，保存有效链接后可点「新标签打开」兜底。</li>
+          </ol>
+        </div>
+      ) : null}
+
+      <div className="social-card-actions">
+        {!mobile && editing && hasSaved ? (
+          <button className="btn btn-primary" type="button" onClick={handleCancelEdit}>
+            取消
+          </button>
+        ) : null}
+        <button
+          className={`btn ${!mobile && editing && hasSaved ? 'btn-soft' : 'btn-primary'}`}
+          type="button"
+          onClick={handleOpen}
+          disabled={!hasSaved}
+        >
+          <ExternalLink size={15} />
+          <span>新标签打开</span>
+        </button>
+        <button
+          className="btn btn-secondary"
+          type="button"
+          onClick={handleClear}
+          disabled={!hasSaved}
+        >
+          <Trash2 size={15} />
+          <span>清除链接</span>
+        </button>
+      </div>
+    </>
+  );
+
   return (
     <div className="social-shell social-shell-setup">
       <div className={`social-setup-stage${mobile ? ' is-mobile' : ''}`}>
@@ -198,11 +291,15 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
           <header className="social-card-header">
             <div className="social-card-title-row">
               <h1 className="h1 page-header-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>社媒管理</h1>
-              <span className={`badge ${statusBadgeClass}`}>本机服务 · {status}</span>
+              {mobile ? (
+                <span className="badge social-tool-badge">电脑端工具</span>
+              ) : (
+                <span className={`badge ${statusBadgeClass}`}>本机服务 · {status}</span>
+              )}
             </div>
             <p className="muted social-card-subtitle">
               {mobile
-                ? '手机端保留本机链接管理功能，不加载电脑本地内嵌画面。'
+                ? '社媒管理为电脑端工具，手机端不加载电脑本地内嵌画面；可先返回宣传任务，或复制指引到电脑端打开。'
                 : editing && hasSaved
                   ? '粘贴新的麦田本机链接以替换当前内嵌地址，保存后将自动返回全宽视图。'
                   : '粘贴电脑本机麦田服务链接后，将自动在本页面全宽内嵌展示（密钥仅保存在当前浏览器，不回显明文）。'}
@@ -210,72 +307,41 @@ export function SocialMediaPage({ accountId }: { accountId: string }) {
           </header>
 
           {mobile ? (
-            <div className="social-mobile-notice" role="note">
-              <Monitor size={18} className="social-mobile-notice-icon" />
-              <div className="social-mobile-notice-body">
-                <div className="social-mobile-notice-title">请在电脑端 Chrome 查看页内大屏</div>
-                <p className="social-mobile-notice-desc">
-                  麦田社媒服务运行在电脑本机（127.0.0.1:8787），请在电脑端 Chrome 查看页内大屏。
-                </p>
+            <>
+              <div className="social-mobile-notice" role="note">
+                <Monitor size={18} className="social-mobile-notice-icon" />
+                <div className="social-mobile-notice-body">
+                  <div className="social-mobile-notice-title">请在电脑端 Chrome 查看页内大屏</div>
+                  <p className="social-mobile-notice-desc">
+                    麦田社媒服务运行在电脑本机（127.0.0.1:8787），请在电脑端 Chrome 查看页内大屏。
+                  </p>
+                </div>
               </div>
-            </div>
-          ) : null}
 
-          <div className="social-form-block">
-            <label className="field-label" htmlFor="social-paste">粘贴本机服务链接</label>
-            <input
-              id="social-paste"
-              className="input"
-              type="password"
-              value=""
-              onChange={() => {}}
-              onPaste={handlePaste}
-              onDrop={(event) => event.preventDefault()}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="在此粘贴本机社媒工具链接（不回显明文）"
-            />
-            <p className="caption social-status-caption" aria-live="polite">
-              {message || (hasSaved ? '已保存链接' : '尚未保存链接')}
-            </p>
-          </div>
+              {/* P2-4：手机端主操作——返回宣传任务 / 复制电脑端访问指引（均 >=44px） */}
+              <div className="social-mobile-primary-actions">
+                <a className="btn btn-primary social-mobile-primary-btn" href="/assessment/marketing?tab=tasks" data-testid="social-mobile-back-tasks">
+                  <ArrowLeft size={15} />
+                  <span>返回宣传任务</span>
+                </a>
+                <button
+                  className="btn btn-secondary social-mobile-primary-btn"
+                  type="button"
+                  data-testid="social-mobile-copy-guide"
+                  onClick={() => void handleCopyGuide()}
+                >
+                  <Copy size={15} />
+                  <span>复制电脑端访问指引</span>
+                </button>
+              </div>
 
-          {status === '状态未知' ? (
-            <div className="social-disconnect-guide" role="note">
-              <strong>断连排查步骤</strong>
-              <ol>
-                <li>确认当前电脑本机麦田服务已启动并监听 <code>127.0.0.1:8787</code>；</li>
-                <li>首次在 Chrome 打开时，如出现本地网络权限弹窗请选择「允许」；</li>
-                <li>若仍无法内嵌展示，保存有效链接后可点「新标签打开」兜底。</li>
-              </ol>
-            </div>
-          ) : null}
-
-          <div className="social-card-actions">
-            {!mobile && editing && hasSaved ? (
-              <button className="btn btn-primary" type="button" onClick={handleCancelEdit}>
-                取消
-              </button>
-            ) : null}
-            <button
-              className={`btn ${!mobile && editing && hasSaved ? 'btn-soft' : 'btn-primary'}`}
-              type="button"
-              onClick={handleOpen}
-              disabled={!hasSaved}
-            >
-              <ExternalLink size={15} />
-              <span>新标签打开</span>
-            </button>
-            <button
-              className="btn btn-secondary"
-              type="button"
-              onClick={handleClear}
-              disabled={!hasSaved}
-            >
-              <Trash2 size={15} />
-              <span>清除链接</span>
-            </button>
-          </div>
+              {/* 本机链接备用管理：弱化权重但完整保留粘贴框 / 断连排查 / 新标签打开 / 清除链接 */}
+              <section className="social-mobile-backup" aria-label="本机链接备用管理（换机 / 调试用）">
+                <h2 className="social-mobile-backup-title">本机链接备用管理（换机 / 调试用）</h2>
+                {managementBlocks}
+              </section>
+            </>
+          ) : managementBlocks}
         </section>
       </div>
     </div>

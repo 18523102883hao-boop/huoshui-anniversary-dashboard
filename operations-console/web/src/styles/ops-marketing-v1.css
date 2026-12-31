@@ -432,7 +432,7 @@
 /* 手机端输入 >=16px 防 iOS 自动放大，触控热区 >=44px */
 @media (max-width: 767px) {
   [data-ops-ui="v1"] .mkt-tab {
-    min-height: 40px;
+    min-height: 44px;
     padding: 6px 12px;
   }
 
@@ -454,7 +454,9 @@
   }
 
   [data-ops-ui="v1"] .mkt-link-btn {
-    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
 
   [data-ops-ui="v1"] .mkt-ai-col-script {
@@ -510,5 +512,187 @@
   [data-ops-ui="v1"] .mkt-toolbar-left > .btn,
   [data-ops-ui="v1"] .mkt-toolbar-left > .mkt-export-links {
     grid-column: 1 / -1;
+  }
+}
+
+/* ==================== P2-3 手机端选题卡折叠精简 + 工作台闭环引导 + 参考区折叠 ==================== */
+.mkt-topic-summary {
+  display: none;
+}
+
+.mkt-topic-more > summary,
+.mkt-workbench-ref > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.mkt-topic-more > summary::-webkit-details-marker,
+.mkt-workbench-ref > summary::-webkit-details-marker {
+  display: none;
+}
+
+.mkt-topic-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 工作台闭环 4 步引导条：纯文字 + 细箭头 + 四边 1px 细框（零左粗竖条） */
+[data-ops-ui="v1"] .mkt-workflow-guide {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  background: var(--ops-surface);
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .mkt-workflow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+[data-ops-ui="v1"] .mkt-workflow-no {
+  color: var(--ops-accent);
+  font-weight: 700;
+}
+
+[data-ops-ui="v1"] .mkt-workflow-arrow {
+  color: var(--ops-text-muted);
+  font-weight: 500;
+  margin: 0 2px;
+}
+
+/* 桌面端（>=768px）：参考区与选题卡保持默认展开，summary 隐藏，外观与改前一致 */
+@media (min-width: 768px) {
+  [data-ops-ui="v1"] .mkt-topic-more > summary,
+  [data-ops-ui="v1"] .mkt-workbench-ref > summary {
+    display: none;
+  }
+
+  [data-ops-ui="v1"] .mkt-workbench-ref {
+    display: block;
+    border: 0;
+    padding: 0;
+    background: transparent;
+  }
+}
+
+/* 手机端（<=767px）：选题卡默认收起详情与点评；工作台参考区默认收起；触控热区 >=44px */
+@media (max-width: 767px) {
+  [data-ops-ui="v1"] .mkt-item-card {
+    gap: 8px;
+  }
+
+  [data-ops-ui="v1"] .mkt-topic-summary {
+    display: block;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ops-text-sec);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+  }
+
+  [data-ops-ui="v1"] .mkt-topic-more {
+    display: block;
+    min-width: 0;
+  }
+
+  [data-ops-ui="v1"] .mkt-topic-more > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 44px;
+    padding: 8px 2px 0;
+    margin-top: 2px;
+    border-top: 1px solid var(--ops-border);
+    color: var(--ops-accent);
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  [data-ops-ui="v1"] .mkt-topic-more > summary::after {
+    content: '▸';
+    flex: none;
+    color: var(--ops-text-muted);
+    font-size: 11px;
+    transition: transform var(--ops-dur-fast) var(--ops-ease);
+  }
+
+  [data-ops-ui="v1"] .mkt-topic-more[open] > summary::after {
+    transform: rotate(90deg);
+  }
+
+  [data-ops-ui="v1"] .mkt-topic-more-body {
+    padding-top: 10px;
+  }
+
+  [data-ops-ui="v1"] .mkt-workflow-guide {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  [data-ops-ui="v1"] .mkt-workflow-step {
+    gap: 3px;
+  }
+
+  [data-ops-ui="v1"] .mkt-workflow-arrow {
+    margin-left: auto;
+    margin-right: 0;
+  }
+
+  [data-ops-ui="v1"] .mkt-workbench-ref {
+    display: block;
+    border: 1px solid var(--ops-border);
+    border-radius: var(--ops-radius-card);
+    background: var(--ops-surface);
+    padding: 0 10px;
+    min-width: 0;
+  }
+
+  [data-ops-ui="v1"] .mkt-workbench-ref > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 44px;
+    padding: 10px 2px;
+    color: var(--ops-text);
+    font-size: 13px;
+    font-weight: 650;
+  }
+
+  [data-ops-ui="v1"] .mkt-workbench-ref > summary::after {
+    content: '▸';
+    flex: none;
+    color: var(--ops-text-muted);
+    font-size: 11px;
+    transition: transform var(--ops-dur-fast) var(--ops-ease);
+  }
+
+  [data-ops-ui="v1"] .mkt-workbench-ref[open] > summary::after {
+    transform: rotate(90deg);
+  }
+
+  [data-ops-ui="v1"] .mkt-workbench-ref > .mkt-card-grid-2 {
+    padding-bottom: 10px;
   }
 }

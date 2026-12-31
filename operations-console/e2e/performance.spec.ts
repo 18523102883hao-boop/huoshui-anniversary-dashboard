@@ -521,6 +521,28 @@ test('社媒手机端（390×844）不渲染本机 iframe、显示引导提示�
   await expect(page.locator('iframe[title="社媒管理（麦田）"]')).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
 
+  // P2-4：手机端顶栏改为清晰「电脑端工具」灰蓝标 + 两个主操作（返回宣传任务 / 复制电脑端访问指引）+ 备用管理副区
+  await expect(page.getByText('电脑端工具', { exact: true })).toBeVisible();
+  await expect(page.getByText(/本机服务 · /)).toHaveCount(0);
+  const backTasks = page.getByTestId('social-mobile-back-tasks');
+  await expect(backTasks).toBeVisible();
+  await expect(backTasks).toHaveAttribute('href', '/assessment/marketing?tab=tasks');
+  await expect(backTasks).toContainText('返回宣传任务');
+  await expect(page.getByText('本机链接备用管理（换机 / 调试用）')).toBeVisible();
+  const copyGuide = page.getByTestId('social-mobile-copy-guide');
+  await expect(copyGuide).toContainText('复制电脑端访问指引');
+  for (const locator of [backTasks, copyGuide]) {
+    const box = await locator.boundingBox();
+    expect(box!.height, '手机端社媒主操作按钮高度应 >= 44px').toBeGreaterThanOrEqual(44);
+  }
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await copyGuide.click();
+  await expect(page.locator('.toast')).toContainText('已复制电脑端访问指引');
+  const guideClip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(guideClip).toContain('https://www.cqbuddy.com/assessment/social-media');
+  expect(guideClip).toContain('麦田社媒服务');
+  await expectNoHorizontalOverflow(page);
+
   const openBtn = page.getByRole('button', { name: '新标签打开' });
   await expect(openBtn).toBeDisabled();
   await paste(page, first);
