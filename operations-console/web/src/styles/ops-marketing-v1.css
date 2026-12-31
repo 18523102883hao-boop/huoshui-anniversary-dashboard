@@ -430,7 +430,7 @@
 }
 
 /* 手机端输入 >=16px 防 iOS 自动放大，触控热区 >=44px */
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   [data-ops-ui="v1"] .mkt-tab {
     min-height: 40px;
     padding: 6px 12px;

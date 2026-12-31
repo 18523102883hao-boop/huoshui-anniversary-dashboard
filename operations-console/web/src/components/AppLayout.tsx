@@ -39,7 +39,7 @@ const OPS_NAV_GROUPS: readonly NavGroupDef[] = [
  * S4 全站统一浅色导航壳（A1 桌面固定侧栏 / 平板顶部胶囊 / 手机底栏 + 侧滑抽屉）：
  * - 当 opsUiV1=true（阶段 2 改造路由：/、/crm-pool、/tasks）挂载 data-ops-ui="v1" 作用域，
  *   启用定稿方案 B+（轻分组侧栏 + 方案 C 左下角合并单卡账号区 + 角色自适应底栏）；
- * - 当 opsUiV1=false（/performance 冻结壳及阶段 3 未改页面）保留 100% 原样旧壳 DOM 与样式。
+ * - 当 opsUiV1=false 时保留 100% 原样旧壳 DOM 与样式（P1-2 起 /performance 外层同样使用 opsUiV1，仅 iframe 内层冻结）。
  */
 export function AppLayout({
   children, fullBleed = false, home = false, opsUiV1 = false
@@ -299,7 +299,7 @@ export function AppLayout({
         </div>
       </aside>
 
-      {/* ============ 平板顶部胶囊导航（752–1079px） ============ */}
+      {/* ============ 平板顶部胶囊导航（768–1079px） ============ */}
       <header className="s4-tablet-topbar">
         <div className="s4-tablet-brand">
           <img className="s4-brand-logo" src={centreLogo} width={28} height={28} alt="" />
@@ -313,7 +313,7 @@ export function AppLayout({
         </button>
       </header>
 
-      {/* ============ 手机顶部栏（<752px，含安全区） ============ */}
+      {/* ============ 手机顶部栏（<=767px，含安全区） ============ */}
       <header className="mobile-bar s4-mobile-bar">
         {isStandaloneCrmMobile ? (
           <>
@@ -387,7 +387,7 @@ export function AppLayout({
 
       <main className={`app-main${fullBleed ? ' full-bleed' : ''}${home ? ' s4-main-home' : ''}${isStandaloneCrmMobile ? ' ops-main-standalone' : ''}`}>{children}</main>
 
-      {/* ============ 手机底部单手导航（<752px，含安全区；一线 CRM 独立入口不硬套管理端底栏） ============ */}
+      {/* ============ 手机底部单手导航（<=767px，含安全区；一线 CRM 独立入口不硬套管理端底栏） ============ */}
       {isStandaloneCrmMobile ? null : (
         <nav className={`mobile-bottom-nav s4-mobile-bottom${opsUiV1 && mobilePrimary.length >= 4 ? ' is-five-tab' : ''}`} aria-label="底部快捷导航">
           {mobilePrimary.map((item) => renderNavLink(

@@ -124,7 +124,7 @@
   word-break: break-word;
   max-width: min(360px, calc(100vw - 32px));
 }
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   .toast-host[data-ops-ui="v1"] {
     top: auto;
     bottom: calc(74px + var(--s4-sab));
@@ -1076,8 +1076,8 @@
   }
 }
 
-/* ============ 平板断点（752–1079px）：保留可见区间工具栏，1024×768 体验完整 ============ */
-@media (min-width: 752px) and (max-width: 1079px) {
+/* ============ 平板断点（768–1079px）：保留可见区间工具栏，1024×768 体验完整 ============ */
+@media (min-width: 768px) and (max-width: 1079px) {
   .s4-app[data-ops-ui="v1"] .s4-tablet-topbar {
     background: var(--ops-surface);
     -webkit-backdrop-filter: none;
@@ -1105,8 +1105,8 @@
   }
 }
 
-/* ============ 手机断点（<=751px）：原生触控 + 3 项首页缺陷全修 + 5 栏底栏 ============ */
-@media (max-width: 751px) {
+/* ============ 手机断点（<=767px）：原生触控 + 3 项首页缺陷全修 + 5 栏底栏 ============ */
+@media (max-width: 767px) {
   .s4-app[data-ops-ui="v1"],
   [data-ops-ui="v1"] .s4-home {
     background-color: var(--ops-canvas-mobile);
@@ -1169,7 +1169,7 @@
   [data-ops-ui="v1"] .s4-mobile-strip {
     background: var(--ops-canvas-mobile);
     border-bottom: 1px solid var(--ops-border);
-    padding: 8px calc(12px + var(--s4-sar)) 6px calc(12px + var(--s4-sal));
+    padding: 6px calc(12px + var(--s4-sar)) 4px calc(12px + var(--s4-sal));
   }
 
   [data-ops-ui="v1"] .s4-mobile-title span {
@@ -1209,8 +1209,8 @@
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 3px;
-    margin: 8px calc(12px + var(--s4-sar)) 2px calc(12px + var(--s4-sal));
-    padding: 3px;
+    margin: 6px calc(12px + var(--s4-sar)) 0 calc(12px + var(--s4-sal));
+    padding: 2px;
     border-radius: 8px;
     background: #E7EBF1;
     border: 1px solid var(--ops-border);
@@ -1239,7 +1239,7 @@
   [data-ops-ui="v1"] .s4-mobile-tabs {
     background: var(--ops-canvas-mobile);
     border-bottom: 1px solid var(--ops-border);
-    padding: 8px calc(12px + var(--s4-sar)) 8px calc(12px + var(--s4-sal));
+    padding: 4px calc(12px + var(--s4-sar)) 4px calc(12px + var(--s4-sal));
   }
 
   [data-ops-ui="v1"] .s4-mobile-tab {
@@ -1303,7 +1303,7 @@
   }
 
   [data-ops-ui="v1"] .s4-workspace {
-    padding: 10px calc(12px + var(--s4-sar)) 0 calc(12px + var(--s4-sal));
+    padding: 8px calc(12px + var(--s4-sar)) 0 calc(12px + var(--s4-sal));
   }
 
   [data-ops-ui="v1"] .hero-editorial {
@@ -1374,7 +1374,7 @@
   margin-top: 2px;
 }
 
-@media (max-width: 751px) {
+@media (max-width: 767px) {
   [data-ops-ui="v1"] .s4-stale-banner {
     margin: 8px calc(12px + var(--s4-sar)) 0 calc(12px + var(--s4-sal));
   }

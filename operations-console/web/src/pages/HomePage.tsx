@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronRight, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { ApiError, performanceApi, tasksApi } from '../lib/api';
 import {
   buildS4Model, buildS4Selection, compareMoney, formatBjTimestamp, formatVarianceDirection, getScopeLabel, missingBig, percentText, rateBig, resolveDepartmentFilter
@@ -16,7 +16,8 @@ const Sales28Panel = lazy(() => import('../components/s4/Sales28Panel'));
 
 type ViewKey = 'month' | 'year';
 type RangeKey = 'month' | 'week' | 'yesterday';
-type MobileTabKey = 'home' | 'sales28' | 'todos' | 'alerts' | 'more';
+// P1-3：手机端正文内仅保留紧凑视图分段（概览 / Sales 28 / 待办 / 预警），不再重复底部栏的「首页」「更多」
+type MobileTabKey = 'home' | 'sales28' | 'todos' | 'alerts';
 
 interface SheetState {
   kind: 'staff' | 'dept' | 'day' | 'product' | 'tier' | 'audit' | 'nodays';
@@ -35,7 +36,10 @@ function readInitialQuery(): { view: ViewKey; range: RangeKey; dept: string; tab
   const range: RangeKey = ['month', 'week', 'yesterday'].includes(rawRange) ? rawRange as RangeKey : 'month';
   const dept = params.get('dept') || '';
   const rawTab = params.get('tab') || 'home';
-  const tab: MobileTabKey = ['home', 'sales28', 'todos', 'alerts', 'more'].includes(rawTab) ? rawTab as MobileTabKey : 'home';
+  // P1-3：旧 ?tab=more 兼容回落「概览」（home），避免白屏或隐藏正文
+  const tab: MobileTabKey = rawTab === 'more'
+    ? 'home'
+    : (['home', 'sales28', 'todos', 'alerts'].includes(rawTab) ? rawTab as MobileTabKey : 'home');
   return { view, range, dept, tab };
 }
 
@@ -605,18 +609,18 @@ export default function HomePage() {
     { key: 'year', label: model.yearLabel, active: view === 'year', onClick: () => { setView('year'); setRange('month'); } }
   ] : [];
 
+  // P1-3：去重复导航——正文分段仅 3 项（总监：概览 / Sales 28 / 待办；经理：概览 / 待办 / 预警），
+  // 跳转其他模块一律走底部导航与抽屉，保留原有 home-tab-* testid。
   const mobileTabs: { key: MobileTabKey; label: string; dot?: string }[] = isDirector
     ? [
-        { key: 'home', label: '首页' },
+        { key: 'home', label: '概览' },
         { key: 'sales28', label: 'Sales 28', dot: model && model.variances.length > 0 ? String(model.variances.length) : '' },
-        { key: 'todos', label: '待办', dot: todoView.items.length > 0 ? String(todoView.items.length) : '' },
-        { key: 'more', label: '更多' }
+        { key: 'todos', label: '待办', dot: todoView.items.length > 0 ? String(todoView.items.length) : '' }
       ]
     : [
-        { key: 'home', label: '首页' },
+        { key: 'home', label: '概览' },
         { key: 'todos', label: '待办', dot: todoView.items.length > 0 ? String(todoView.items.length) : '' },
-        { key: 'alerts', label: '预警', dot: idleList.length > 0 ? String(idleList.length) : '' },
-        { key: 'more', label: '更多' }
+        { key: 'alerts', label: '预警', dot: idleList.length > 0 ? String(idleList.length) : '' }
       ];
 
   if (loading && !model) {
@@ -1027,7 +1031,9 @@ export default function HomePage() {
         </aside>
       </div>
 
-      <div className="s4-support-row" aria-label="预警与快捷入口">
+      {/* P1-3：桌面端已裁撤重复的「导航与更多入口」大卡片（左侧栏已覆盖全部模块且更准确）；
+          仅保留「未开单预警」作为铺满可用宽度的规整单卡容器 */}
+      <div className="s4-support-row" aria-label="预警">
         <section className="s4-card s4-panel s4-alert-panel" data-panel="alerts" aria-label="未开单预警">
           <div className="s4-card-head">
             <h2>未开单预警</h2>
@@ -1046,30 +1052,6 @@ export default function HomePage() {
               ))}
             </div>
           )}
-        </section>
-
-        <section className="s4-card s4-panel s4-quick-panel" data-panel="more" aria-label="更多入口与快捷导航">
-          <div className="s4-card-head">
-            <h2>导航与更多入口</h2>
-            <span className="s4-sub">保留旧版独立入口与既有功能</span>
-          </div>
-          <div className="s4-list-stack s4-quick-grid">
-            <a className="s4-list-row" href="/assessment/performance"><div><strong>业绩看板（旧版）</strong><span className="meta">完整保留 /assessment/performance 深链与原样可视化</span></div><ChevronRight size={16} /></a>
-            {isDirector ? (
-              <a className="s4-list-row" href="/assessment/tasks?focus=drafts"><div><strong>任务盯办与待审草稿箱</strong><span className="meta">总监审稿拆单、经理提交、连续验收与退回重做</span></div><ChevronRight size={16} /></a>
-            ) : (
-              <a className="s4-list-row" href="/assessment/tasks?focus=my_open"><div><strong>任务盯办</strong><span className="meta">我的待办、团队公开协作与提交验收</span></div><ChevronRight size={16} /></a>
-            )}
-            {isDirector ? (
-              <a className="s4-list-row" href="/assessment/manager-reports"><div><strong>经理日报 &amp; 管理动作</strong><span className="meta">仅总监可见 · 核账红条、五格 TDL、复制问话与 28 度追办</span></div><ChevronRight size={16} /></a>
-            ) : null}
-            <a className="s4-list-row" href="/assessment/social-media"><div><strong>社媒管理</strong><span className="meta">电脑端全宽内嵌本机麦田；手机端仅保留本机链接管理</span></div><ChevronRight size={16} /></a>
-            <a className="s4-list-row" href="/assessment/tv-control"><div><strong>电视大屏控制</strong><span className="meta">测试喜报发射台与一次性配对（设备授权仅总监）</span></div><ChevronRight size={16} /></a>
-            <button type="button" className="s4-list-row" onClick={() => setSheet({ kind: 'nodays' })}>
-              <div><strong>未开单预警完整名单</strong><span className="meta">当前可见范围共 {idleList.length} 人需关注</span></div>
-              <ChevronRight size={16} />
-            </button>
-          </div>
         </section>
       </div>
 

@@ -23,9 +23,9 @@ test.describe('移动端 390×844 / 360×800 响应式验收', () => {
     await expect(bottomNav).toBeVisible();
     const bottomLabels = (await bottomNav.locator('.mobile-tab').allTextContents()).map((item) => item.trim());
     expect(bottomLabels).toEqual(['首页', '业绩', '盯办', '日报', '更多']);
-    // 首页分区切换：首页 / Sales 28 / 待办 / 更多
+    // 首页分区切换（P1-3）：紧凑视图分段仅概览 / Sales 28 / 待办，不再重复底部栏的「首页」「更多」
     const tabLabels = (await page.locator('.s4-mobile-tab').allInnerTexts()).map((t) => t.replace(/\s*\d+\s*$/, '').trim());
-    expect(tabLabels).toEqual(['首页', 'Sales 28', '待办', '更多']);
+    expect(tabLabels).toEqual(['概览', 'Sales 28', '待办']);
     await page.getByTestId('home-tab-sales28').click();
     await expect(page.getByTestId('sales28-panel')).toBeVisible();
     await page.getByTestId('home-tab-todos').click();
