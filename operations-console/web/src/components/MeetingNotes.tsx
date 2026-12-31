@@ -284,6 +284,7 @@ function MeetingCard({
   renderLinked?: (meeting: MeetingNoteItem) => ReactNode;
 }) {
   const [lightbox, setLightbox] = useState<MeetingNoteAssetMeta | null>(null);
+  const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const sections = useMemo(() => splitSummarySections(meeting.summaryMd || ''), [meeting.summaryMd]);
   const info = meeting.recordingInfo || {};
   const infoItems = [
@@ -343,7 +344,11 @@ function MeetingCard({
               className={`btn ${isTeam ? 'btn-danger-ghost' : 'btn-primary'} tasks-btn-sm`}
               data-testid="meeting-visibility-toggle"
               disabled={Boolean(toggling)}
-              onClick={() => onToggleVisibility(meeting, isTeam ? 'director_only' : 'team')}
+              onClick={() => {
+                // P0-2：公开前必须二次确认（清晰列出会议标题与实际受众）；撤回仍可直接执行并保留 409 冲突保护
+                if (isTeam) onToggleVisibility(meeting, 'director_only');
+                else setPublishConfirmOpen(true);
+              }}
             >
               {toggling ? <Loader2 size={14} className="spin" /> : (isTeam ? <Lock size={14} /> : <CheckCircle2 size={14} />)}
               {isTeam ? '撤回为仅总监可见' : '向经理公开'}
@@ -469,6 +474,45 @@ function MeetingCard({
             data-testid="meeting-lightbox-image"
           />
         ) : null}
+      </ModalDialog>
+
+      <ModalDialog
+        open={publishConfirmOpen}
+        title="确认向经理公开本场会议"
+        description={`公开会议：${meeting.title}`}
+        onClose={() => setPublishConfirmOpen(false)}
+        testId="meeting-publish-confirm-modal"
+        width={480}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setPublishConfirmOpen(false)}>取消</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="meeting-publish-confirm-btn"
+              onClick={() => {
+                setPublishConfirmOpen(false);
+                onToggleVisibility?.(meeting, 'team');
+              }}
+            >
+              <CheckCircle2 size={14} />确认公开
+            </button>
+          </>
+        }
+      >
+        <div className="meeting-publish-confirm-body">
+          <div className="meeting-publish-confirm-row">
+            <span>会议标题</span>
+            <strong>{meeting.title}</strong>
+          </div>
+          <div className="meeting-publish-confirm-audience" data-testid="meeting-publish-confirm-audience">
+            <div className="meeting-publish-confirm-row">
+              <span>可见受众</span>
+              <strong>泳训部经理、会籍部经理及白名单市场负责人将可见本场纪要、章节、逐字稿与白板图，可随时撤回</strong>
+            </div>
+          </div>
+          <p className="caption">确认后上述人员立即可以查看本场会议全部内容；如需收回可随时点击「撤回为仅总监可见」。</p>
+        </div>
       </ModalDialog>
     </article>
   );

@@ -21,6 +21,15 @@ import type {
 
 type DirectorFilter = 'all' | 'open' | 'overdue' | 'done' | 'private';
 type ManagerFilter = 'my_open' | 'team' | 'pending_review' | 'done';
+type TasksTopTab = 'tasks' | 'meetings';
+
+const FOCUS_QUERY_VALUES = ['drafts', 'pending_review', 'open', 'overdue', 'done', 'my_open'];
+
+/** P0-2：顶层「任务执行｜会议纪要」双 Tab；?focus=... 一律留在任务执行并滚动定位，?tab=meetings 直达会议纪要 */
+function resolveInitialTasksTab(focus: string): TasksTopTab {
+  if (FOCUS_QUERY_VALUES.includes(focus)) return 'tasks';
+  return new URLSearchParams(window.location.search).get('tab') === 'meetings' ? 'meetings' : 'tasks';
+}
 
 const SOURCE_LABELS: Record<TaskSourceType, string> = {
   getnote: 'GetNote 会议',
@@ -167,6 +176,7 @@ export function TasksPage() {
   }
 
   const focus = new URLSearchParams(window.location.search).get('focus') || '';
+  const initialTab = resolveInitialTasksTab(focus);
   if (user?.role === 'admin' && data?.role === 'admin') {
     return (
       <DirectorTasksView
@@ -184,6 +194,7 @@ export function TasksPage() {
           return copy;
         })}
         focus={focus}
+        initialTab={initialTab}
       />
     );
   }
@@ -196,6 +207,7 @@ export function TasksPage() {
         refreshing={refreshing}
         onRefresh={() => void load(true)}
         focus={focus}
+        initialTab={initialTab}
       />
     );
   }
@@ -215,7 +227,8 @@ function DirectorTasksView({
   togglingMeetingId,
   meetingConflicts,
   onDismissMeetingConflict,
-  focus = ''
+  focus = '',
+  initialTab = 'tasks'
 }: {
   data: DirectorTasksResponse;
   meetings: MeetingNoteItem[];
@@ -227,10 +240,14 @@ function DirectorTasksView({
   meetingConflicts: Record<string, string>;
   onDismissMeetingConflict: (noteId: string) => void;
   focus?: string;
+  initialTab?: TasksTopTab;
 }) {
   const toast = useToast();
+  const [tab, setTab] = useState<TasksTopTab>(initialTab);
   const [filter, setFilter] = useState<DirectorFilter>(() => (focus === 'overdue' ? 'overdue' : focus === 'done' ? 'done' : 'all'));
   const [meetingFilter, setMeetingFilter] = useState<'all' | 'team' | 'director_only'>('all');
+  const [pendingScrollSelector, setPendingScrollSelector] = useState('');
+  const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (!focus) return undefined;
     const selector = focus === 'drafts'
@@ -246,6 +263,16 @@ function DirectorTasksView({
     }, 120);
     return () => window.clearTimeout(timer);
   }, [focus]);
+  // P0-2：KPI 卡片点击后切回「任务执行」Tab 并滚动到对应区块（等待筛选与 DOM 更新后定位）
+  useEffect(() => {
+    if (tab !== 'tasks' || !pendingScrollSelector) return undefined;
+    const timer = window.setTimeout(() => {
+      const target = document.querySelector(pendingScrollSelector) || document.querySelector('[aria-label="全部任务列表"]');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setPendingScrollSelector('');
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [tab, pendingScrollSelector, filter]);
   const [busyId, setBusyId] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [draftTarget, setDraftTarget] = useState<DirectorTaskItem | null>(null);
@@ -281,6 +308,15 @@ function DirectorTasksView({
     { value: 'private' as const, label: '仅我可见', count: nonDraftTasks.filter((t) => t.visibility === 'director_only').length }
   ]), [nonDraftTasks]);
 
+  const executeCount = data.counts.draft + data.counts.open + data.counts.pendingReview;
+  const backlogMode = draftTasks.length > 10;
+
+  function goToTasksSection(selector: string, nextFilter?: DirectorFilter) {
+    setTab('tasks');
+    if (nextFilter) setFilter(nextFilter);
+    setPendingScrollSelector(selector);
+  }
+
   async function runAction(key: string, fn: () => Promise<unknown>, successMessage: string) {
     setBusyId(key);
     try {
@@ -311,7 +347,37 @@ function DirectorTasksView({
         }
       />
 
-      {/* 总监 4 张 KPI 卡片 */}
+      {/* P0-2：顶层「任务执行｜会议纪要」双 Tab，默认任务执行 */}
+      <div className="tasks-view-tabs" role="tablist" aria-label="任务盯办视图切换" data-testid="tasks-view-tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'tasks'}
+          className={`tasks-view-tab${tab === 'tasks' ? ' is-active' : ''}`}
+          data-testid="tasks-tab-execute"
+          onClick={() => setTab('tasks')}
+        >
+          <CheckSquare size={15} />
+          <span>任务执行</span>
+          <span className="tasks-view-tab-count tabular" data-testid="tasks-tab-execute-count">{executeCount}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'meetings'}
+          className={`tasks-view-tab${tab === 'meetings' ? ' is-active' : ''}`}
+          data-testid="tasks-tab-meetings"
+          onClick={() => setTab('meetings')}
+        >
+          <FileText size={15} />
+          <span>会议纪要</span>
+          <span className="tasks-view-tab-count tabular" data-testid="tasks-tab-meetings-count">{meetings.length}</span>
+        </button>
+      </div>
+
+      {tab === 'tasks' ? (
+      <>
+      {/* 总监 4 张 KPI 卡片（可点击联动） */}
       <section className="tasks-kpi-grid tasks-kpi-grid-4" aria-label="任务核心指标">
         <KpiCard
           label="待审草稿"
@@ -319,6 +385,8 @@ function DirectorTasksView({
           icon={<Inbox size={15} />}
           tone={data.counts.staleDraft48h > 0 ? 'warning' : 'info'}
           sub={data.counts.staleDraft48h > 0 ? `${data.counts.staleDraft48h} 条超 48h 未处理` : '经审定后才会下发'}
+          testId="kpi-draft"
+          onClick={() => goToTasksSection('[aria-label="待下发草稿区"]', 'all')}
         />
         <KpiCard
           label="已逾期"
@@ -326,6 +394,8 @@ function DirectorTasksView({
           icon={<AlertTriangle size={15} />}
           tone={data.counts.overdue > 0 ? 'danger' : undefined}
           sub={data.counts.overdue > 0 ? '需优先跟进督办' : '当前无逾期事项'}
+          testId="kpi-overdue"
+          onClick={() => goToTasksSection('[aria-label="全部任务列表"]', 'overdue')}
         />
         <KpiCard
           label="待我验收"
@@ -333,12 +403,16 @@ function DirectorTasksView({
           icon={<FileCheck2 size={15} />}
           tone={data.counts.pendingReview > 0 ? 'warning' : undefined}
           sub={data.counts.pendingReview > 0 ? '已提交凭据待核验' : '暂无待核验任务'}
+          testId="kpi-pending-review"
+          onClick={() => goToTasksSection(pendingReviewTasks.length > 0 ? '[aria-label="待我验收区"]' : '[aria-label="全部任务列表"]')}
         />
         <KpiCard
           label="进行中"
           value={data.counts.open}
           icon={<CheckSquare size={15} />}
           sub={`近 7 天已闭环 ${data.counts.done7d} 项`}
+          testId="kpi-open"
+          onClick={() => goToTasksSection('[aria-label="全部任务列表"]', 'open')}
         />
       </section>
 
@@ -414,45 +488,6 @@ function DirectorTasksView({
         </section>
       ) : null}
 
-      {/* 会议纪要与文稿：所有新同步默认仅总监可见，分类仅作提示；总监逐场公开/撤回覆盖纪要、章节、逐字稿与白板图 */}
-      <MeetingNotesSection
-        mode="director"
-        meetings={meetings}
-        filter={meetingFilter}
-        onFilterChange={setMeetingFilter}
-        onToggleVisibility={onToggleMeetingVisibility}
-        togglingNoteId={togglingMeetingId}
-        conflictByNoteId={meetingConflicts}
-        onDismissConflict={onDismissMeetingConflict}
-        error={meetingError}
-        renderLinked={(meeting) => {
-          const linked = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId);
-          return (
-            <div className="meeting-linked-tasks" data-testid="meeting-linked-tasks">
-              <div className="meeting-subblock-title">本场关联任务草稿与下发（{linked.length}）</div>
-              {linked.length === 0 ? (
-                <div className="caption">本场暂无关联任务草稿。</div>
-              ) : (
-                <div className="meeting-linked-list">
-                  {linked.map((task) => (
-                    <div key={task.id} className="meeting-linked-item" data-testid="meeting-linked-task-card">
-                      <span className={`badge ${STATUS_META[task.status].cls}`}>{STATUS_META[task.status].text}</span>
-                      <span className="meeting-linked-title">{task.title}</span>
-                      <span className="caption">{task.assigneeName || '待指定责任人'}</span>
-                      {task.status === 'draft' ? (
-                        <button type="button" className="btn btn-soft tasks-btn-sm" onClick={() => setDraftTarget(task)}>
-                          <Pencil size={13} />审定 / 拆单
-                        </button>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        }}
-      />
-
       {/* 待下发草稿箱：按来源会议分组 */}
       <section className="card tasks-section" aria-label="待下发草稿区">
         <div className="tasks-section-header">
@@ -472,12 +507,14 @@ function DirectorTasksView({
           />
         ) : (
           <div className="tasks-list">
-            {draftGroups.map((group) => {
+            {draftGroups.map((group, groupIndex) => {
               const allAssigned = group.items.every((item) => Boolean(item.assigneeUserId));
               const assignedNames = [...new Set(group.items.map((item) => item.assigneeName).filter(Boolean))];
               const groupBusy = busyId === `group:${group.key}`;
+              // P0-2：积压草稿（>10 条）仅默认展开前 2 场会议分组，其余默认折叠；小规模保持全部展开
+              const expanded = groupOverrides[group.key] ?? (!backlogMode || groupIndex < 2);
               return (
-                <div key={group.key} className="tasks-draft-group" data-testid="draft-meeting-group">
+                <div key={group.key} className={`tasks-draft-group${expanded ? '' : ' is-collapsed'}`} data-testid="draft-meeting-group" data-expanded={expanded ? 'true' : 'false'}>
                   <div className="tasks-draft-group-head">
                     <div className="tasks-draft-group-title">
                       <span className="badge badge-info">{SOURCE_LABELS[group.sourceType]}</span>
@@ -488,6 +525,17 @@ function DirectorTasksView({
                       </span>
                     </div>
                     <div className="tasks-actions-row">
+                      {backlogMode ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary tasks-btn-sm"
+                          data-testid="draft-group-toggle"
+                          aria-expanded={expanded}
+                          onClick={() => setGroupOverrides((prev) => ({ ...prev, [group.key]: !expanded }))}
+                        >
+                          {expanded ? '收起' : '展开'}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="btn btn-soft tasks-btn-sm"
@@ -513,6 +561,7 @@ function DirectorTasksView({
                     </div>
                   </div>
 
+                  {expanded ? (
                   <div className="tasks-list">
                     {group.items.map((draft) => (
                       <article key={draft.id} className="tasks-item-card" data-testid="draft-task-card">
@@ -583,6 +632,7 @@ function DirectorTasksView({
                       </article>
                     ))}
                   </div>
+                  ) : null}
                 </div>
               );
             })}
@@ -747,6 +797,47 @@ function DirectorTasksView({
           </div>
         )}
       </section>
+      </>
+      ) : (
+      /* 会议纪要与文稿：所有新同步默认仅总监可见，分类仅作提示；总监逐场公开/撤回覆盖纪要、章节、逐字稿与白板图 */
+      <MeetingNotesSection
+        mode="director"
+        meetings={meetings}
+        filter={meetingFilter}
+        onFilterChange={setMeetingFilter}
+        onToggleVisibility={onToggleMeetingVisibility}
+        togglingNoteId={togglingMeetingId}
+        conflictByNoteId={meetingConflicts}
+        onDismissConflict={onDismissMeetingConflict}
+        error={meetingError}
+        renderLinked={(meeting) => {
+          const linked = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId);
+          return (
+            <div className="meeting-linked-tasks" data-testid="meeting-linked-tasks">
+              <div className="meeting-subblock-title">本场关联任务草稿与下发（{linked.length}）</div>
+              {linked.length === 0 ? (
+                <div className="caption">本场暂无关联任务草稿。</div>
+              ) : (
+                <div className="meeting-linked-list">
+                  {linked.map((task) => (
+                    <div key={task.id} className="meeting-linked-item" data-testid="meeting-linked-task-card">
+                      <span className={`badge ${STATUS_META[task.status].cls}`}>{STATUS_META[task.status].text}</span>
+                      <span className="meeting-linked-title">{task.title}</span>
+                      <span className="caption">{task.assigneeName || '待指定责任人'}</span>
+                      {task.status === 'draft' ? (
+                        <button type="button" className="btn btn-soft tasks-btn-sm" onClick={() => setDraftTarget(task)}>
+                          <Pencil size={13} />审定 / 拆单
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }}
+      />
+      )}
 
       {/* 新建任务弹窗 */}
       <TaskFormModal
@@ -844,7 +935,8 @@ function ManagerTasksView({
   meetingError,
   refreshing,
   onRefresh,
-  focus = ''
+  focus = '',
+  initialTab = 'tasks'
 }: {
   data: ManagerTasksResponse;
   meetings: MeetingNoteItem[];
@@ -852,13 +944,62 @@ function ManagerTasksView({
   refreshing: boolean;
   onRefresh: () => void;
   focus?: string;
+  initialTab?: TasksTopTab;
 }) {
   const { user } = useAuth();
+  const [tab, setTab] = useState<TasksTopTab>(initialTab);
   const [filter, setFilter] = useState<ManagerFilter>(() => (
     ['my_open', 'team', 'pending_review', 'done'].includes(focus) ? focus as ManagerFilter : 'my_open'
   ));
+  const [pendingScrollSelector, setPendingScrollSelector] = useState('');
+  const [pendingMeetingScroll, setPendingMeetingScroll] = useState<string | null>(null);
   const [submitTarget, setSubmitTarget] = useState<ManagerTaskItem | null>(null);
   const isMarketingViewer = user?.role === 'marketing';
+
+  // P0-2：?focus=... 自动留在任务执行 Tab 并滚动定位到任务列表
+  useEffect(() => {
+    if (!focus || tab !== 'tasks') return undefined;
+    const timer = window.setTimeout(() => {
+      document.querySelector('[aria-label="经理任务列表"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [focus, tab, filter]);
+
+  // P0-2：KPI 卡片点击后切回任务执行 Tab 并滚动到对应区块
+  useEffect(() => {
+    if (tab !== 'tasks' || !pendingScrollSelector) return undefined;
+    const timer = window.setTimeout(() => {
+      const target = document.querySelector(pendingScrollSelector) || document.querySelector('[aria-label="经理任务列表"]');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setPendingScrollSelector('');
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [tab, pendingScrollSelector, filter]);
+
+  // P0-2：点击「查看来源会议纪要」先切到会议纪要 Tab，待 DOM 渲染后再定位到对应会议卡片
+  useEffect(() => {
+    if (tab !== 'meetings' || !pendingMeetingScroll) return undefined;
+    const noteId = pendingMeetingScroll;
+    const timer = window.setTimeout(() => {
+      document.getElementById(`meeting-${noteId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setPendingMeetingScroll(null);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [tab, pendingMeetingScroll]);
+
+  const executeCount = data.counts.myOpen + data.counts.myPendingReview;
+
+  function goToManagerSection(selector: string, nextFilter: ManagerFilter) {
+    setTab('tasks');
+    setFilter(nextFilter);
+    setPendingScrollSelector(selector);
+  }
+
+  function jumpToMeeting(noteId: string | null | undefined) {
+    if (!noteId) return;
+    setPendingMeetingScroll(noteId);
+    setTab('meetings');
+  }
 
   const filterItems = useMemo(() => ([
     { value: 'my_open' as const, label: '我的待办', count: data.tasks.filter((t) => t.isMine && t.status === 'open').length },
@@ -896,62 +1037,69 @@ function ManagerTasksView({
         }
       />
 
-      {/* 经理 3 张 KPI 卡片 */}
+      {/* P0-2：顶层「任务执行｜会议纪要」双 Tab，默认任务执行（我的待办置顶） */}
+      <div className="tasks-view-tabs" role="tablist" aria-label="任务盯办视图切换" data-testid="tasks-view-tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'tasks'}
+          className={`tasks-view-tab${tab === 'tasks' ? ' is-active' : ''}`}
+          data-testid="tasks-tab-execute"
+          onClick={() => setTab('tasks')}
+        >
+          <CheckSquare size={15} />
+          <span>任务执行</span>
+          <span className="tasks-view-tab-count tabular" data-testid="tasks-tab-execute-count">{executeCount}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'meetings'}
+          className={`tasks-view-tab${tab === 'meetings' ? ' is-active' : ''}`}
+          data-testid="tasks-tab-meetings"
+          onClick={() => setTab('meetings')}
+        >
+          <FileText size={15} />
+          <span>会议纪要</span>
+          <span className="tasks-view-tab-count tabular" data-testid="tasks-tab-meetings-count">{meetings.length}</span>
+        </button>
+      </div>
+
+      {tab === 'tasks' ? (
+      <>
+      {/* 经理 3 张 KPI 卡片（可点击联动） */}
       <section className="tasks-kpi-grid tasks-kpi-grid-3" aria-label="我的任务指标">
         <KpiCard
           label="我的逾期"
           value={data.counts.myOverdue}
           icon={<AlertTriangle size={15} />}
           tone={data.counts.myOverdue > 0 ? 'danger' : undefined}
+          testId="kpi-my-overdue"
+          onClick={() => goToManagerSection(
+            data.tasks.some((task) => task.isMine && task.status === 'open' && task.isOverdue) ? '[data-testid="manager-my-task-card"].is-overdue' : '[aria-label="经理任务列表"]',
+            'my_open'
+          )}
         />
         <KpiCard
           label="我的待办"
           value={data.counts.myOpen}
           icon={<CheckSquare size={15} />}
           tone="info"
+          testId="kpi-my-open"
+          onClick={() => goToManagerSection('[aria-label="经理任务列表"]', 'my_open')}
         />
         <KpiCard
           label="待总监验收"
           value={data.counts.myPendingReview}
           icon={<FileCheck2 size={15} />}
           tone={data.counts.myPendingReview > 0 ? 'warning' : undefined}
+          testId="kpi-my-pending-review"
+          onClick={() => goToManagerSection('[aria-label="经理任务列表"]', 'pending_review')}
         />
       </section>
 
-      {/* 每日会议纪要与文稿：按会议时间倒序展示已公开（visibility='team'）的整场会议；不泄露任何草稿或 director_only */}
-      <MeetingNotesSection
-        mode="manager"
-        meetings={meetings}
-        error={meetingError}
-        renderLinked={(meeting) => {
-          const mine = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId && task.isMine);
-          return (
-            <div className="meeting-linked-tasks" data-testid="meeting-linked-tasks">
-              <div className="meeting-subblock-title">本场下发给我的执行任务</div>
-              {mine.length === 0 ? (
-                <div className="caption meeting-no-task" data-testid="meeting-no-assigned-tasks">本场暂无下发给本人的专项任务</div>
-              ) : (
-                <div className="meeting-linked-list">
-                  {mine.map((task) => (
-                    <div key={task.id} className="meeting-linked-item" data-testid="meeting-my-task-card">
-                      <span className={`badge ${STATUS_META[task.status].cls}`}>{STATUS_META[task.status].text}</span>
-                      <span className="meeting-linked-title">{task.title}</span>
-                      <span className="caption"><Calendar size={12} /> 截止 {task.dueDate || '未设'}</span>
-                      {task.status === 'open' ? (
-                        <button type="button" className="btn btn-primary tasks-btn-sm" onClick={() => setSubmitTarget(task)}>
-                          <Send size={13} />提交完成
-                        </button>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        }}
-      />
-
       {/* 任务列表 */}
+
       <section className="card tasks-section" aria-label="经理任务列表">
         <div className="tasks-section-header">
           <SegmentedControl items={filterItems} value={filter} onChange={setFilter} ariaLabel="切换经理任务视图" />
@@ -991,9 +1139,7 @@ function ManagerTasksView({
                             type="button"
                             className="btn btn-soft tasks-btn-sm meeting-jump-btn"
                             data-testid="task-jump-to-meeting"
-                            onClick={() => {
-                              document.getElementById(`meeting-${task.sourceNoteId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                            }}
+                            onClick={() => jumpToMeeting(task.sourceNoteId)}
                           >
                             <FileText size={13} />查看来源会议纪要
                           </button>
@@ -1041,6 +1187,41 @@ function ManagerTasksView({
           </div>
         )}
       </section>
+      </>
+      ) : (
+      /* 每日会议纪要与文稿：按会议时间倒序展示已公开（visibility='team'）的整场会议；不泄露任何草稿或 director_only */
+      <MeetingNotesSection
+        mode="manager"
+        meetings={meetings}
+        error={meetingError}
+        renderLinked={(meeting) => {
+          const mine = data.tasks.filter((task) => task.sourceNoteId === meeting.noteId && task.isMine);
+          return (
+            <div className="meeting-linked-tasks" data-testid="meeting-linked-tasks">
+              <div className="meeting-subblock-title">本场下发给我的执行任务</div>
+              {mine.length === 0 ? (
+                <div className="caption meeting-no-task" data-testid="meeting-no-assigned-tasks">本场暂无下发给本人的专项任务</div>
+              ) : (
+                <div className="meeting-linked-list">
+                  {mine.map((task) => (
+                    <div key={task.id} className="meeting-linked-item" data-testid="meeting-my-task-card">
+                      <span className={`badge ${STATUS_META[task.status].cls}`}>{STATUS_META[task.status].text}</span>
+                      <span className="meeting-linked-title">{task.title}</span>
+                      <span className="caption"><Calendar size={12} /> 截止 {task.dueDate || '未设'}</span>
+                      {task.status === 'open' ? (
+                        <button type="button" className="btn btn-primary tasks-btn-sm" onClick={() => setSubmitTarget(task)}>
+                          <Send size={13} />提交完成
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }}
+      />
+      )}
 
       <SubmitProofModal
         task={submitTarget}
@@ -1541,13 +1722,17 @@ function KpiCard({
   value,
   icon,
   tone,
-  sub
+  sub,
+  onClick,
+  testId
 }: {
   label: string;
   value: number;
   icon: ReactNode;
   tone?: 'danger' | 'warning' | 'info';
   sub?: string;
+  onClick?: () => void;
+  testId?: string;
 }) {
   const color = tone === 'danger'
     ? 'var(--status-danger)'
@@ -1556,14 +1741,22 @@ function KpiCard({
       : tone === 'info'
         ? 'var(--accent-blue)'
         : undefined;
-  return (
-    <div className="card tasks-kpi-card">
+  const inner = (
+    <>
       <div className="tasks-kpi-head">
         <span>{label}</span>
         {icon}
       </div>
       <div className="kpi" style={{ marginTop: 8, color }}>{value}</div>
       {sub ? <div className="tasks-kpi-sub">{sub}</div> : null}
-    </div>
+    </>
   );
+  if (onClick) {
+    return (
+      <button type="button" className="card tasks-kpi-card tasks-kpi-card-btn" data-testid={testId} onClick={onClick}>
+        {inner}
+      </button>
+    );
+  }
+  return <div className="card tasks-kpi-card" data-testid={testId}>{inner}</div>;
 }

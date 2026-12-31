@@ -273,7 +273,7 @@ export default function ManagerReportsPage() {
       <div className="mgr-desktop-only">
         <div className="mgr-section-label">
           <span>三位经理状态对照（泳训 / 会籍 / 市场）· 一线异常归口（已排除经理本人） · 问经理 1 句话术</span>
-          <span>均按日历日期锚定，禁止无日期孤立“明日计划”</span>
+          <span>计划已按日期对照</span>
         </div>
         <div className="mgr-grid">
           {data.managers.map((mgr) => {
@@ -391,7 +391,15 @@ export default function ManagerReportsPage() {
                     <Copy size={13} />
                     复制问话
                   </button>
-                </div> : null}
+                </div> : (
+                  <div className="mgr-ask-stale" data-testid={`mgr-ask-stale-${theme}`} role="status">
+                    <div className="mgr-ask-stale-title">
+                      <AlertTriangle size={14} />
+                      同步未更新，暂不可核对问话
+                    </div>
+                    <div>{reportSourceNotice(mgr.sourceHealth)}；先补同步后再核对问话。</div>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -451,7 +459,12 @@ export default function ManagerReportsPage() {
                 >
                   一键复制问{mgr.managerName}
                 </button>
-              </div> : null}
+              </div> : (
+                <div className="mgr-m-line3 mgr-m-line3-stale" data-testid={`mgr-mobile-ask-stale-${theme}`} role="status">
+                  <strong>同步未更新，暂不可核对问话</strong>
+                  <div>{reportSourceNotice(mgr.sourceHealth)}；先补同步后再核对问话。</div>
+                </div>
+              )}
             </article>
           );
         })}

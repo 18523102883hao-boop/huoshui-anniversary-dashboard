@@ -315,8 +315,8 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
           <p className="s28-headline">经营参谋数据源尚未配置</p>
           <p className="s4-muted">正式环境不展示模拟简报或模拟答复；应用隔离迁移并配置参谋上游（与既有晨报/周复盘自动化共用产出）后自动启用。</p>
           <div className="s28-chips">
-            <span className="s4-badge s4-badge-neutral"><Database size={12} />受限简报存取 · advisor_briefs</span>
-            <span className="s4-badge s4-badge-neutral"><Database size={12} />追问队列 · advisor_jobs</span>
+            <span className="s4-badge s4-badge-neutral"><Database size={12} />受限简报存取</span>
+            <span className="s4-badge s4-badge-neutral"><Database size={12} />追问队列</span>
           </div>
         </div>
       </section>
@@ -411,7 +411,7 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
                 >
                   <FileText size={14} />预览建议草稿 → 人工确认入草稿
                 </button>
-                <span className="s4-caption">确认前零写入；确认后仅入草稿箱（draft），不自动下发</span>
+                <span className="s4-caption">确认前零写入；确认后仅存入待审草稿箱，不自动下发</span>
               </div>
             ) : null}
           </div>
@@ -540,7 +540,7 @@ export default function Sales28Panel({ model, snapshotToday, syncedAt, deptFilte
         )}
       </div>
       <div className="s28-footnote">
-        <ArrowRight size={12} /> 效果对照基于确定性 BigInt 前后快照差值，仅作观察记录，不构成因果归因；全程不自动外发企微/飞书。
+        <ArrowRight size={12} /> 效果对照基于前后快照差值，仅作观察记录，不自动发送消息。
       </div>
     </section>
   );

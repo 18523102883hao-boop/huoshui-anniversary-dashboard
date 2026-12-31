@@ -5,7 +5,7 @@ import { X } from 'lucide-react';
 import { useOpsUi } from '../context/OpsUiContext';
 
 /** 精致居中弹窗：圆角 22px + 环境阴影 + ESC / 点击遮罩关闭；在 data-ops-ui="v1" 路由内挂载到受限容器并完整恢复滚动与焦点 */
-export function ModalDialog({ open, title, description, onClose, children, footer, width = 520, dismissible = true }: {
+export function ModalDialog({ open, title, description, onClose, children, footer, width = 520, dismissible = true, testId }: {
   open: boolean;
   title: string;
   description?: string;
@@ -14,6 +14,7 @@ export function ModalDialog({ open, title, description, onClose, children, foote
   footer?: ReactNode;
   width?: number;
   dismissible?: boolean;
+  testId?: string;
 }) {
   const { portalRoot } = useOpsUi();
   const previousActiveRef = useRef<HTMLElement | null>(null);
@@ -47,7 +48,7 @@ export function ModalDialog({ open, title, description, onClose, children, foote
   return createPortal(
     <>
       <div className="overlay" onClick={dismissible ? onClose : undefined} />
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} style={{ width: `min(${width}px, calc(100vw - 32px))` }}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} data-testid={testId} style={{ width: `min(${width}px, calc(100vw - 32px))` }}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
             <div>

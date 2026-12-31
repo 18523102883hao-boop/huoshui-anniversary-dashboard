@@ -173,11 +173,17 @@ test.describe('办公室实时电视大屏全链路验收（1080p + 配对/新�
       const totalAfter = (await tvPage.locator('#totalSales').textContent())?.trim() || '';
       expect(totalAfter).toBe(totalBefore);
 
-      // 6. 总监一键撤销设备授权后，电视刷新 /tv 自动回到配对页
+      // 6. 总监一键撤销设备授权：先弹出点名设备的二次确认弹窗，确认后电视刷新 /tv 自动回到配对页
       await page.getByRole('button', { name: '刷新列表' }).click();
       const targetRow = page.locator('tbody tr', { hasText: '办公室主电视' }).first();
       await expect(targetRow).toContainText('已配对');
       await targetRow.getByRole('button', { name: '一键撤销' }).click();
+      const revokeModal = page.getByTestId('tv-revoke-confirm-modal');
+      await expect(revokeModal).toBeVisible();
+      await expect(revokeModal).toContainText('办公室主电视');
+      await expect(targetRow).toContainText('已配对');
+      await revokeModal.getByTestId('tv-revoke-confirm-btn').click();
+      await expect(revokeModal).toHaveCount(0);
       await expect(targetRow).toContainText('已撤销');
 
       await tvPage.goto('/tv');

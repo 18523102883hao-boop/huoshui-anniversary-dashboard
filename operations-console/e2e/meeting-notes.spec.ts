@@ -50,10 +50,26 @@ async function loginUi(page: Page, phone: string) {
   await page.waitForLoadState('networkidle').catch(() => {});
 }
 
-async function gotoTasks(page: Page) {
+async function gotoTasks(page: Page, tab: 'tasks' | 'meetings' = 'meetings') {
   await page.goto('/assessment/tasks');
   await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
-  await expect(page.getByTestId('meeting-notes-section')).toBeVisible();
+  await expect(page.getByTestId('tasks-view-tabs')).toBeVisible();
+  if (tab === 'meetings') {
+    await page.getByTestId('tasks-tab-meetings').click();
+    await expect(page.getByTestId('tasks-tab-meetings')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('meeting-notes-section')).toBeVisible();
+  } else {
+    await expect(page.getByTestId('tasks-tab-execute')).toHaveAttribute('aria-selected', 'true');
+  }
+}
+
+/** P0-2：总监公开会议必须先经过二次确认弹窗（列出会议标题与实际受众），确认后才写入 */
+async function confirmPublishMeeting(page: Page) {
+  const modal = page.getByTestId('meeting-publish-confirm-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText('泳训部经理、会籍部经理及白名单市场负责人将可见本场纪要、章节、逐字稿与白板图，可随时撤回');
+  await modal.getByTestId('meeting-publish-confirm-btn').click();
+  await expect(modal).toHaveCount(0);
 }
 
 async function expectImageLoaded(locator: Locator) {
@@ -84,6 +100,7 @@ async function publishRegular02AsDirector(page: Page) {
   await expect(card.getByTestId('meeting-triage-badge')).toContainText('分类提示：常规业务线索');
   await expect(card.getByTestId('meeting-triage-reason')).toContainText('仅作参考，不自动公开');
   await card.getByTestId('meeting-visibility-toggle').click();
+  await confirmPublishMeeting(page);
   await expect(page.locator('.toast', { hasText: '已向经理公开该场会议' })).toBeVisible();
   await expect(card.getByTestId('meeting-visibility-badge')).toHaveText('已向经理公开');
   await expect(card.getByTestId('meeting-locked-badge')).toBeVisible();
@@ -145,6 +162,11 @@ test('场景1 · 经理端：常规会议经总监逐场公开且 0 条任务下
   const section = page.getByTestId('meeting-notes-section');
   await expect(section).toHaveAttribute('data-mode', 'manager');
   await expect(section.locator('.meeting-section-subtitle')).toContainText('总监已逐场确认公开');
+  // P0-2：URL 查询参数 ?tab=meetings 可直接进入会议纪要 Tab
+  await page.goto('/assessment/tasks?tab=meetings');
+  await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
+  await expect(page.getByTestId('tasks-tab-meetings')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('meeting-notes-section')).toBeVisible();
   await expect(page.locator('[data-testid="meeting-card"]')).toHaveCount(2);
   // 0 条草稿泄露、0 条私密会议、0 条 tasks（全部仍在总监草稿箱）
   const bodyText = await page.locator('body').innerText();
@@ -216,6 +238,7 @@ test('场景2 · 总监下发后经理与冉梦婷模拟号在同一页既看会
   await expect(regular2CardDirector.getByTestId('meeting-triage-badge')).toContainText('分类提示：常规业务线索');
   await expect(regular2CardDirector.getByTestId('meeting-triage-reason')).toContainText('默认仅总监可见');
   await regular2CardDirector.getByTestId('meeting-visibility-toggle').click();
+  await confirmPublishMeeting(page);
   await expect(page.locator('.toast', { hasText: '已向经理公开该场会议' })).toBeVisible();
   await expect(regular2CardDirector.getByTestId('meeting-visibility-badge')).toHaveText('已向经理公开');
   await expect(regular2CardDirector.getByTestId('meeting-locked-badge')).toBeVisible();
@@ -227,8 +250,13 @@ test('场景2 · 总监下发后经理与冉梦婷模拟号在同一页既看会
   }
   await page.reload();
   await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
+  // 刷新后默认落「任务执行」Tab，草稿箱立即可见
+  await expect(page.getByTestId('tasks-tab-execute')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('[data-testid="draft-task-card"]')).toHaveCount(1);
   await expect(page.locator('[data-testid="draft-task-card"]')).toContainText('仅总监跟进的年度预算内部测算草稿');
+  // 切到「会议纪要」Tab 核对会议卡片与本场关联任务
+  await page.getByTestId('tasks-tab-meetings').click();
+  await expect(page.getByTestId('meeting-notes-section')).toBeVisible();
   await expect(regularCardDirector.getByTestId('meeting-linked-task-card')).toHaveCount(4);
   await expect(regularCardDirector.getByTestId('meeting-linked-task-card').filter({ hasText: '进行中' })).toHaveCount(3);
   await shot(page, `meeting-s2-director-${isMobile ? 'mobile' : 'desktop'}`);
@@ -246,9 +274,14 @@ test('场景2 · 总监下发后经理与冉梦婷模拟号在同一页既看会
   await expect(page.getByLabel('待下发草稿区')).toHaveCount(0);
   await expect(page.getByTestId('draft-task-card')).toHaveCount(0);
   // 任务列表区同样显示本人任务，并能一键跳回来源会议纪要
+  await page.getByTestId('tasks-tab-execute').click();
+  await expect(page.getByTestId('tasks-tab-execute')).toHaveAttribute('aria-selected', 'true');
   const jumpButtons = page.getByTestId('task-jump-to-meeting');
   await expect(jumpButtons).toHaveCount(2);
+  // P0-2：点击「查看来源会议纪要」先切到会议纪要 Tab，再滚动定位到来源会议卡片
   await jumpButtons.first().click();
+  await expect(page.getByTestId('tasks-tab-meetings')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('meeting-notes-section')).toBeVisible();
   await expect.poll(async () => {
     return page.locator(`#meeting-${REGULAR_NOTE}`).evaluate((el) => {
       const rect = el.getBoundingClientRect();
@@ -265,6 +298,8 @@ test('场景2 · 总监下发后经理与冉梦婷模拟号在同一页既看会
   await expect(page.locator('.toast', { hasText: '等待总监验收' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
+  await expect(page.getByTestId('tasks-tab-execute')).toHaveAttribute('aria-selected', 'true');
+  await page.getByTestId('tasks-tab-meetings').click();
   await expect(page.getByTestId('meeting-notes-section').locator('[data-testid="meeting-my-task-card"]', { hasText: '整理闭馆期抖音与视频号发布排期' })).toContainText('待验收');
   await expect(page.getByTestId('meeting-notes-section')).toContainText('闭馆期营销安排');
   const managerBoardImg = page.locator(`[data-testid="meeting-card"][data-note-id="${REGULAR_NOTE}"]`).getByTestId('meeting-board-image').first();
@@ -303,6 +338,7 @@ test('场景2 · 总监下发后经理与冉梦婷模拟号在同一页既看会
   await expect(page.locator('.toast', { hasText: '等待总监验收' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { level: 1, name: '任务盯办' })).toBeVisible();
+  await page.getByTestId('tasks-tab-meetings').click();
   await expect(page.getByTestId('meeting-notes-section').locator('[data-testid="meeting-my-task-card"]', { hasText: '确认开馆体验课引流活动方案' })).toContainText('待验收');
   await expect(page.getByTestId('meeting-notes-section')).toContainText('闭馆期营销安排');
   await expectNoHorizontalOverflow(page);
@@ -376,6 +412,8 @@ test('场景3 · 待审会议默认仅总监可见：经理端列表/详情/配�
     }
   });
   await sensitiveCard.getByTestId('meeting-visibility-toggle').click();
+  // P0-2：公开前必须二次确认弹窗，确认后才发起 PATCH
+  await confirmPublishMeeting(page);
   await expect(page.locator('.toast', { hasText: '会议内容已更新' })).toBeVisible();
   await expect(sensitiveCard.getByTestId('meeting-visibility-badge')).toHaveText('仅总监可见·待公开');
   await expect(sensitiveCard).toContainText('R10-V2');
@@ -389,8 +427,9 @@ test('场景3 · 待审会议默认仅总监可见：经理端列表/详情/配�
   expect(afterStaleMeeting.visibility).toBe('director_only');
   expect(afterStaleMeeting.visibilityLockedByDirector).toBe(false);
   expect(afterStaleMeeting.version).toBe(versionV2);
-  // 总监已看到刷新后的 V2 内容，再次手动点击「向经理公开」携带新版本才成功
+  // 总监已看到刷新后的 V2 内容，再次手动点击「向经理公开」并确认公开，携带新版本才成功
   await sensitiveCard.getByTestId('meeting-visibility-toggle').click();
+  await confirmPublishMeeting(page);
   await expect(page.locator('.toast', { hasText: '已向经理公开该场会议' })).toBeVisible();
   await expect(sensitiveCard.getByTestId('meeting-visibility-badge')).toHaveText('已向经理公开');
   await expect(sensitiveCard.getByTestId('meeting-locked-badge')).toBeVisible();

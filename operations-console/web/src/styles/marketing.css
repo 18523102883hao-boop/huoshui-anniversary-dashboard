@@ -301,3 +301,65 @@
 .mkt-ai-source-fields button {
   justify-self: start;
 }
+
+/* ==========================================================================
+ * P0-6：手机端（<=767px）选题库筛选框 2 列等宽网格，消除「全部业…/全部状…/全部可…」文字裁切
+ * ========================================================================== */
+@media (max-width: 767px) {
+  .mkt-toolbar-left {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: stretch;
+    width: 100%;
+  }
+  .mkt-toolbar-left .mkt-search {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+  .mkt-toolbar-left .mkt-filter {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .mkt-toolbar-left > .btn,
+  .mkt-toolbar-left > .mkt-export-links {
+    grid-column: 1 / -1;
+  }
+  .mkt-tabs {
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* P0-6：抖音收藏紧凑单行状态条（已绑定且无同步结果时收起大段规则说明） */
+.mkt-douyin-card.is-compact {
+  padding: 10px 14px;
+}
+.mkt-douyin-compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.mkt-douyin-compact-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.mkt-douyin-compact-title strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--s4-text, #111827);
+}
+.mkt-douyin-compact-title .mkt-douyin-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}

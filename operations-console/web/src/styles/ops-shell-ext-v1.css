@@ -658,3 +658,112 @@
     padding: 18px 16px;
   }
 }
+
+/* ==================== P0-3 电视大屏控制页：低配说明折叠 + 撤销确认 ==================== */
+[data-ops-ui="v1"] .tv-ctrl-details {
+  margin-top: 10px;
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  background: var(--ops-surface-sub);
+  padding: 0 12px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 10px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ops-text-sec);
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details > summary::before {
+  content: '▸';
+  color: var(--ops-text-muted);
+  font-size: 11px;
+  transition: transform var(--ops-dur-fast) var(--ops-ease);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details > summary:focus-visible {
+  outline: 2px solid var(--ops-accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details-body {
+  padding: 0 0 12px;
+  border-top: 1px solid var(--ops-border);
+  padding-top: 10px;
+  color: var(--ops-text-sec);
+  font-size: 12.5px;
+  line-height: 1.65;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details-body p {
+  margin: 0;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoke-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoke-confirm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoke-confirm-row span {
+  font-size: 11.5px;
+  color: var(--ops-text-muted);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoke-confirm-row strong {
+  color: var(--ops-text);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+[data-ops-ui="v1"] .tv-ctrl-revoke-confirm .caption {
+  margin: 0;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .tv-ctrl-details-btn {
+  min-height: 34px;
+  height: auto;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  text-decoration: none;
+}

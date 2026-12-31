@@ -360,7 +360,7 @@ function TopicFormModal({ data, topic, onClose, onChanged, toast }: {
         </div>
         <div className="mkt-form-full">
           <button type="button" className="mkt-link-btn" onClick={() => setShowScores((v) => !v)}>
-            <SlidersHorizontal size={14} />六维评分（可选，{data.config.weightLabel}）
+            <SlidersHorizontal size={14} />六维评分（可选）
           </button>
           {showScores ? (
             <div className="mkt-score-grid">
@@ -376,7 +376,7 @@ function TopicFormModal({ data, topic, onClose, onChanged, toast }: {
       </div>
       <div className="mkt-gate-tip">
         <strong>低粉高赞硬门禁：</strong>粉丝 &lt; {thresholds.fansMax}（优先 &lt; {thresholds.fansPreferredMax}）· 点赞 ≥ {thresholds.likesMin} · 近 {thresholds.withinDays} 天；
-        缺粉丝数或约数粉丝 → 待核，永不判低粉；零粉按点赞门槛入选但不计算赞粉比；{data.config.weightLabel}。
+        缺粉丝数或约数粉丝 → 待核，永不判低粉；零粉按点赞门槛入选但不计算赞粉比。
       </div>
       {error ? <div className="field-error" role="alert">{error}</div> : null}
     </ModalDialog>
@@ -912,16 +912,47 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
   const currentStatus = status?.status || 'unavailable';
   const isBound = status?.bound === true && !statusError;
   const boundExpiry = status?.expiresAt ? formatDateTime(status.expiresAt) : '';
+  // P0-6：已绑定且无错误/无待展示同步结果时收起为大段规则说明，改为紧凑单行状态条
+  const compactBound = !loading && !statusError && status?.mapped === true && isBound && !lastResult;
+  const boundBadge = (
+    <span className="mkt-douyin-badge is-bound"><CheckCircle2 size={13} />已绑定{status?.autoRenewable ? ' · 短令牌已到期，点击同步将自动续期' : boundExpiry ? ` · 有效期至 ${boundExpiry}` : ''}</span>
+  );
+  const compactBoundBadge = (
+    <span className="mkt-douyin-badge is-bound"><CheckCircle2 size={13} />已绑定{status?.autoRenewable ? ' · 需同步续期' : boundExpiry ? ` · 有效期至 ${boundExpiry.slice(0, 10)}` : ''}</span>
+  );
+  const syncButton = (
+    <button type="button" className="btn btn-primary mkt-btn-sm mkt-douyin-sync-btn" disabled={syncing} onClick={() => void syncFavorites()} data-testid="douyin-sync-btn">
+      <RefreshCw size={14} className={syncing ? 'spin' : undefined} />{syncing ? '正在同步收藏…' : '同步我的抖音收藏'}
+    </button>
+  );
+  const rebindButton = (
+    <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={openBind}>重新绑定</button>
+  );
 
   return (
     <>
+      {compactBound ? (
+        <section className="card mkt-douyin-card is-compact" data-testid="douyin-favorites-card">
+          <div className="mkt-douyin-compact-row">
+            <div className="mkt-douyin-compact-title">
+              <span className="mkt-douyin-icon"><QrCode size={15} /></span>
+              <strong>我的抖音收藏</strong>
+              {compactBoundBadge}
+            </div>
+            <div className="mkt-douyin-actions">
+              {syncButton}
+              {rebindButton}
+            </div>
+          </div>
+        </section>
+      ) : (
       <section className="card mkt-douyin-card" data-testid="douyin-favorites-card">
         <div className="mkt-douyin-head">
           <div className="mkt-douyin-title">
             <span className="mkt-douyin-icon"><QrCode size={17} /></span>
             <div>
               <h2 className="h2">我的抖音收藏</h2>
-              <p className="mkt-caption">只同步本人的抖音收藏（最新 30 条；不会自动定时抓取；导入的粉丝数标为待核）。新旧收藏与 AI 拆解默认私有，仅本人与张浩可见；在选题库里点「分享到团队选题」后才会进入团队选题。</p>
+              <p className="mkt-caption">手动同步本人的抖音收藏（最新 30 条）；新同步默认仅自己和总监可见，分享后才进团队库，导入的粉丝数标为待核。</p>
             </div>
           </div>
           <div className="mkt-douyin-actions">
@@ -929,10 +960,8 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
             {!loading && statusError ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => void loadStatus()}><RefreshCw size={14} />重试</button> : null}
             {!loading && !statusError && status?.mapped && isBound ? (
               <>
-                <button type="button" className="btn btn-primary mkt-btn-sm mkt-douyin-sync-btn" disabled={syncing} onClick={() => void syncFavorites()} data-testid="douyin-sync-btn">
-                  <RefreshCw size={14} className={syncing ? 'spin' : undefined} />{syncing ? '正在同步收藏…' : '同步我的抖音收藏'}
-                </button>
-                <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={openBind}>重新绑定</button>
+                {syncButton}
+                {rebindButton}
               </>
             ) : null}
             {!loading && !statusError && status?.mapped && !isBound ? (
@@ -946,9 +975,8 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
           {!loading && !statusError && status ? (
             status.mapped === false ? <span className="mkt-caption">当前账号尚未配置抖音绑定名额，请联系管理员。</span>
               : status.status === 'unavailable' || status.bridgeAvailable === false ? <span className="mkt-caption mkt-douyin-warn">抖音桥暂不可用，请稍后再试。</span>
-                : status.status === 'bound' ? (
-                  <span className="mkt-douyin-badge is-bound"><CheckCircle2 size={13} />已绑定{status.autoRenewable ? ' · 短令牌已到期，点击同步将自动续期' : boundExpiry ? ` · 有效期至 ${boundExpiry}` : ''}</span>
-                ) : status.status === 'expired' ? (
+                : status.status === 'bound' ? boundBadge
+                : status.status === 'expired' ? (
                   <span className="mkt-douyin-badge is-warn"><AlertTriangle size={13} />{status.scopeInsufficient ? '授权缺少读取收藏权限，请重新授权' : '授权已过期，请重新扫码绑定'}</span>
                 ) : (
                   <span className="mkt-douyin-badge is-idle">未绑定抖音账号</span>
@@ -974,6 +1002,7 @@ function DouyinFavoritesCard({ onChanged, onOpenTopic, toast }: {
           </div>
         ) : null}
       </section>
+      )}
       {bindOpen ? (
         <ModalDialog
           open
@@ -1078,49 +1107,7 @@ function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onO
         </button>
       </div>
 
-      <div className="mkt-card-grid-2">
-        <section className="card mkt-panel">
-          <div className="mkt-panel-head">
-            <h2 className="h2">低粉高赞硬门禁</h2>
-            <Badge tone="info">{config.weightLabel}</Badge>
-          </div>
-          <div className="mkt-threshold-row">
-            <div><span>作者粉丝</span><strong>&lt; {config.thresholds.fansMax.toLocaleString('zh-CN')}</strong><em>优先 &lt; {config.thresholds.fansPreferredMax.toLocaleString('zh-CN')}</em></div>
-            <div><span>点赞数</span><strong>≥ {config.thresholds.likesMin.toLocaleString('zh-CN')}</strong><em>精确数字才过关</em></div>
-            <div><span>发布时间</span><strong>近 {config.thresholds.withinDays} 天</strong><em>超窗不判低粉</em></div>
-          </div>
-          <p className="mkt-caption" style={{ marginTop: 10 }}>
-            缺粉丝数 → 待核（优秀内容候选·粉丝待核）；约数/区间粉丝跨门槛保留待核；零粉按点赞门槛入选但不除比值；同作品按平台 item id 去重并保留计数历史。每条计数记录来源链接、采集人与采集时点。
-          </p>
-          <div className="mkt-action-row">
-            {actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={onNewTopic}><Plus size={14} />新建选题</button> : null}
-            {actor.canEdit ? <button type="button" className="btn btn-soft mkt-btn-sm" onClick={onNewTask}><Plus size={14} />新建宣传任务</button> : null}
-            {actor.canManageConfig ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={onOpenConfig}><SlidersHorizontal size={14} />配置权重 / 阈值 / 渠道码</button> : null}
-            <a className="btn btn-secondary mkt-btn-sm" href={marketingApi.exportUrl('all', 'json')} download><Download size={14} />导出全部 JSON</a>
-          </div>
-        </section>
-
-        <section className="card mkt-panel">
-          <div className="mkt-panel-head">
-            <h2 className="h2">发布闭环 · 麦田发布台</h2>
-            <Badge tone="info">/social-media</Badge>
-          </div>
-          <p className="mkt-caption">
-            人工审核后的内容统一在电脑端 Chrome 打开「麦田发布」：桌面端保留内嵌本机 127.0.0.1:8787 视图（密钥只存浏览器）；手机端只显示引导卡，不加载本机服务。
-          </p>
-          <div className="mkt-action-row">
-            <a className="btn btn-primary mkt-btn-sm" href="/assessment/social-media"><Share2 size={14} />打开麦田发布台</a>
-            <span className="mkt-caption">{isMobile ? '手机端：打开后将显示「请在电脑端 Chrome 查看」引导卡' : '桌面端：全宽内嵌麦田（如已保存本机链接）'}</span>
-          </div>
-          <div className="mkt-quick-links">
-            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('benchmarks')}><Megaphone size={14} />对标账号（{counts.benchmarks}）</button>
-            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('templates')}><FileText size={14} />内容模板（{counts.templates}）</button>
-            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('knowledge')}><BookOpen size={14} />业务知识（{counts.knowledge}）</button>
-          </div>
-          <div className="mkt-caption">评分口径：{meta.scoreDimensions.map((d) => `${d.label} ${config.weights[d.key as keyof typeof config.weights]}%`).join(' · ')}（{config.weightLabel}）</div>
-        </section>
-      </div>
-
+      {/* P0-6：工作台信息顺序前置——推荐选题与待核提醒紧跟紧凑抖音条与 KPI 卡，规则/发布台后置 */}
       <div className="mkt-card-grid-2">
         <section className="card mkt-panel">
           <div className="mkt-panel-head"><h2 className="h2">今日推荐选题</h2><button type="button" className="mkt-link-btn" onClick={() => onOpenTab('topics')}>进入选题库</button></div>
@@ -1164,6 +1151,47 @@ function WorkbenchTab({ data, onOpenTab, onOpenTopic, onNewTopic, onNewTask, onO
               </button>
             ))}
           </div>
+        </section>
+      </div>
+
+      <div className="mkt-card-grid-2">
+        <section className="card mkt-panel">
+          <div className="mkt-panel-head">
+            <h2 className="h2">低粉高赞硬门禁</h2>
+          </div>
+          <div className="mkt-threshold-row">
+            <div><span>作者粉丝</span><strong>&lt; {config.thresholds.fansMax.toLocaleString('zh-CN')}</strong><em>优先 &lt; {config.thresholds.fansPreferredMax.toLocaleString('zh-CN')}</em></div>
+            <div><span>点赞数</span><strong>≥ {config.thresholds.likesMin.toLocaleString('zh-CN')}</strong><em>精确数字才过关</em></div>
+            <div><span>发布时间</span><strong>近 {config.thresholds.withinDays} 天</strong><em>超窗不判低粉</em></div>
+          </div>
+          <p className="mkt-caption" style={{ marginTop: 10 }}>
+            缺粉丝数 → 待核（优秀内容候选·粉丝待核）；约数/区间粉丝跨门槛保留待核；零粉按点赞门槛入选但不除比值；同作品按平台 item id 去重并保留计数历史。每条计数记录来源链接、采集人与采集时点。
+          </p>
+          <div className="mkt-action-row">
+            {actor.canEdit ? <button type="button" className="btn btn-primary mkt-btn-sm" onClick={onNewTopic}><Plus size={14} />新建选题</button> : null}
+            {actor.canEdit ? <button type="button" className="btn btn-soft mkt-btn-sm" onClick={onNewTask}><Plus size={14} />新建宣传任务</button> : null}
+            {actor.canManageConfig ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={onOpenConfig}><SlidersHorizontal size={14} />配置权重 / 阈值 / 渠道码</button> : null}
+          </div>
+        </section>
+
+        <section className="card mkt-panel">
+          <div className="mkt-panel-head">
+            <h2 className="h2">发布闭环 · 麦田发布台</h2>
+            <Badge tone="info">/social-media</Badge>
+          </div>
+          <p className="mkt-caption">
+            人工审核后的内容统一在电脑端 Chrome 打开「麦田发布」：桌面端保留内嵌本机 127.0.0.1:8787 视图（密钥只存浏览器）；手机端只显示引导卡，不加载本机服务。
+          </p>
+          <div className="mkt-action-row">
+            <a className="btn btn-primary mkt-btn-sm" href="/assessment/social-media"><Share2 size={14} />打开麦田发布台</a>
+            <span className="mkt-caption">{isMobile ? '手机端：打开后将显示「请在电脑端 Chrome 查看」引导卡' : '桌面端：全宽内嵌麦田（如已保存本机链接）'}</span>
+          </div>
+          <div className="mkt-quick-links">
+            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('benchmarks')}><Megaphone size={14} />对标账号（{counts.benchmarks}）</button>
+            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('templates')}><FileText size={14} />内容模板（{counts.templates}）</button>
+            <button type="button" className="mkt-link-btn" onClick={() => onOpenTab('knowledge')}><BookOpen size={14} />业务知识（{counts.knowledge}）</button>
+          </div>
+          <div className="mkt-caption">评分口径：{meta.scoreDimensions.map((d) => `${d.label} ${config.weights[d.key as keyof typeof config.weights]}%`).join(' · ')}</div>
         </section>
       </div>
     </div>
@@ -1714,7 +1742,6 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
 
   return (
     <div className="mkt-tab-body">
-      <DouyinFavoritesCard onChanged={onChanged} onOpenTopic={onOpenTopic} toast={toast} />
       <div className="mkt-toolbar" ref={toolbarRef}>
         <div className="mkt-toolbar-left">
           {selectedTopic ? <button type="button" className="btn btn-secondary mkt-btn-sm" onClick={() => onOpenTopic(null)}>显示全部选题</button> : null}
@@ -1820,7 +1847,6 @@ function TopicsTab({ data, onChanged, onOpenTasks, selectedTopic, onOpenTopic, t
                 {breakdown ? (
                   <div className="mkt-score-line">
                     {breakdown.dimensions.map((dim) => <span key={dim.key}>{dim.label} {dim.score}×{dim.weight}%</span>)}
-                    <em>{breakdown.weightLabel}</em>
                   </div>
                 ) : null}
                 <CommentThread data={data} targetType="topic" targetId={topic.id} onChanged={onChanged} toast={toast} />
@@ -2253,7 +2279,7 @@ export default function MarketingPage() {
         subtitle={<>
           {data.actor.name} · {data.actor.roleLabel}
           {data.actor.role === 'manager' ? ` · ${data.actor.departmentLabel}` : ''}
-          {data.actor.isMarketing ? '（可编辑营销公共库）' : ''} · {data.config.weightLabel}
+          {data.actor.isMarketing ? '（可编辑营销公共库）' : ''}
         </>}
         actions={<>
           <button type="button" className="btn btn-secondary" disabled={refreshing} onClick={() => void load(true)}>

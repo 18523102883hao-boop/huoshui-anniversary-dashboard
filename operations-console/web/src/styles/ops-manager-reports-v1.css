@@ -871,3 +871,58 @@
     padding-bottom: calc(14px + var(--s4-sab)) !important;
   }
 }
+
+/* ==================== P0-5 经理日报：同步未更新引导 + 三卡底部对齐 ==================== */
+[data-ops-ui="v1"] .mgr-card,
+[data-ops-ui="v1"] .mgr-card.swim,
+[data-ops-ui="v1"] .mgr-card.sales,
+[data-ops-ui="v1"] .mgr-card.market {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+[data-ops-ui="v1"] .mgr-card > :last-child {
+  margin-top: auto;
+}
+
+[data-ops-ui="v1"] .mgr-ask-stale {
+  margin-top: auto;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .mgr-ask-stale-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ops-warn);
+  font-weight: 650;
+}
+
+[data-ops-ui="v1"] .mgr-ask-stale-title svg {
+  flex: none;
+}
+
+[data-ops-ui="v1"] .mgr-m-line3-stale {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--ops-surface-sub);
+  border: 1px solid var(--ops-border);
+  color: var(--ops-text-sec);
+}
+
+[data-ops-ui="v1"] .mgr-m-line3-stale strong {
+  color: var(--ops-warn);
+  font-weight: 650;
+  font-size: 12.5px;
+}

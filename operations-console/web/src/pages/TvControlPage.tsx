@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, ExternalLink, Monitor, Plus, RefreshCw, ShieldAlert, Sparkles, Tv } from 'lucide-react';
 import { PageHeader } from '../components/AppLayout';
+import { ModalDialog } from '../components/ModalDialog';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import { ApiError, tvApi } from '../lib/api';
@@ -68,6 +69,7 @@ export function TvControlPage() {
   const [deviceLabel, setDeviceLabel] = useState('办公室主电视');
   const [creatingDevice, setCreatingDevice] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<TvDeviceItem | null>(null);
   const [issuedPair, setIssuedPair] = useState<TvCreateDeviceResponse | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -201,7 +203,7 @@ export function TvControlPage() {
     <div className="tv-ctrl-page">
       <PageHeader
         title="电视大屏"
-        subtitle="办公室 1080p 实时业绩电视大屏入口、隔离测试喜报发射与设备一次性配对管理（统一经理口径：双部门业绩目标 344,680 / 每部门 172,340）"
+        subtitle="办公室 1080p 实时业绩电视大屏入口、测试喜报演练与设备配对管理（实时读取当期目标）"
       />
 
       {/* 1. 电视入口卡片 */}
@@ -221,15 +223,6 @@ export function TvControlPage() {
               <ExternalLink size={16} />
               <span>打开实时电视大屏</span>
             </a>
-            <a
-              href="/assessment/tv/?shader=0"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-secondary"
-            >
-              <Monitor size={16} />
-              <span>低配节能模式 (?shader=0)</span>
-            </a>
             <button
               type="button"
               className="btn btn-soft"
@@ -241,11 +234,28 @@ export function TvControlPage() {
           </div>
         </div>
         <div className="tv-ctrl-notes">
-          <div>• 大屏固定按 1920×1080 等比缩放，默认每 15 分钟自动轮换「经典版 / 新版」双皮肤，内置 8 首开单 BGM 与 6 套随机灯光动效。</div>
-          <div>• 如办公室电视机顶盒 GPU 性能较低，可在地址后附加 <code>?shader=0</code> 关闭 WebGL 流光背景，切为轻量纯 CSS 渐变（大屏右下角亦可随时用遥控器切换）。</div>
+          <div>• 大屏固定按 1920×1080 等比缩放，固定采用现代单版布局，内置 8 首真实成交播报 BGM 与灯光动效。</div>
           <div className="tv-ctrl-url-line">
-            大屏地址：{tvUrl} ｜ 低配地址：{tvLowPowerUrl}
+            大屏地址：{tvUrl}
           </div>
+          <details className="tv-ctrl-details" data-testid="tv-low-power-details">
+            <summary>低配设备与节能说明</summary>
+            <div className="tv-ctrl-details-body">
+              <p>如办公室电视机顶盒 GPU 性能较低，可在地址后附加 <code>?shader=0</code> 关闭 WebGL 流光背景，切为轻量纯 CSS 渐变（大屏右下角亦可随时用遥控器切换）。</p>
+              <div className="tv-ctrl-details-row">
+                <a
+                  href="/assessment/tv/?shader=0"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary tv-ctrl-details-btn"
+                >
+                  <Monitor size={15} />
+                  <span>低配节能模式 (?shader=0)</span>
+                </a>
+                <span className="tv-ctrl-url-line" style={{ marginTop: 0 }}>低配地址：{tvLowPowerUrl}</span>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -257,7 +267,7 @@ export function TvControlPage() {
             <h2 id="tv-test-title" className="h2">发送测试喜报</h2>
           </div>
           <span className="tv-ctrl-warn-pill">
-            仅触发大屏动效与音乐，绝不计入正式业绩
+            仅演示大屏动效（测试单当前静音），绝不计入正式业绩
           </span>
         </div>
 
@@ -450,7 +460,7 @@ export function TvControlPage() {
                             type="button"
                             className="btn btn-danger-ghost tv-ctrl-revoke-btn"
                             disabled={revokingId === device.id}
-                            onClick={() => void handleRevoke(device)}
+                            onClick={() => setRevokeTarget(device)}
                           >
                             {revokingId === device.id ? '撤销中…' : '一键撤销'}
                           </button>
@@ -466,6 +476,49 @@ export function TvControlPage() {
           </div>
         </section>
       ) : null}
+
+      {/* 撤销设备授权二次确认：明确点名具体设备，确认后才调用接口 */}
+      <ModalDialog
+        open={Boolean(revokeTarget)}
+        title="确认撤销设备授权"
+        description={revokeTarget ? `即将撤销设备「${revokeTarget.label}」的大屏授权，请确认不是误触。` : undefined}
+        onClose={() => { if (!revokingId) setRevokeTarget(null); }}
+        width={460}
+        testId="tv-revoke-confirm-modal"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" disabled={Boolean(revokingId)} onClick={() => setRevokeTarget(null)}>取消</button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              data-testid="tv-revoke-confirm-btn"
+              disabled={Boolean(revokingId)}
+              onClick={() => {
+                if (!revokeTarget) return;
+                const target = revokeTarget;
+                setRevokeTarget(null);
+                void handleRevoke(target);
+              }}
+            >
+              <ShieldAlert size={15} />确认撤销
+            </button>
+          </>
+        }
+      >
+        {revokeTarget ? (
+          <div className="tv-ctrl-revoke-confirm">
+            <div className="tv-ctrl-revoke-confirm-row">
+              <span>设备名称</span>
+              <strong>{revokeTarget.label}</strong>
+            </div>
+            <div className="tv-ctrl-revoke-confirm-row">
+              <span>当前状态</span>
+              <strong>{statusTone(revokeTarget.status).label}</strong>
+            </div>
+            <p className="caption">撤销后设备「{revokeTarget.label}」将立即失去电视大屏访问权限，需要重新输入一次性配对码才能再次配对；不影响任何已上报业绩数据。</p>
+          </div>
+        ) : null}
+      </ModalDialog>
     </div>
   );
 }

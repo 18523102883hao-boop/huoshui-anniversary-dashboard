@@ -14,12 +14,18 @@
     <p id="ssoMessage"></p>
     <a class="sso-retry" id="ssoRetry" href="./api/auth/wecom/start" hidden>重试企微自动登录</a>
   </div>
-  <section class="card" id="loginCard" hidden>
+  <section class="card report-login-card" id="loginCard" hidden>
+    <header class="report-brand">
+      <span class="report-brand-mark" aria-hidden="true">28°</span>
+      <h1 class="report-brand-title">业绩上报 · 28度活水馆</h1>
+      <p class="report-brand-desc">成交快报专用登录，请使用登记手机号与密码</p>
+    </header>
     <form id="loginForm"><div class="field"><label class="lab" for="phone">员工手机号</label>
       <input required id="phone" name="phone" type="tel" autocomplete="username"></div>
       <div class="field"><label class="lab" for="password">密码</label><input required id="password" name="password" type="password" autocomplete="current-password"></div>
       <button class="submit">登录管理中枢</button>
     </form>
+    <a class="report-login-exit" href="./">返回经营中枢</a>
   </section>
   <div class="status" id="status" role="status" aria-live="polite"></div>
   <a id="passwordLink" href="./" hidden>到管理中枢修改初始密码</a>
