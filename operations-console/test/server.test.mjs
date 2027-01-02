@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { resolve } from 'node:path';
 import { createHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from './support/memory-store.mjs';
 
@@ -103,6 +104,64 @@ test('未登录：中枢与体测接口一律 401', async () => {
   } finally { await env.close(); }
 });
 
+test('未登录网页导航显示登录壳，API 与非导航仍返回 401', async () => {
+  const store = createMemoryStore(seed());
+  const server = createServer(createHandler({ store, config: { ...CONFIG, staticDir: resolve('dist-static'), localPublicMount: true } }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const path of ['/assessment/performance?tab=x', '/assessment/tasks', '/assessment/manager-reports', '/assessment/social-media', '/assessment/marketing', '/assessment/crm-pool', '/assessment/tv-control', '/assessment/students']) {
+      const response = await fetch(base + path, { headers: { accept: 'text/html' } });
+      assert.equal(response.status, 200, path);
+      assert.match(response.headers.get('content-type'), /text\/html/);
+    }
+    const api = await fetch(base + '/assessment/api/performance/snapshot', { headers: { accept: 'text/html' } });
+    assert.equal(api.status, 401);
+    assert.equal((await api.json()).code, 'AUTH_REQUIRED');
+    const nonNavigation = await fetch(base + '/assessment/performance');
+    assert.equal(nonNavigation.status, 401);
+  } finally { await new Promise((resolve) => server.close(resolve)); }
+});
+
+test('会话 Cookie 与服务端期限一致，重启后有效，到期后网页回登录壳且 API 返回 401', async () => {
+  const store = createMemoryStore(seed());
+  let now = Date.now();
+  const config = { ...CONFIG, staticDir: resolve('dist-static'), localPublicMount: true, now: () => now, sessionTtlMs: 120000 };
+  async function open() {
+    const server = createServer(createHandler({ store, config }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { server, base: `http://127.0.0.1:${server.address().port}` };
+  }
+  let env = await open();
+  try {
+    const response = await fetch(env.base + '/assessment/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+      body: JSON.stringify({ phone: '13800000000', password: '000000' })
+    });
+    assert.equal(response.status, 200);
+    const setCookie = response.headers.getSetCookie().find((value) => value.startsWith('ac_session='));
+    assert.match(setCookie, /Max-Age=120(?:;|$)/);
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Lax/);
+    assert.match(setCookie, /Secure/);
+    const cookie = setCookie.split(';')[0];
+    await new Promise((resolve) => env.server.close(resolve));
+    env = await open();
+    now += 119999;
+    let page = await fetch(env.base + '/assessment/performance?x=1', { headers: { cookie, accept: 'text/html' } });
+    assert.equal(page.status, 200);
+    let me = await fetch(env.base + '/assessment/api/auth/me', { headers: { cookie } });
+    assert.equal((await me.json()).data.authenticated, true);
+    now += 1;
+    page = await fetch(env.base + '/assessment/performance?x=1', { headers: { cookie, accept: 'text/html' } });
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /text\/html/);
+    const api = await fetch(env.base + '/assessment/api/performance/snapshot', { headers: { cookie, accept: 'text/html' } });
+    assert.equal(api.status, 401);
+    assert.equal((await api.json()).code, 'AUTH_REQUIRED');
+  } finally { await new Promise((resolve) => env.server.close(resolve)); }
+});
+
 /* ------------------------------ 登录 ------------------------------ */
 
 test('登录：格式错误与防枚举提示', async () => {
@@ -132,7 +191,7 @@ test('登录：首次用手机号后 6 位登录成功并落库 scrypt 哈希（
     const cookieHeader = result.setCookies.find((item) => item.startsWith('ac_session='));
     assert.match(cookieHeader, /HttpOnly/);
     assert.match(cookieHeader, /SameSite=Lax/);
-    assert.match(cookieHeader, /Max-Age=43200/);
+    assert.match(cookieHeader, /Max-Age=2592000/);
 
     const record = env.store._auth.get('u_c1');
     assert.match(record.passwordHash, /^[0-9a-f]{128}$/);

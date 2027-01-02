@@ -14,7 +14,10 @@ test('v2 会话签名可验证，篡改载荷与错误密钥均拒绝', () => {
   assert.equal(ok.valid, true);
   assert.equal(ok.payload.uid, 'u1');
   assert.equal(ok.payload.tv, 3);
+  assert.equal(SESSION_TTL_MS, 30 * 24 * 60 * 60 * 1000);
   assert.equal(ok.payload.exp - ok.payload.iat, SESSION_TTL_MS);
+  assert.equal(verifySessionV2(token, secret, ok.payload.exp - 1).valid, true);
+  assert.equal(verifySessionV2(token, secret, ok.payload.exp).reason, 'expired');
 
   const [payload, signature] = token.split('.');
   const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, 'base64url').toString()), isAdmin: true })).toString('base64url');
@@ -40,11 +43,11 @@ test('令牌格式异常一律判否', () => {
   assert.equal(verifySessionV2(null, secret).valid, false);
 });
 
-test('会话 Cookie 属性：HttpOnly + SameSite=Lax + 12 小时 + HTTPS Secure', () => {
+test('会话 Cookie 属性：HttpOnly + SameSite=Lax + 30 天 + HTTPS Secure', () => {
   const plain = sessionCookie('token');
   assert.match(plain, /HttpOnly/);
   assert.match(plain, /SameSite=Lax/);
-  assert.match(plain, /Max-Age=43200/);
+  assert.match(plain, /Max-Age=2592000/);
   assert.doesNotMatch(plain, /Secure/);
   assert.match(sessionCookie('token', { secure: true }), /Secure/);
   assert.match(clearedSessionCookie(), /Max-Age=0/);

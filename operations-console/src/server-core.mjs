@@ -7,7 +7,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
  */
 export const SESSION_COOKIE = 'ac_session';
 export const PERSISTENT_REPORT_COOKIE_SECONDS = 400 * 24 * 60 * 60;
-export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function signSession(payload, secret) {
   return createHmac('sha256', secret).update(payload).digest('base64url');
@@ -79,7 +79,7 @@ export function isSecureRequest(request) {
     || String(request.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
 }
 
-/** 会话 Cookie：HttpOnly + SameSite=Lax（默认 12 小时），HTTPS 自动附加 Secure */
+/** 会话 Cookie：HttpOnly + SameSite=Lax（默认 30 天），HTTPS 自动附加 Secure */
 export function sessionCookie(token, { maxAgeSeconds = SESSION_TTL_MS / 1000, secure = false, path = '/' } = {}) {
   const cookiePath = path || '/';
   return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
