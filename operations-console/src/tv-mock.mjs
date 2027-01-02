@@ -221,14 +221,22 @@ export function createTvMock({ snapshotProvider = defaultManagerSeed, now = () =
         range_end: base.meta.range_end || ''
       }
       : null;
+    const basePolicy = base.policy && typeof base.policy === 'object' ? base.policy : {};
+    const keepProvidedPolicy = Boolean(
+      basePolicy.tvTarget ||
+      basePolicy.monthlyTargets ||
+      String(base.today || '') >= '2027-01-01'
+    );
     return sanitizeTvSnapshot({
       ...base,
       scope: 'manager',
       meta,
-      policy: {
-        ...(base.policy || {}),
-        tvTarget: TV_MANAGER_TARGET
-      },
+      policy: keepProvidedPolicy
+        ? basePolicy
+        : {
+          ...basePolicy,
+          tvTarget: TV_MANAGER_TARGET
+        },
       tv: {
         latest_seq: seqCounter,
         events: recentEvents,

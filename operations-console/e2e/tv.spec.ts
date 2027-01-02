@@ -658,6 +658,71 @@ test('冷启动无手势、真实 MP3 playing、断网恢复和慢网内置曲�
   console.log('weak network', peak, await log());
 });
 
+test('2027-01 非对称分部门目标 1080p 渲染（97,000 / 108,000 / 205,000）且零 12 月残留', async ({ page }, info) => {
+  await login(page, ACCOUNTS.admin);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+  });
+
+  await page.route('**/api/tv/snapshot*', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const salesTargets = ['70000', '76000', '83000', '90000', '97000'];
+    const coachTargets = ['77000', '85000', '93000', '100000', '108000'];
+    json.data.today = '2027-01-02';
+    json.data.meta = {
+      synced_at: '2027-01-02T01:00:00Z',
+      range_start: '2027-01-01',
+      range_end: '2027-01-02'
+    };
+    json.data.deals = [
+      { dept: '会籍部', staff_name: '傅岩珂', deal_date: '2027-01-01', product: '月卡', card_type: '会籍卡', attribute: '新客', amount: '1000.00' },
+      { dept: '泳训部', staff_name: '冯迪', deal_date: '2027-01-01', product: '私教课', card_type: '泳训课', attribute: '老客', amount: '2000.00' }
+    ];
+    json.data.policy = {
+      ...json.data.policy,
+      targetPeriod: '2027-01',
+      monthlyTargets: { sales: salesTargets, coach: coachTargets },
+      tvTarget: {
+        period: '2027-01',
+        configured: true,
+        deptBaseline: '73500',
+        totalBaseline: '147000',
+        sprintTier: 140,
+        sprintDeptTarget: '102500',
+        sprintTotalTarget: '205000',
+        tiers: [100, 110, 120, 130, 140],
+        departments: {
+          sales: { baseline: '70000', sprintTarget: '97000', tiers: salesTargets },
+          coach: { baseline: '77000', sprintTarget: '108000', tiers: coachTargets }
+        }
+      }
+    };
+    json.data.tv = { latest_seq: 0, events: [], revoked_event_ids: [] };
+    await route.fulfill({ response, json });
+  });
+
+  await page.goto('/tv?shader=0');
+  await expect(page.locator('#actName')).toHaveText('28度活水馆 · 1月实时业绩大屏');
+  await expect(page.locator('#totalSales')).toHaveText('3,000');
+  await expect(page.locator('#sprintBadge')).toHaveText('业绩目标 205,000');
+  await expect(page.locator('#totalFoot')).toContainText('业绩目标 205,000');
+  await expect(page.locator('#daysLeft')).toHaveText('30');
+  await expect(page.locator('#deptHero .dcard.m .dc-badge')).toHaveText('业绩目标 97,000');
+  await expect(page.locator('#deptHero .dcard.s .dc-badge')).toHaveText('业绩目标 108,000');
+
+  const bodyText = await page.locator('#stage').innerText();
+  for (const forbidden of ['344,680', '172,340', '140%', '130%', '冲刺', '基线', '客户 ']) {
+    expect(bodyText, `不应出现违禁文案: ${forbidden}`).not.toContain(forbidden);
+  }
+  await assertAllPanelsInsideViewport(page, 1920, 1080, ['#stage', 'header', '#deptHero', '#mixWrap', '#ticker', '#tvControls']);
+  await saveShot(page, 'tv-2027-01-asymmetric-1080p.png');
+  expect(errors, errors.join('\n')).toEqual([]);
+});
+
 test('浏览器真实自动播放限制下首单按键只补一次', async ({page}, info) => {
   await login(page, ACCOUNTS.admin);
   const browser = await chromium.launch({

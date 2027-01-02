@@ -20,13 +20,26 @@ export const TV_PAIR_LIMITS = Object.freeze({
   phoneLockMs: 15 * 60 * 1000
 });
 
+const TV_LEGACY_TIER_VALUES = Object.freeze(['123100', '135410', '147720', '160030', '172340']);
+const TV_DEFAULT_TIERS = Object.freeze([100, 110, 120, 130, 140]);
+const TV_ALLOWED_TARGET_ROLES = Object.freeze(['sales', 'coach']);
+const MONEY_NON_NEG_RE = /^\d{1,18}(?:\.\d{1,6})?$/;
+const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const PERIOD_2027_PLUS_RE = /^20(?:2[7-9]|[3-9]\d)-(0[1-9]|1[0-2])$/;
+const MICRO_SCALE = 1000000n;
+
 export const TV_MANAGER_TARGET = Object.freeze({
+  configured: true,
   deptBaseline: '123100',
   totalBaseline: '246200',
   sprintTier: 140,
   sprintDeptTarget: '172340',
   sprintTotalTarget: '344680',
-  tiers: Object.freeze([100, 110, 120, 130, 140])
+  tiers: TV_DEFAULT_TIERS,
+  departments: Object.freeze({
+    sales: Object.freeze({ baseline: '123100', sprintTarget: '172340', tiers: TV_LEGACY_TIER_VALUES }),
+    coach: Object.freeze({ baseline: '123100', sprintTarget: '172340', tiers: TV_LEGACY_TIER_VALUES })
+  })
 });
 
 const TV_DECEMBER_MANAGER = Object.freeze({
@@ -234,6 +247,198 @@ const asKeyValue = (value, transform) => {
   if (!isObject(value) || Object.keys(value).length > 1000) throw invalidUpstream();
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [asText(k), transform(v)]));
 };
+const asNonNegativeMoney = (value) => {
+  if (typeof value !== 'string' || !MONEY_NON_NEG_RE.test(value)) throw invalidUpstream();
+  return value;
+};
+const parseNonNegativeMicro = (value) => {
+  const clean = asNonNegativeMoney(value);
+  const [whole, frac = ''] = clean.split('.');
+  return BigInt(whole) * MICRO_SCALE + BigInt(frac.padEnd(6, '0'));
+};
+const formatMicro = (micro) => {
+  const whole = micro / MICRO_SCALE;
+  const frac = micro % MICRO_SCALE;
+  if (frac === 0n) return whole.toString();
+  return `${whole.toString()}.${frac.toString().padStart(6, '0').replace(/0+$/, '')}`;
+};
+const roundDivideMicroToWholeYuanString = (totalMicro, divisor) => {
+  const unit = MICRO_SCALE * BigInt(divisor);
+  return ((totalMicro + unit / 2n) / unit).toString();
+};
+const unconfiguredTvTarget = (period) => ({
+  period,
+  configured: false,
+  deptBaseline: null,
+  totalBaseline: null,
+  sprintTier: 140,
+  sprintDeptTarget: null,
+  sprintTotalTarget: null,
+  tiers: [...TV_DEFAULT_TIERS],
+  departments: {}
+});
+const cloneLegacyTvTarget = (period) => ({
+  period,
+  configured: true,
+  deptBaseline: TV_MANAGER_TARGET.deptBaseline,
+  totalBaseline: TV_MANAGER_TARGET.totalBaseline,
+  sprintTier: TV_MANAGER_TARGET.sprintTier,
+  sprintDeptTarget: TV_MANAGER_TARGET.sprintDeptTarget,
+  sprintTotalTarget: TV_MANAGER_TARGET.sprintTotalTarget,
+  tiers: [...TV_DEFAULT_TIERS],
+  departments: {
+    sales: {
+      baseline: TV_MANAGER_TARGET.departments.sales.baseline,
+      sprintTarget: TV_MANAGER_TARGET.departments.sales.sprintTarget,
+      tiers: [...TV_LEGACY_TIER_VALUES]
+    },
+    coach: {
+      baseline: TV_MANAGER_TARGET.departments.coach.baseline,
+      sprintTarget: TV_MANAGER_TARGET.departments.coach.sprintTarget,
+      tiers: [...TV_LEGACY_TIER_VALUES]
+    }
+  }
+});
+
+function validateMonthlyTargets(rawMonthly) {
+  if (rawMonthly == null) return {};
+  if (!isObject(rawMonthly) || Object.keys(rawMonthly).length > 20) throw invalidUpstream();
+  const clean = {};
+  for (const [role, values] of Object.entries(rawMonthly)) {
+    const cleanRole = asText(role, 32);
+    if (!Array.isArray(values) || values.length !== 5) throw invalidUpstream();
+    const tiers = values.map(asNonNegativeMoney);
+    if (TV_ALLOWED_TARGET_ROLES.includes(cleanRole)) {
+      clean[cleanRole] = tiers;
+    }
+  }
+  return clean;
+}
+
+function validateRawTvTarget(rawTvTarget) {
+  if (rawTvTarget == null) return null;
+  if (!isObject(rawTvTarget)) throw invalidUpstream();
+  let period = '';
+  if (rawTvTarget.period != null && rawTvTarget.period !== '') {
+    period = asText(rawTvTarget.period, 16);
+    if (!PERIOD_RE.test(period)) throw invalidUpstream();
+  }
+  let departments = null;
+  if (rawTvTarget.departments != null) {
+    if (!isObject(rawTvTarget.departments) || Object.keys(rawTvTarget.departments).length > 20) throw invalidUpstream();
+    departments = {};
+    for (const [role, entry] of Object.entries(rawTvTarget.departments)) {
+      const cleanRole = asText(role, 32);
+      if (!isObject(entry)) throw invalidUpstream();
+      if (!TV_ALLOWED_TARGET_ROLES.includes(cleanRole)) continue;
+      const baseline = asNonNegativeMoney(entry.baseline);
+      const sprintTarget = asNonNegativeMoney(entry.sprintTarget);
+      let tiers;
+      if (entry.tiers != null) {
+        if (!Array.isArray(entry.tiers) || entry.tiers.length !== 5) throw invalidUpstream();
+        tiers = entry.tiers.map(asNonNegativeMoney);
+      }
+      departments[cleanRole] = tiers ? { baseline, sprintTarget, tiers } : { baseline, sprintTarget };
+    }
+  }
+  return {
+    period,
+    configured: rawTvTarget.configured !== false,
+    departments
+  };
+}
+
+function buildTvTargetFromDepartments(period, deptEntries) {
+  let totalBaseMicro = 0n;
+  let totalSprintMicro = 0n;
+  let count = 0;
+  const departments = {};
+  for (const role of TV_ALLOWED_TARGET_ROLES) {
+    const entry = deptEntries[role];
+    if (!entry) continue;
+    const baseMicro = parseNonNegativeMicro(entry.baseline);
+    const sprintMicro = parseNonNegativeMicro(entry.sprintTarget);
+    if (baseMicro <= 0n || sprintMicro <= 0n) continue;
+    totalBaseMicro += baseMicro;
+    totalSprintMicro += sprintMicro;
+    count += 1;
+    departments[role] = entry.tiers
+      ? { baseline: entry.baseline, sprintTarget: entry.sprintTarget, tiers: entry.tiers }
+      : { baseline: entry.baseline, sprintTarget: entry.sprintTarget };
+  }
+  if (count === 0) return unconfiguredTvTarget(period);
+  return {
+    period,
+    configured: true,
+    deptBaseline: roundDivideMicroToWholeYuanString(totalBaseMicro, count),
+    totalBaseline: formatMicro(totalBaseMicro),
+    sprintTier: 140,
+    sprintDeptTarget: roundDivideMicroToWholeYuanString(totalSprintMicro, count),
+    sprintTotalTarget: formatMicro(totalSprintMicro),
+    tiers: [...TV_DEFAULT_TIERS],
+    departments
+  };
+}
+
+function resolveTvTargetPolicy(rawPolicy, today) {
+  const targetPeriod = rawPolicy.targetPeriod == null ? '' : asText(rawPolicy.targetPeriod, 16);
+  if (targetPeriod && !PERIOD_2027_PLUS_RE.test(targetPeriod)) throw invalidUpstream();
+
+  const monthlyTargets = validateMonthlyTargets(rawPolicy.monthlyTargets);
+  const rawTvTarget = validateRawTvTarget(rawPolicy.tvTarget);
+  const todayPeriod = today.slice(0, 7);
+
+  if (today < '2027-01-01') {
+    return {
+      targetPeriod: '',
+      monthlyTargets: {},
+      tvTarget: cloneLegacyTvTarget(todayPeriod)
+    };
+  }
+
+  if (targetPeriod && targetPeriod !== todayPeriod) {
+    return {
+      targetPeriod,
+      monthlyTargets,
+      tvTarget: unconfiguredTvTarget(todayPeriod)
+    };
+  }
+
+  if (Object.keys(monthlyTargets).length > 0) {
+    if (targetPeriod !== todayPeriod) {
+      return {
+        targetPeriod,
+        monthlyTargets,
+        tvTarget: unconfiguredTvTarget(todayPeriod)
+      };
+    }
+    const entries = {};
+    for (const role of TV_ALLOWED_TARGET_ROLES) {
+      const tiers = monthlyTargets[role];
+      if (!tiers) continue;
+      entries[role] = { baseline: tiers[0], sprintTarget: tiers[4], tiers };
+    }
+    return {
+      targetPeriod,
+      monthlyTargets,
+      tvTarget: buildTvTargetFromDepartments(todayPeriod, entries)
+    };
+  }
+
+  if (rawTvTarget && rawTvTarget.configured && rawTvTarget.period === todayPeriod && rawTvTarget.departments) {
+    return {
+      targetPeriod,
+      monthlyTargets: {},
+      tvTarget: buildTvTargetFromDepartments(todayPeriod, rawTvTarget.departments)
+    };
+  }
+
+  return {
+    targetPeriod,
+    monthlyTargets: {},
+    tvTarget: unconfiguredTvTarget(todayPeriod)
+  };
+}
 
 /**
  * 严格清洗电视大屏快照：
@@ -361,9 +566,12 @@ export function sanitizeTvSnapshot(raw) {
     };
   }, 50);
 
+  const today = asDate(raw.today);
+  const resolvedTargets = resolveTvTargetPolicy(raw.policy, today);
+
   return {
     scope: 'manager',
-    today: asDate(raw.today),
+    today,
     staff,
     deals,
     targets,
@@ -373,7 +581,9 @@ export function sanitizeTvSnapshot(raw) {
     meta,
     policy: {
       december: TV_DECEMBER_MANAGER,
-      tvTarget: TV_MANAGER_TARGET,
+      targetPeriod: resolvedTargets.targetPeriod,
+      monthlyTargets: resolvedTargets.monthlyTargets,
+      tvTarget: resolvedTargets.tvTarget,
       workloadMetrics,
       reportLive: raw.policy.reportLive === true,
       reportPending: Array.isArray(raw.policy.reportPending) && raw.policy.reportPending.length > 0

@@ -21,7 +21,7 @@
   var TV_ASSET_BASE = MOUNT_BASE + '/tv/';
   var TV_PAIR_URL = MOUNT_BASE + '/tv/pair';
 
-  var BUILD_VER = '20261219tv4';
+  var BUILD_VER = '20270102tv5';
   var BASE_W = 1920;
   var BASE_H = 1080;
   var RING_C = 2 * Math.PI * 42;
@@ -33,7 +33,7 @@
   var SEEN_EVENTS_STORAGE_KEY = 'huoshui-tv-seen-events-v1';
   var SEEN_EVENTS_TTL_MS = 24 * 60 * 60 * 1000;
 
-  var DEFAULT_TV_TARGET = {
+  var LEGACY_DECEMBER_TV_TARGET = {
     deptBaseline: 123100,
     totalBaseline: 246200,
     sprintTier: 140,
@@ -48,8 +48,8 @@
   };
 
   var DEPT_META = [
-    { key: '会籍部', cls: 'm', label: 'MEMBERSHIP', c0: '#22d3ee', c1: '#a5f3fc' },
-    { key: '泳训部', cls: 's', label: 'SWIM TRAINING', c0: '#a78bfa', c1: '#ddd6fe' }
+    { key: '会籍部', role: 'sales', cls: 'm', label: 'MEMBERSHIP', c0: '#22d3ee', c1: '#a5f3fc' },
+    { key: '泳训部', role: 'coach', cls: 's', label: 'SWIM TRAINING', c0: '#a78bfa', c1: '#ddd6fe' }
   ];
 
   /* ===== 轻量全局错误捕获与自诊断角标（正常加载数据时完全隐藏） ===== */
@@ -179,13 +179,95 @@
     var nextY = m === 12 ? y + 1 : y;
     var nextM = m === 12 ? 1 : m + 1;
     var monthEndUtcMs = Date.UTC(nextY, nextM - 1, 1, 0, 0, 0) - 8 * 3600000;
+    var todayUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0) - 8 * 3600000;
+    var daysLeft = Math.max(0, Math.round((monthEndUtcMs - todayUtcMs) / 86400000));
     return {
       year: y,
       month: m,
+      period: y + '-' + pad2(m),
       today: y + '-' + pad2(m) + '-' + pad2(d),
       monthStart: y + '-' + pad2(m) + '-01',
       monthLabel: m + '月',
+      daysLeft: daysLeft,
       monthEndDate: new Date(monthEndUtcMs)
+    };
+  }
+
+  function toPositiveTarget(value) {
+    if (value === null || value === undefined || value === '') return null;
+    var num = Number(value);
+    return isFiniteNum(num) && num > 0 ? num : null;
+  }
+
+  function resolveTvTargets(snap, monthCtx) {
+    var policy = (snap && snap.policy) || {};
+    var tvTarget = policy.tvTarget && typeof policy.tvTarget === 'object' ? policy.tvTarget : null;
+    var monthlyTargets = policy.monthlyTargets && typeof policy.monthlyTargets === 'object' ? policy.monthlyTargets : null;
+    var sales = null;
+    var coach = null;
+    var total = null;
+    var configured = false;
+
+    if (monthCtx.year < 2027) {
+      var legacy = tvTarget || LEGACY_DECEMBER_TV_TARGET;
+      sales = toPositiveTarget(legacy.sprintDeptTarget) || toPositiveTarget(legacy.deptBaseline) || LEGACY_DECEMBER_TV_TARGET.sprintDeptTarget;
+      coach = toPositiveTarget(legacy.sprintDeptTarget) || toPositiveTarget(legacy.deptBaseline) || LEGACY_DECEMBER_TV_TARGET.sprintDeptTarget;
+      total = toPositiveTarget(legacy.sprintTotalTarget) || toPositiveTarget(legacy.totalBaseline) || LEGACY_DECEMBER_TV_TARGET.sprintTotalTarget;
+      return {
+        configured: true,
+        total: total,
+        byRole: { sales: sales, coach: coach }
+      };
+    }
+
+    if (tvTarget && tvTarget.configured !== false && tvTarget.period === monthCtx.period &&
+        tvTarget.departments && typeof tvTarget.departments === 'object') {
+      var deptSales = tvTarget.departments.sales;
+      var deptCoach = tvTarget.departments.coach;
+      if (deptSales && typeof deptSales === 'object') {
+        sales = toPositiveTarget(deptSales.sprintTarget);
+        if (sales === null && Array.isArray(deptSales.tiers) && deptSales.tiers.length === 5) {
+          sales = toPositiveTarget(deptSales.tiers[4]);
+        }
+      }
+      if (deptCoach && typeof deptCoach === 'object') {
+        coach = toPositiveTarget(deptCoach.sprintTarget);
+        if (coach === null && Array.isArray(deptCoach.tiers) && deptCoach.tiers.length === 5) {
+          coach = toPositiveTarget(deptCoach.tiers[4]);
+        }
+      }
+      total = toPositiveTarget(tvTarget.sprintTotalTarget);
+      if (total === null && (sales !== null || coach !== null)) {
+        total = (sales || 0) + (coach || 0);
+      }
+      configured = Boolean(total !== null && (sales !== null || coach !== null));
+    }
+
+    if (!configured && monthlyTargets && policy.targetPeriod === monthCtx.period) {
+      if (Array.isArray(monthlyTargets.sales) && monthlyTargets.sales.length === 5) {
+        sales = toPositiveTarget(monthlyTargets.sales[4]);
+      }
+      if (Array.isArray(monthlyTargets.coach) && monthlyTargets.coach.length === 5) {
+        coach = toPositiveTarget(monthlyTargets.coach[4]);
+      }
+      if (sales !== null || coach !== null) {
+        total = (sales || 0) + (coach || 0);
+        configured = true;
+      }
+    }
+
+    if (!configured) {
+      return {
+        configured: false,
+        total: null,
+        byRole: { sales: null, coach: null }
+      };
+    }
+
+    return {
+      configured: true,
+      total: total,
+      byRole: { sales: sales, coach: coach }
     };
   }
 
@@ -1831,17 +1913,14 @@
     tickClock();
 
     var policy = snap.policy || {};
-    var tvTarget = policy.tvTarget || DEFAULT_TV_TARGET;
-    var deptBaseline = Number(tvTarget.sprintDeptTarget || tvTarget.deptBaseline || DEFAULT_TV_TARGET.sprintDeptTarget || DEFAULT_TV_TARGET.deptBaseline);
-    var totalTarget = Number(tvTarget.sprintTotalTarget || tvTarget.totalBaseline || DEFAULT_TV_TARGET.sprintTotalTarget || DEFAULT_TV_TARGET.totalBaseline);
-    var sprintTier = Number(tvTarget.sprintTier || DEFAULT_TV_TARGET.sprintTier);
-    var sprintDeptTarget = Number(tvTarget.sprintDeptTarget || DEFAULT_TV_TARGET.sprintDeptTarget);
-    var sprintTotalTarget = Number(tvTarget.sprintTotalTarget || DEFAULT_TV_TARGET.sprintTotalTarget);
-    var tiers = (Array.isArray(tvTarget.tiers) && tvTarget.tiers.length) ? tvTarget.tiers : DEFAULT_TV_TARGET.tiers;
+    var targets = resolveTvTargets(snap, monthCtx);
+    var totalTarget = targets.total;
+    var hasTotalTarget = totalTarget !== null && totalTarget > 0;
+    var totalTargetText = hasTotalTarget ? ('业绩目标 ' + fmtInt(totalTarget)) : '业绩目标 待配置';
 
     var badgeEl = $('sprintBadge');
     if (badgeEl) {
-      badgeEl.textContent = '业绩目标 ' + fmtInt(totalTarget);
+      badgeEl.textContent = totalTargetText;
     }
 
     if (policy.workloadMetrics) {
@@ -1883,18 +1962,18 @@
 
     window.countUp($('totalSales'), total, fmtExact);
     var pendingLabel = policy.reportPending ? ' · 含待核对快报' : '';
-    if ($('totalFoot')) $('totalFoot').textContent = '业绩目标 ' + fmtInt(totalTarget) + pendingLabel;
+    if ($('totalFoot')) $('totalFoot').textContent = totalTargetText + pendingLabel;
     window.countUp($('todaySales'), todayAmt, fmtExact);
     if ($('todayCount')) $('todayCount').textContent = String(todayCount);
     if ($('todayReportStatus')) $('todayReportStatus').hidden = !policy.reportLive;
     window.countUp($('dealCount'), salesRows.length);
 
-    var pct = totalTarget > 0 ? Math.min(100, (total / totalTarget) * 100) : 0;
-    if ($('totalPct')) $('totalPct').textContent = (totalTarget > 0 ? (total / totalTarget) * 100 : 0).toFixed(1) + '%';
+    var pct = hasTotalTarget ? Math.min(100, (total / totalTarget) * 100) : 0;
+    if ($('totalPct')) $('totalPct').textContent = hasTotalTarget ? (((total / totalTarget) * 100).toFixed(1) + '%') : '--';
     setRing($('ring'), pct);
     if ($('totalBar')) $('totalBar').style.width = pct.toFixed(1) + '%';
-    if ($('gap')) $('gap').textContent = fmtExact(Math.max(0, totalTarget - total));
-    var daysLeft = Math.max(0, Math.ceil((CD_TARGET.getTime() - Date.now()) / 86400000));
+    if ($('gap')) $('gap').textContent = hasTotalTarget ? fmtExact(Math.max(0, totalTarget - total)) : '--';
+    var daysLeft = monthCtx.daysLeft;
     if ($('daysLeft')) $('daysLeft').textContent = String(daysLeft);
 
     var rawStaff = snap.staff || [];
@@ -1925,14 +2004,18 @@
           if (String(salesRows[si].deal_date || '').slice(0, 10) === today) dToday += aVal;
         }
       }
-      var dGap = Math.max(0, deptBaseline - dAmt);
+      var dTarget = targets.byRole[dm.role];
+      var hasDeptTarget = dTarget !== null && dTarget > 0;
+      var dGap = hasDeptTarget ? Math.max(0, dTarget - dAmt) : null;
+      var dPct = hasDeptTarget ? (dAmt / dTarget) * 100 : null;
       dept.push({
-        key: dm.key, cls: dm.cls, label: dm.label, c0: dm.c0, c1: dm.c1,
-        amt: dAmt, cnt: dCnt, tgt: deptBaseline, sprint: sprintDeptTarget,
-        p: deptBaseline > 0 ? (dAmt / deptBaseline) * 100 : 0,
+        key: dm.key, role: dm.role, cls: dm.cls, label: dm.label, c0: dm.c0, c1: dm.c1,
+        amt: dAmt, cnt: dCnt, tgt: dTarget, sprint: dTarget,
+        hasTarget: hasDeptTarget,
+        p: dPct,
         todayAmt: dToday,
         gap: dGap,
-        perDay: daysLeft > 0 ? Math.round(dGap / daysLeft) : dGap
+        perDay: hasDeptTarget ? (daysLeft > 0 ? Math.round(dGap / daysLeft) : dGap) : null
       });
     }
     var mD = dept[0];
@@ -1946,11 +2029,16 @@
     var heroCards = [];
     for (var hi = 0; hi < dept.length; hi++) {
       var hd = dept[hi];
+      var hdBadge = hd.hasTarget ? ('业绩目标 ' + fmtInt(hd.sprint)) : '目标待配置';
+      var hdPctRound = hd.hasTarget ? (hd.p.toFixed(0) + '%') : '--';
+      var hdPctExact = hd.hasTarget ? (hd.p.toFixed(1) + '%') : '--';
+      var hdBarW = hd.hasTarget ? Math.min(100, hd.p) : 0;
+      var hdPerDay = hd.hasTarget ? fmtExact(Math.round(hd.perDay)) : '--';
       heroCards.push(
         '<div class="dcard ' + hd.cls + '">' +
         '<div class="dc-top">' +
         '<div class="dc-name">' + hd.key + '</div>' +
-        '<div class="dc-badge">业绩目标 ' + fmtInt(hd.sprint) + '</div>' +
+        '<div class="dc-badge">' + hdBadge + '</div>' +
         '</div>' +
         '<div class="dc-main">' +
         '<div class="dc-amt"><div class="lab">' + hd.label + '</div><span class="n">' + fmtExact(hd.amt) + '</span><span class="u">元</span></div>' +
@@ -1959,14 +2047,14 @@
         '<stop offset="0" stop-color="' + hd.c0 + '"/><stop offset="1" stop-color="' + hd.c1 + '"/></linearGradient></defs>' +
         '<circle class="bg" cx="50" cy="50" r="42"/>' +
         '<circle class="fg" id="dring' + hi + '" cx="50" cy="50" r="42" stroke="url(#dg' + hi + ')"/></svg>' +
-        '<div class="pv">' + hd.p.toFixed(0) + '%</div></div>' +
+        '<div class="pv">' + hdPctRound + '</div></div>' +
         '</div>' +
-        '<div class="dc-bar"><i style="width:' + Math.min(100, hd.p) + '%"></i></div>' +
+        '<div class="dc-bar"><i style="width:' + hdBarW + '%"></i></div>' +
         '<div class="dc-stats">' +
-        '<div><b class="hi">' + hd.p.toFixed(1) + '%</b><span>完成率</span></div>' +
+        '<div><b class="hi">' + hdPctExact + '</b><span>完成率</span></div>' +
         '<div><b class="gd">' + fmtExact(hd.todayAmt) + '</b><span>今日</span></div>' +
         '<div><b>' + hd.cnt + '</b><span>成交单</span></div>' +
-        '<div><b>' + fmtExact(Math.round(hd.perDay)) + '</b><span>日均需完成</span></div>' +
+        '<div><b>' + hdPerDay + '</b><span>日均需完成</span></div>' +
         '</div></div>'
       );
     }
@@ -1974,17 +2062,17 @@
     var hero = $('deptHero');
     if (hero && heroHtml !== lastDeptHeroSig) {
       hero.innerHTML = heroHtml;
-      setRing($('dring0'), mD.p);
-      setRing($('dring1'), sD.p);
+      setRing($('dring0'), mD.hasTarget ? mD.p : 0);
+      setRing($('dring1'), sD.hasTarget ? sD.p : 0);
       lastDeptHeroSig = heroHtml;
     }
 
-    if ($('dpBarM')) $('dpBarM').style.width = Math.min(100, mD.p).toFixed(1) + '%';
-    if ($('dpBarS')) $('dpBarS').style.width = Math.min(100, sD.p).toFixed(1) + '%';
-    if ($('dpPctM')) $('dpPctM').textContent = mD.p.toFixed(1) + '%';
-    if ($('dpPctS')) $('dpPctS').textContent = sD.p.toFixed(1) + '%';
-    if ($('dpGapM')) $('dpGapM').textContent = '差 ' + fmtExact(mD.gap);
-    if ($('dpGapS')) $('dpGapS').textContent = '差 ' + fmtExact(sD.gap);
+    if ($('dpBarM')) $('dpBarM').style.width = (mD.hasTarget ? Math.min(100, mD.p) : 0).toFixed(1) + '%';
+    if ($('dpBarS')) $('dpBarS').style.width = (sD.hasTarget ? Math.min(100, sD.p) : 0).toFixed(1) + '%';
+    if ($('dpPctM')) $('dpPctM').textContent = mD.hasTarget ? (mD.p.toFixed(1) + '%') : '--';
+    if ($('dpPctS')) $('dpPctS').textContent = sD.hasTarget ? (sD.p.toFixed(1) + '%') : '--';
+    if ($('dpGapM')) $('dpGapM').textContent = mD.hasTarget ? ('差 ' + fmtExact(mD.gap)) : '待配置';
+    if ($('dpGapS')) $('dpGapS').textContent = sD.hasTarget ? ('差 ' + fmtExact(sD.gap)) : '待配置';
 
     // 趋势（按 deal_date 累计）
     var byDay = {};
