@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS assessment_private.department_target_imports (
   applied_at timestamptz NOT NULL DEFAULT now(),
   rolled_back_at timestamptz
 );
+ALTER TABLE assessment_private.department_target_tiers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assessment_private.department_target_imports ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON assessment_private.department_target_tiers, assessment_private.department_target_imports FROM PUBLIC;
+REVOKE ALL ON SEQUENCE assessment_private.department_target_imports_id_seq FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION assessment_private.apply_department_targets_2027(p_sha text, p_rows jsonb)
 RETURNS bigint LANGUAGE plpgsql SET search_path = pg_catalog AS $fn$
@@ -35,7 +38,7 @@ BEGIN
   DROP TABLE IF EXISTS pg_temp.target_import_stage;
   CREATE TEMP TABLE target_import_stage (
     scope text NOT NULL, department text NOT NULL, tier integer NOT NULL, month integer NOT NULL,
-    amount_yuan numeric NOT NULL, PRIMARY KEY(scope, department, tier, month)
+    amount_yuan numeric(18,2) NOT NULL, PRIMARY KEY(scope, department, tier, month)
   ) ON COMMIT DROP;
   INSERT INTO target_import_stage
   SELECT scope, department, tier, month, amount_yuan
@@ -46,16 +49,21 @@ BEGIN
      OR (SELECT count(*) FROM target_import_stage) <> 480 THEN
     RAISE EXCEPTION 'Invalid or incomplete target rows';
   END IF;
-  IF EXISTS (SELECT FROM target_import_stage d JOIN target_import_stage m USING (department, month)
+  IF EXISTS (SELECT 1 FROM target_import_stage lo JOIN target_import_stage hi USING (scope, department, month)
+      WHERE hi.tier > lo.tier AND hi.amount_yuan < lo.amount_yuan)
+     OR EXISTS (SELECT FROM target_import_stage d JOIN target_import_stage m USING (department, month)
       WHERE d.scope='director' AND d.department IN ('sales','coach') AND d.tier=140
         AND m.scope='manager' AND m.tier=130 AND d.amount_yuan <> m.amount_yuan)
      OR EXISTS (SELECT FROM target_import_stage d JOIN target_import_stage m USING (department, month, tier)
       WHERE d.scope='director' AND d.department='market' AND m.scope='manager' AND d.amount_yuan <> m.amount_yuan)
      OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='director' AND department='sales' AND tier=140) <> 3600000
      OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='director' AND department='coach' AND tier=140) <> 4520000
+     OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='manager' AND department='sales' AND tier=140) <> 3880000
+     OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='manager' AND department='coach' AND tier=140) <> 4870000
      OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='director' AND department='market' AND tier=140 AND month <= 6) <> 350000
      OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='director' AND department='market' AND tier=140 AND month > 6) <> 1050000
      OR EXISTS (SELECT FROM target_import_stage WHERE department='fitness' AND tier=140 GROUP BY scope HAVING sum(amount_yuan) <> 300000)
+     OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='director' AND department IN ('sales','coach','market') AND tier=140) <> 9520000
      OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='manager' AND department IN ('sales','coach','market') AND tier=140) <> 10150000
      OR (SELECT sum(amount_yuan) FROM target_import_stage WHERE scope='manager' AND department IN ('sales','coach','market') AND tier=140 AND month <= 2) <> 387000 THEN
     RAISE EXCEPTION 'Target reconciliation failed';
@@ -99,4 +107,23 @@ END
 $fn$;
 REVOKE ALL ON FUNCTION assessment_private.apply_department_targets_2027(text,jsonb),
   assessment_private.rollback_department_targets_2027(bigint) FROM PUBLIC;
+DO $revoke_roles$
+DECLARE
+  r_name text;
+BEGIN
+  FOREACH r_name IN ARRAY ARRAY[
+    'anon', 'authenticated', 'assessment_director_reader', 'assessment_manager_reader',
+    'assessment_task_ingester', 'assessment_deals_writer', 'assessment_report_writer',
+    'assessment_manager_reports_writer', 'assessment_advisor_bridge'
+  ]
+  LOOP
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = r_name) THEN
+      EXECUTE format('REVOKE ALL ON TABLE assessment_private.department_target_tiers, assessment_private.department_target_imports FROM %I', r_name);
+      EXECUTE format('REVOKE ALL ON SEQUENCE assessment_private.department_target_imports_id_seq FROM %I', r_name);
+      EXECUTE format('REVOKE ALL ON FUNCTION assessment_private.apply_department_targets_2027(text,jsonb), assessment_private.rollback_department_targets_2027(bigint) FROM %I', r_name);
+    END IF;
+  END LOOP;
+END
+$revoke_roles$;
+NOTIFY pgrst, 'reload schema';
 COMMIT;

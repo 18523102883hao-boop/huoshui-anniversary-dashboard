@@ -62,6 +62,24 @@ export function sanitizePerformanceSnapshot(raw, scope) {
     if (!Array.isArray(values) || values.length !== 5) throw invalid();
     return list(values, (value) => value === null ? null : money(value), 5);
   });
+  const targetMap = (input) => keyValue(input ?? {}, (values) => {
+    if (!Array.isArray(values) || values.length !== 5) throw invalid();
+    return list(values, (value) => value === null ? null : money(value), 5);
+  });
+  const byMonthTargetMap = (input) => {
+    const rawMap = input ?? {};
+    if (!isObject(rawMap) || Object.keys(rawMap).length > 12) throw invalid();
+    return Object.fromEntries(Object.entries(rawMap).map(([monthKey, deptMap]) => {
+      if (!/^2027-(0[1-9]|1[0-2])$/.test(monthKey)) throw invalid();
+      return [monthKey, targetMap(deptMap)];
+    }));
+  };
+  const monthlyTargets = targetMap(raw.policy.monthlyTargets);
+  const managerMonthlyTargets = scope === 'director' ? targetMap(raw.policy.managerMonthlyTargets) : {};
+  const monthlyTargetsByMonth = scope === 'director' ? byMonthTargetMap(raw.policy.monthlyTargetsByMonth) : {};
+  const managerMonthlyTargetsByMonth = scope === 'director' ? byMonthTargetMap(raw.policy.managerMonthlyTargetsByMonth) : {};
+  const targetPeriod = text(raw.policy.targetPeriod);
+  if (targetPeriod && !/^2027-(0[1-9]|1[0-2])$/.test(targetPeriod)) throw invalid();
   const staff = list(raw.staff, (row) => ({
     id: text(row.id), name: text(row.name), role: text(row.role),
     active: row.active === true, is_test: row.is_test === true, exclude_ranking: row.exclude_ranking === true
@@ -110,7 +128,9 @@ export function sanitizePerformanceSnapshot(raw, scope) {
     })),
     yesterdayLogs: list(raw.yesterdayLogs, (row) => ({ staff_name: checkName(row.staff_name) })),
     policy: {
-      december: DECEMBER[scope], annualTargets, reportLive: raw.policy.reportLive === true,
+      december: DECEMBER[scope], annualTargets, monthlyTargets, managerMonthlyTargets,
+      monthlyTargetsByMonth, managerMonthlyTargetsByMonth, targetPeriod,
+      reportLive: raw.policy.reportLive === true,
       reportPending: Array.isArray(raw.policy.reportPending) && raw.policy.reportPending.length > 0,
       annualPersonalTargets: keyValue(raw.policy.annualPersonalTargets, money),
       workloadMetrics: keyValue(raw.policy.workloadMetrics, (entries) => list(entries, text, 50))

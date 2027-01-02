@@ -74,10 +74,31 @@
     return [mon < basePeriod.start ? basePeriod.start : mon, base];
   }
 
+  function resolveBasePeriod(view, today) {
+    if (view === 'year') return VIEWS.year;
+    if (typeof today === 'string' && today.startsWith('2027-')) {
+      const start = today.slice(0, 7) + '-01';
+      return { start, end: nextMonth(start), targetPeriod: today.slice(0, 7) };
+    }
+    return VIEWS.month;
+  }
+  function resolvePolicy(policy, today) {
+    if (typeof today === 'string' && today.startsWith('2027-') && policy.targetPeriod !== today.slice(0, 7)) {
+      return { ...policy, annualTargets: {}, monthlyTargets: {} };
+    }
+    return policy;
+  }
+  function sumTierTargets(summaries, index) {
+    const values = summaries.map(dept => dept.tierTargets?.[index]);
+    return values.every(value => value != null) ? values.reduce((sum, value) => sum + value, 0n) : null;
+  }
+
   async function load(view) {
-    const basePeriod = VIEWS[view];
     const range = view === 'year' ? 'month' : currentRange;
-  const { today, deals, staff, targets, logs, yesterdayLogs, meta, policy } = await window.performanceAdapter.getSnapshot(view, range);
+    const { today, deals, staff, targets, logs, yesterdayLogs, meta, policy: rawPolicy } = await window.performanceAdapter.getSnapshot(view, range);
+    const basePeriod = resolveBasePeriod(view, today);
+    const explicitMonth = today.startsWith('2027-');
+    const policy = resolvePolicy(rawPolicy, today);
     const [rangeStart, rangeEnd] = rangeBounds(today, basePeriod, range);
     const period = range === 'month' ? basePeriod
       : { ...basePeriod, start: rangeStart, end: shiftDay(rangeEnd, 1) };
@@ -87,28 +108,47 @@
     const anomalies = meta?.anomalies || {};
     const decimal = moneyFormat([
       ...deals.map(deal => deal.amount), ...targets.map(target => target.target_value),
-      ...Object.values(policy.annualPersonalTargets), policy.december.baseline, ...Object.values(policy.annualTargets).flat().filter(Boolean),
+      ...Object.values(policy.annualPersonalTargets), policy.december.baseline,
+      ...Object.values(policy.annualTargets).flat().filter(Boolean),
+      ...Object.values(policy.monthlyTargets || {}).flat().filter(Boolean),
       ...(anomalies.daily_variance || []).flatMap(entry => [entry.daily_amount, entry.reported_amount, entry.difference]),
     ]);
-    const deptGoals = new Map(DEPARTMENTS.map(dept => [dept.name, decimal.parse(policy.december.baseline)]));
+    const monthDays = BigInt(dayDistance(basePeriod.start, basePeriod.end));
+    const rangeDays = BigInt(dayDistance(period.start, period.end));
+    const scale = value => value * rangeDays / monthDays;
     const personGoals = new Map(targets.filter(row => row.scope === 'person' && row.target_value != null)
       .map(row => [row.staff_id, decimal.parse(row.target_value)]));
     if (range !== 'month' && view !== 'year') {
-      const monthDays = BigInt(dayDistance(basePeriod.start, basePeriod.end));
-      const rangeDays = BigInt(dayDistance(period.start, period.end));
-      const scale = value => value * rangeDays / monthDays;
-      deptGoals.forEach((value, key) => deptGoals.set(key, scale(value)));
       personGoals.forEach((value, key) => personGoals.set(key, scale(value)));
     }
+    const buildDeptTierTargets = dept => TIERS.map((tier, idx) => {
+      if (view === 'year') {
+        const raw = policy.annualTargets?.[dept.role]?.[idx];
+        return raw == null ? null : decimal.parse(raw);
+      }
+      if (explicitMonth) {
+        const raw = policy.monthlyTargets?.[dept.role]?.[idx];
+        if (raw == null) return null;
+        const parsed = decimal.parse(raw);
+        return range !== 'month' ? scale(parsed) : parsed;
+      }
+      const base = decimal.parse(policy.december.baseline);
+      const scaledBase = range !== 'month' ? scale(base) : base;
+      return scaledBase * BigInt(tier) / 100n;
+    });
     const active = staff.filter(person => person.active === true && !person.is_test);
     const tests = new Set(staff.filter(person => person.is_test).map(person => person.name));
     const eligibleDeals = deals.filter(deal => !tests.has(deal.staff_name) && deal.amount != null && decimal.parse(deal.amount) > 0n);
-    const summaries = DEPARTMENTS.map(dept => ({
-      ...dept,
-      goal: view === 'year' ? (policy.annualTargets[dept.role]?.[0] == null ? null : decimal.parse(policy.annualTargets[dept.role][0])) : deptGoals.get(dept.name),
-      actual: 0n, count: 0, days: new Map(), employees: new Map(), products: new Map(), productCounts: new Map(),
-      types: new Map([['新客', 0], ['老客', 0], ['未标注', 0]]),
-    }));
+    const summaries = DEPARTMENTS.map(dept => {
+      const tierTargets = buildDeptTierTargets(dept);
+      return {
+        ...dept,
+        tierTargets,
+        goal: tierTargets[0],
+        actual: 0n, count: 0, days: new Map(), employees: new Map(), products: new Map(), productCounts: new Map(),
+        types: new Map([['新客', 0], ['老客', 0], ['未标注', 0]]),
+      };
+    });
     const byDepartment = new Map(summaries.map(dept => [dept.name, dept]));
     for (const deal of eligibleDeals) {
       const dept = byDepartment.get(deal.dept);
@@ -159,7 +199,7 @@
       attribute: deal.attribute, amount: deal.amount, dept: deal.dept,
     }));
     return {
-      view, period, today, yesterday, workMonth, decimal, summaries, ranking, allActual, meta, anomalies, policy, workloadMetrics: policy.workloadMetrics,
+      view, basePeriod, period, today, yesterday, workMonth, decimal, summaries, ranking, allActual, meta, anomalies, policy, workloadMetrics: policy.workloadMetrics,
       missed: active.filter(person => !filedYesterday.has(person.name)), deals: dealsView,
     };
   }
@@ -245,16 +285,16 @@
             <span>${percent(done)}</span><em>完成率</em>
           </div>
         </div>
-        <div class="dept-gaps">${[100, 110, 120, 130, 140].map((tier, i) => {
-          const target = dept.goal * BigInt(tier) / 100n;
-          const gap = target - dept.actual;
-          return `<div class="t${i}"><em>${tier}% 缺口</em><b class="${gap > 0n ? '' : 'ok'}">${gap > 0n ? decimal.text(gap) : '已达成'}</b></div>`;
+        <div class="dept-gaps">${TIERS.map((tier, i) => {
+          const target = dept.tierTargets?.[i] ?? null;
+          const gap = target == null ? null : target - dept.actual;
+          return `<div class="t${i}"><em>${tier}% 缺口</em><b class="${gap != null && gap <= 0n ? 'ok' : ''}">${gap == null ? '—' : (gap > 0n ? decimal.text(gap) : '已达成')}</b></div>`;
         }).join('')}</div>
         <div class="dept-ov-tiers">${TIERS.map((tier, i) => {
-          const target = dept.goal * BigInt(tier) / 100n;
-          const hit = dept.actual >= target;
-          const d = remainDays > 0 && !hit ? (target - dept.actual) / BigInt(remainDays) : null;
-          return `<div class="t${i}"><em>${tier}% 日需</em><b>${hit ? '已达成' : (d == null ? '—' : formatInt.format(Math.round(Number(d) / 100)))}</b></div>`;
+          const target = dept.tierTargets?.[i] ?? null;
+          const hit = target != null && dept.actual >= target;
+          const d = target != null && remainDays > 0 && !hit ? (target - dept.actual) / BigInt(remainDays) : null;
+          return `<div class="t${i}"><em>${tier}% 日需</em><b>${target == null ? '—' : (hit ? '已达成' : (d == null ? '—' : formatInt.format(Math.round(Number(d) / 100))))}</b></div>`;
         }).join('')}</div>
       </article>`;
     }).join('');
@@ -263,27 +303,28 @@
     const bar = $('tierbar');
     bar.hidden = false;
     const rows = summaries.filter(dept => dept.goal != null)
-      .map(dept => ({ name: dept.name, goal: dept.goal, actual: dept.actual }));
+      .map(dept => ({ name: dept.name, goal: dept.goal, tierTargets: dept.tierTargets, actual: dept.actual }));
     if (rows.length && rows.length === summaries.length) {
       rows.push({
         name: '双部门合计',
         goal: rows.reduce((sum, row) => sum + row.goal, 0n),
+        tierTargets: TIERS.map((_, ti) => sumTierTargets(rows, ti)),
         actual: rows.reduce((sum, row) => sum + row.actual, 0n),
         total: true,
       });
     }
     const tierRows = row => TIERS.map((tier, ti) => {
-      const target = row.goal * BigInt(tier) / 100n;
-      const done = rate(row.actual, target);
-      const pace = timeProgress > 0 ? Number(row.actual) / (Number(target) * timeProgress) : null;
-      const hit = row.actual >= target;
-      const daily = remainDays > 0 ? (target - row.actual) / BigInt(remainDays) : null;
+      const target = row.tierTargets?.[ti] ?? null;
+      const done = target == null ? null : rate(row.actual, target);
+      const pace = target != null && timeProgress > 0 ? Number(row.actual) / (Number(target) * timeProgress) : null;
+      const hit = target != null && row.actual >= target;
+      const daily = target != null && remainDays > 0 ? (target - row.actual) / BigInt(remainDays) : null;
       return `<div class="tier-row t${ti}" data-dept="${window.performanceAdapter.escHtml(row.name)}" data-tier="${tier}" title="点击查看该档到人明细">
         <span class="tier-tag">${tier}%</span>
         <div class="tier-line"><i class="${hit ? 'hit' : ''}" style="--w:${width(done)}"></i><u style="--x:${width(timeProgress)}"></u></div>
         <span class="tier-val">${percent(done)}</span>
         <span class="tier-sub">达成进度 ${percent(pace)}</span>
-        <span class="tier-sub">${daily == null ? '—' : (hit ? '已达成' : '日需 ' + formatInt.format(Math.round(Number(daily) / 100)))}</span>
+        <span class="tier-sub">${target == null ? '待配置' : (daily == null ? '—' : (hit ? '已达成' : '日需 ' + formatInt.format(Math.round(Number(daily) / 100))))}</span>
       </div>`;
     }).join('');
     bar.innerHTML = `
@@ -339,13 +380,14 @@
     if (view !== 'year') { renderMonthlyTiers(actual, decimal, timeProgress, totalDays - elapsedDays, summaries);
     const target = document.createElement('p');
     target.className = 'muted december-target';
-    target.textContent = `12月目标 ${policy.december.tier}% · 单部门 ${formatInt.format(Number(policy.december.amount))} 元`;
+    target.textContent = today.startsWith('2027-')
+      ? `${today.slice(0, 7)} 显式五档目标（140%：${summaries.map(s => s.name.replace('部', '') + ' ' + (s.tierTargets?.[4] == null ? '待配置' : decimal.text(s.tierTargets[4]))).join(' · ')} 元）`
+      : `12月目标 ${policy.december.tier}% · 单部门 ${formatInt.format(Number(policy.december.amount))} 元`;
     $('tierbar').prepend(target); return; }
-    if (summaries.some(dept => !policy.annualTargets[dept.role]?.every(value => value !== null))) {
-    $('next-tier').textContent = '年度目标待配置';
-    $('tiers').replaceChildren();
-    return;
-  }
+    if (summaries.some(dept => policy.annualTargets?.[dept.role]?.length !== 5 || !policy.annualTargets[dept.role].every(value => value !== null))) {
+      $('annual').innerHTML = '<div class="row"><h3>年度目标五档</h3><span class="subtle">年度目标待配置</span></div>';
+      return;
+    }
   const levels = TIERS.map((tier, index) => {
       const goals = summaries.map(dept => (policy.annualTargets[dept.role]?.[index] == null ? null : decimal.parse(policy.annualTargets[dept.role][index])));
       return { tier, goals, total: goals.reduce((sum, value) => sum + value, 0n) };
@@ -374,16 +416,16 @@
     const deptTiers = dept => {
       if (dept.goal == null) return '';
       const pace = timeProgress > 0 ? Number(dept.actual) / (Number(dept.goal) * timeProgress) : null;
-      const daily = tier => {
-        const target = dept.goal * BigInt(tier) / 100n;
-        if (remainDays <= 0) return '—';
+      const daily = (tier, ti) => {
+        const target = dept.tierTargets?.[ti] ?? null;
+        if (target == null || remainDays <= 0) return '—';
         if (dept.actual >= target) return '已达成';
         return formatInt.format(Math.round(Number((target - dept.actual) / BigInt(remainDays)) / 100));
       };
       return `<div class="dept-tiers">
         <p class="subtle">时间进度完成率 <strong>${percent(pace)}</strong></p>
-        <div class="dept-daily">${[100, 110, 120, 130, 140].map(tier =>
-          `<span><b>${tier}%</b>${daily(tier)}</span>`).join('')}</div>
+        <div class="dept-daily">${TIERS.map((tier, ti) =>
+          `<span><b>${tier}%</b>${daily(tier, ti)}</span>`).join('')}</div>
       </div>`;
     };
     $('departments').innerHTML = summaries.map(dept => `
@@ -671,18 +713,20 @@
     const staff = (d.ranking || []).filter(p => isTotal ? true : (p.dept && p.dept.name === deptName));
     const hasGoal = staff.some(p => p.goal != null);
     const t = BigInt(tier);
+    const tierIndex = TIERS.indexOf(Number(tier));
     $('modal-title').textContent = deptName + ' · ' + tier + '% 档';
     let sub = '';
-    if (dept && dept.goal != null) {
-      const target = dept.goal * t / 100n;
+    if (dept && dept.tierTargets?.[tierIndex] != null) {
+      const target = dept.tierTargets[tierIndex];
       const gap = target > dept.actual ? target - dept.actual : 0n;
       sub = '部门目标 ' + decimalText(target) + ' · 还差 ' + decimalText(gap) + ' 元';
-    } else if (isTotal && !dept && summaries.length && summaries.every(x => x.goal != null)) {
-      const totalGoal = summaries.reduce((s, x) => s + x.goal, 0n);
-      const totalActual = d.allActual;
-      const target = totalGoal * t / 100n;
-      const gap = target > totalActual ? target - totalActual : 0n;
-      sub = '合计目标 ' + decimalText(target) + ' · 还差 ' + decimalText(gap) + ' 元';
+    } else if (isTotal && !dept && summaries.length) {
+      const target = sumTierTargets(summaries, tierIndex);
+      if (target != null) {
+        const totalActual = d.allActual;
+        const gap = target > totalActual ? target - totalActual : 0n;
+        sub = '合计目标 ' + decimalText(target) + ' · 还差 ' + decimalText(gap) + ' 元';
+      }
     }
     $('modal-sub').textContent = sub;
     if (!hasGoal) {
@@ -820,6 +864,7 @@
       </article>`;
   }
 
+  let syncCountdownFn = null;
   async function refresh({ quiet = false } = {}) {
     const id = ++requestId;
     const status = $('status');
@@ -833,6 +878,9 @@
       if (quiet && model && JSON.stringify([data.deals, data.policy, data.meta, data.today]) ===
           JSON.stringify([model.deals, model.policy, model.meta, model.today])) return;
       model = data;
+      const monthBtn = document.querySelector('#views [data-view="month"]');
+      if (monthBtn && data.today.startsWith('2027-')) monthBtn.textContent = `${data.today.slice(0, 7)} 本月`;
+      if (syncCountdownFn) syncCountdownFn(data.basePeriod);
       const synced = data.meta?.synced_at;
       const lastSyncEl = $('last-sync');
       if (lastSyncEl) {
@@ -878,11 +926,12 @@
       range: currentRange,
       period: VIEWS[currentView],
     });
-    const syncCountdown = () => countdown?.updateContext({
+    const syncCountdown = (period) => countdown?.updateContext({
       view: currentView,
       range: currentRange,
-      period: VIEWS[currentView],
+      period: period || model?.basePeriod || VIEWS[currentView],
     });
+    syncCountdownFn = syncCountdown;
     bindSwitch('views', 'view', view => { currentView = view; syncCountdown(); refresh(); });
     bindSwitch('ranges', 'range', range => { currentRange = range; syncCountdown(); refresh(); });
     $('refresh').addEventListener('click', refresh);

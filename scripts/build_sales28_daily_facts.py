@@ -399,6 +399,7 @@ def load_fixture_bundle(fixture_path, manager_json_path=None, tasks_json_path=No
     bundle.setdefault('wecom_deals', [])
     bundle.setdefault('worklogs', [])
     bundle.setdefault('targets', [])
+    bundle.setdefault('target_tiers', [])
     bundle.setdefault('settings', [])
     bundle.setdefault('wecom_sync_meta', [])
     bundle.setdefault('report_deals', None)
@@ -640,7 +641,13 @@ def _extract_dept_targets(targets, period_key, settings_map, target_tiers=None):
                 continue
             if str(row.get('target_year')) != period_key[:4] or str(row.get('month')).zfill(2) != period_key[5:7]:
                 continue
-            key = (row.get('department'), row.get('tier'))
+            try:
+                tier = int(row.get('tier'))
+            except (TypeError, ValueError) as exc:
+                raise ValueError('目标档位无效') from exc
+            if tier not in (100, 110, 120, 130, 140):
+                raise ValueError('目标档位无效')
+            key = (row.get('department'), tier)
             if key in selected:
                 raise ValueError('目标档位重复')
             value = to_optional_decimal(row.get('amount_yuan'))
@@ -752,11 +759,54 @@ def _compute_zero_streaks(deal_dates, as_of_date, month_start):
     return last_day.isoformat(), days_since_last, streak_completed
 
 
+def _extract_targets_2027_matrix(period_key, target_tiers):
+    if not period_key.startswith('2027-') or not target_tiers:
+        return None
+    year_str, month_str = period_key[:4], period_key[5:7]
+    by_key = {}
+    for row in target_tiers:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get('target_year')) != year_str or str(row.get('month')).zfill(2) != month_str:
+            continue
+        scope = row.get('scope')
+        department = row.get('department')
+        if scope not in ('director', 'manager') or department not in ('sales', 'coach', 'market', 'fitness'):
+            continue
+        try:
+            tier = int(row.get('tier'))
+        except (TypeError, ValueError):
+            continue
+        if tier not in (100, 110, 120, 130, 140):
+            continue
+        value = to_optional_decimal(row.get('amount_yuan'))
+        if value is None or value <= 0:
+            continue
+        by_key[(scope, department, tier)] = value
+    explicit_tiers = (100, 110, 120, 130, 140)
+    out = {}
+    for scope in ('director', 'manager'):
+        scope_map = {}
+        for department in ('sales', 'coach', 'market', 'fitness'):
+            scope_map[department] = {
+                str(tier): money_str(by_key.get((scope, department, tier)))
+                for tier in explicit_tiers
+            }
+        tri = {}
+        for tier in explicit_tiers:
+            vals = [by_key.get((scope, dept, tier)) for dept in ('sales', 'coach', 'market')]
+            tri[str(tier)] = money_str(sum(vals, Decimal('0'))) if all(v is not None for v in vals) else None
+        scope_map['three_dept_total'] = tri
+        out[scope] = scope_map
+    return out
+
+
 def _build_section_1_performance(as_of_date, month_start, days_in_month, remaining_days, staff_rows, mtd_deals, targets, period_key, settings_map, manager_names, target_tiers=None):
     yesterday_str = (as_of_date - timedelta(days=1)).isoformat()
     as_of_str = as_of_date.isoformat()
     time_progress_pct, time_progress_display = fmt_pct(Decimal(as_of_date.day), Decimal(days_in_month))
     dept_tiers, total_tiers, settings_total, director_ref = _extract_dept_targets(targets, period_key, settings_map, target_tiers)
+    targets_2027 = _extract_targets_2027_matrix(period_key, target_tiers)
 
     person_goals_by_id = {}
     for t in targets:
@@ -869,6 +919,7 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
         'time_progress_display': time_progress_display,
         'settings_total_target': money_str(settings_total),
         'director_reference_baseline_202612': director_ref,
+        'targets_2027': targets_2027,
         'total': {
             'today_sales': money_str(total_today),
             'today_deal_count': total_today_count,

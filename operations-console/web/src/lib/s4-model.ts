@@ -38,6 +38,11 @@ export interface PerfSnapshot {
   policy: {
     december: { tier: number; amount: string; baseline: string };
     annualTargets: Record<string, (string | null)[]>;
+    monthlyTargets?: Record<string, (string | null)[]>;
+    managerMonthlyTargets?: Record<string, (string | null)[]>;
+    monthlyTargetsByMonth?: Record<string, Record<string, (string | null)[]>>;
+    managerMonthlyTargetsByMonth?: Record<string, Record<string, (string | null)[]>>;
+    targetPeriod?: string;
     annualPersonalTargets: Record<string, string>;
     workloadMetrics: Record<string, string[]>;
     reportLive?: boolean;
@@ -298,9 +303,10 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
   const safeRange: 'month' | 'week' | 'yesterday' = safeView === 'year' ? 'month' : (['month', 'week', 'yesterday'].includes(requestedRange) ? requestedRange as 'month' | 'week' | 'yesterday' : 'month');
   const today = snapshot.today;
   const todayYear = Number(today.slice(0, 4));
-  const yearStart = `${todayYear + 1}-01-01`;
-  const yearEnd = `${todayYear + 2}-01-01`;
-  const yearLabel = `${todayYear + 1} 全年`;
+  const targetYear = todayYear === 2027 ? 2027 : todayYear + 1;
+  const yearStart = `${targetYear}-01-01`;
+  const yearEnd = `${targetYear + 1}-01-01`;
+  const yearLabel = `${targetYear} 全年`;
   const monthEnd = (() => {
     const [y, m] = today.split('-').map(Number);
     return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
@@ -312,7 +318,9 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
   const workMonth = todayInView.slice(0, 7) + '-01';
   const yesterday = shiftDay(today, -1);
   const anomalies = snapshot.meta?.anomalies || {};
-  const policy = snapshot.policy;
+  const policy = today.startsWith('2027-') && snapshot.policy.targetPeriod !== today.slice(0, 7)
+    ? { ...snapshot.policy, annualTargets: {}, monthlyTargets: {}, managerMonthlyTargets: {}, monthlyTargetsByMonth: {}, managerMonthlyTargetsByMonth: {} }
+    : snapshot.policy;
   const dealsRaw = Array.isArray(snapshot.deals) ? snapshot.deals : [];
   const staffRaw = Array.isArray(snapshot.staff) ? snapshot.staff : [];
   const targetsRaw = Array.isArray(snapshot.targets) ? snapshot.targets : [];
@@ -325,6 +333,7 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
     ...Object.values(policy.annualPersonalTargets || {}),
     policy.december?.baseline,
     ...Object.values(policy.annualTargets || {}).flat().filter((v): v is string => Boolean(v)),
+    ...Object.values(policy.monthlyTargets || {}).flat().filter((v): v is string => Boolean(v)),
     ...((anomalies.daily_variance || []) as PerfVariance[]).flatMap((e) => [e.daily_amount, e.reported_amount, e.difference]),
     '0.00'
   ]);
@@ -333,7 +342,12 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
   const managerVisibleDepts = S4_DEPARTMENTS.filter((dept) => staffRaw.some((p) => !p.is_test && p.role === dept.role));
   const visibleDepts = scope === 'director' ? [...S4_DEPARTMENTS] : (managerVisibleDepts.length ? managerVisibleDepts : [S4_DEPARTMENTS[0]]);
 
-  const deptGoals = new Map<string, bigint>(visibleDepts.map((dept) => [dept.name, decimal.parse(policy.december?.baseline ?? '0')]));
+  const explicitMonth = today.startsWith('2027-');
+  const deptGoals = new Map<string, bigint>();
+  for (const dept of visibleDepts) {
+    const value = explicitMonth ? policy.monthlyTargets?.[dept.role]?.[0] : policy.december?.baseline;
+    if (value != null) deptGoals.set(dept.name, decimal.parse(value));
+  }
   const personGoals = new Map<string, bigint>(
     targetsRaw.filter((r) => r.scope === 'person' && r.target_value != null).map((r) => [r.staff_id, decimal.parse(r.target_value)])
   );
@@ -459,8 +473,10 @@ export function buildS4Model(snapshot: PerfSnapshot, requestedView: string, requ
     for (const grp of baseGroups) {
       tierGroups.push({
         ...grp,
-        rows: S4_TIERS.map((tier) => {
-          const target = (grp.goal * BigInt(tier)) / 100n;
+        rows: S4_TIERS.map((tier, idx) => {
+          const roles = grp.total ? summaries.map((d) => d.role) : [grp.role];
+          const target = resolveMonthlyTierTarget(policy, decimal, roles, idx, tier, explicitMonth, grp.goal, period, basePeriod, safeRange);
+          if (target == null) return { tier, target: null, done: null, pace: null, hit: false, gap: null, daily: null };
           const done = rateBig(grp.actual, target);
           const pace = timeProgress > 0 ? Number(grp.actual) / (Number(target) * timeProgress) : null;
           const hit = grp.actual >= target;
@@ -721,6 +737,29 @@ export function resolveDepartmentFilter(model: S4Model, actor: S4HomeActor | nul
   return defaultDepartmentForActor(model, actor);
 }
 
+export function resolveMonthlyTierTarget(
+  policy: PerfSnapshot['policy'],
+  decimal: MoneyDecimal,
+  roles: string[],
+  tierIndex: number,
+  tier: number,
+  explicitMonth: boolean,
+  baseGoal: bigint | null,
+  period: Period,
+  basePeriod: Period,
+  safeRange: 'month' | 'week' | 'yesterday'
+): bigint | null {
+  if (!explicitMonth) return baseGoal == null ? null : (baseGoal * BigInt(tier)) / 100n;
+  if (!roles.length) return null;
+  const rawTargets = roles.map((role) => policy.monthlyTargets?.[role]?.[tierIndex]);
+  if (!rawTargets.every((value): value is string => value != null)) return null;
+  const explicit = rawTargets.reduce<bigint>((sum, value) => sum + decimal.parse(value), 0n);
+  if (safeRange === 'month') return explicit;
+  const monthDays = BigInt(Math.max(1, dayDistance(basePeriod.start, basePeriod.end)));
+  const rangeDays = BigInt(Math.max(1, dayDistance(period.start, period.end)));
+  return (explicit * rangeDays) / monthDays;
+}
+
 export function buildTierRows(goal: bigint | null, actual: bigint, remainDays: number): S4TierRowView[] {
   return S4_TIERS.map((tier) => {
     const target = goal == null ? null : (goal * BigInt(tier)) / 100n;
@@ -787,7 +826,27 @@ export function buildS4Selection(model: S4Model, actor: S4HomeActor | null | und
         tierRows = (totalGroup.rows || []).map((row) => ({ ...row, actual: model.allActual }));
       } else {
         tierLabel = '全部合计';
-        tierRows = buildTierRows(model.allGoal, model.allActual, model.remainDays);
+        const explicitMonth = model.today.startsWith('2027-');
+        const monthEnd = (() => {
+          const [y, m] = model.today.split('-').map(Number);
+          return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+        })();
+        const basePeriod: Period = { start: model.today.slice(0, 7) + '-01', end: monthEnd };
+        const roles = model.summaries.map((item) => item.role);
+        tierRows = S4_TIERS.map((tier, idx) => {
+          const target = resolveMonthlyTierTarget(
+            model.policy, model.decimal, roles, idx, tier, explicitMonth, model.allGoal, model.period, basePeriod, model.range
+          );
+          return {
+            tier,
+            target,
+            actual: model.allActual,
+            done: rateBig(model.allActual, target),
+            gap: target == null ? null : (target > model.allActual ? target - model.allActual : 0n),
+            daily: computeDailyRunRate(target, model.allActual, model.remainDays),
+            hit: target != null && model.allActual >= target
+          };
+        });
       }
     }
   } else if (model.view === 'year') {
@@ -796,9 +855,15 @@ export function buildS4Selection(model: S4Model, actor: S4HomeActor | null | und
   } else {
     tierLabel = summary!.name;
     const group = model.tierGroups.find((item) => item.name === summary!.name && !item.total);
-    tierRows = group?.rows
-      ? group.rows.map((row) => ({ ...row, actual: summary!.actual }))
-      : buildTierRows(summary!.goal, summary!.actual, model.remainDays);
+    if (group?.rows) {
+      tierRows = group.rows.map((row) => ({ ...row, actual: summary!.actual }));
+    } else if (model.today.startsWith('2027-')) {
+      tierRows = S4_TIERS.map((tier) => ({
+        tier, target: null, actual: summary!.actual, done: null, gap: null, daily: null, hit: false
+      }));
+    } else {
+      tierRows = buildTierRows(summary!.goal, summary!.actual, model.remainDays);
+    }
   }
 
   const actual = isAll ? model.allActual : summary!.actual;
