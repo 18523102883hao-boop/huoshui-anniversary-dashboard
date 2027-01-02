@@ -294,7 +294,6 @@ const config = {
   marketingAiBridgeToken,
   marketingAiBridgeTimeoutMs,
   marketingAiPhones,
-  sessionTtlMs: 12 * 60 * 60 * 1000,
   sessionCacheTtlMs: 0,
   tvDeviceCacheTtlMs: 0,
   localPublicMount: true

@@ -2,6 +2,7 @@ import { createServer, request } from 'node:http';
 import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { routeOwner } from '../src/route-owner.mjs';
+import { createSessionRevocations } from '../src/session-revocations.mjs';
 import { createHandler as operationsHandler } from '../src/http-app.mjs';
 import { createMemoryStore } from '../test/support/memory-store.mjs';
 import { performanceSeed } from '../test/support/performance-seed.mjs';
@@ -24,7 +25,8 @@ const allowReset = process.argv.includes('--allow-reset') || process.env.E2E_ALL
 const { createHandler: assessmentHandler } = await import(pathToFileURL(join(coachmateDir, 'src/http-app.mjs')));
 const sharedConfig = {
   secret: 'local-mock-session-secret', pepper: '', localPublicMount: true,
-  sessionCacheTtlMs: 0, tvDeviceCacheTtlMs: 0
+  sessionCacheTtlMs: 0, tvDeviceCacheTtlMs: 0,
+  ...(process.env.SPLIT_SESSION_REVOCATION_DIR ? { revocations: createSessionRevocations(process.env.SPLIT_SESSION_REVOCATION_DIR) } : {})
 };
 
 // 分环境隔离合成夹具（拆分模式）：每次构建均新建 CoachMate/经营端共享的内存 store 与各自 mock 上游，互不串状态
