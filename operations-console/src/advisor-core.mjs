@@ -555,6 +555,10 @@ export function buildAdvisorFactPack(snapshot, { view = 'month', range = 'month'
   const safeRange = safeView === 'year' ? 'month' : (['month', 'week', 'yesterday'].includes(range) ? range : 'month');
   const scope = snapshot.scope === 'manager' ? 'manager' : 'director';
   const today = String(snapshot.today || '').slice(0, 10);
+  const explicit2027 = today.startsWith('2027-');
+  const policyValid = !explicit2027 || snapshot.policy?.targetPeriod === today.slice(0, 7);
+  const activeMonthlyTargets = policyValid ? (snapshot.policy?.monthlyTargets || {}) : {};
+  const activeAnnualTargets = policyValid ? (snapshot.policy?.annualTargets || {}) : {};
   const basePeriod = safeView === 'year'
     ? { start: '2027-01-01', end: '2028-01-01' }
     : { start: today.slice(0, 7) + '-01', end: '' };
@@ -583,24 +587,30 @@ export function buildAdvisorFactPack(snapshot, { view = 'month', range = 'month'
   }
   const allAmounts = snapshot.deals.map((d) => d.amount).filter((a) => a !== null && a !== undefined);
   const targetAmounts = (snapshot.targets || []).map((t) => t.target_value).filter(Boolean);
-  const annualAmounts = Object.values(snapshot.policy?.annualTargets || {}).flat().filter((v) => v !== null && v !== undefined).map(String);
+  const annualAmounts = Object.values(activeAnnualTargets).flat().filter((v) => v !== null && v !== undefined).map(String);
+  const monthlyAmounts = Object.values(activeMonthlyTargets).flat().filter((v) => v !== null && v !== undefined).map(String);
   const baselineAmount = snapshot.policy?.december?.baseline;
-  const money = makeMoney([...allAmounts, ...targetAmounts, ...annualAmounts, baselineAmount, '0']);
+  const money = makeMoney([...allAmounts, ...targetAmounts, ...annualAmounts, ...monthlyAmounts, baselineAmount, '0']);
   const parseMoney = (v) => money.parse(v);
 
   const tests = new Set((snapshot.staff || []).filter((p) => p.is_test || p.isTest).map((p) => p.name));
   const eligibleDeals = (snapshot.deals || []).filter((d) => !tests.has(d.staff_name) && d.amount != null && parseMoney(d.amount) > 0n);
 
-  // 目标：月视图目标按区间天数缩放；年视图取 annualTargets 首档
+  // 目标：2027 显式读取按月/全年五档（缺失置 null，严禁反算或回退 2026-12）；2026-12 保留原逻辑
   const baseDays = BigInt(Math.max(1, dayDiff(baseEnd, baseStart)));
   const rangeDays = BigInt(Math.max(1, dayDiff(shiftDay(rangeEnd, 1), rangeStart)));
   const isMonth = safeView === 'month';
   const monthScale = (value) => (isMonth && safeRange !== 'month' ? (value * rangeDays) / baseDays : value);
   const deptGoalByName = new Map(DEPARTMENTS.map((dept) => {
-    const goal = isMonth
-      ? monthScale(parseMoney(baselineAmount ?? (scope === 'director' ? '114300' : '123100')))
-      : parseMoney(snapshot.policy?.annualTargets?.[dept.role]?.[0] ?? '0');
-    return [dept.name, goal];
+    if (isMonth && explicit2027) {
+      const raw = activeMonthlyTargets?.[dept.role]?.[0];
+      return [dept.name, raw == null || raw === '' ? null : monthScale(parseMoney(raw))];
+    }
+    if (isMonth) {
+      return [dept.name, monthScale(parseMoney(baselineAmount ?? (scope === 'director' ? '114300' : '123100')))];
+    }
+    const rawAnnual = activeAnnualTargets?.[dept.role]?.[0];
+    return [dept.name, rawAnnual == null || rawAnnual === '' ? null : parseMoney(rawAnnual)];
   }));
   const personGoalById = new Map();
   for (const row of snapshot.targets || []) {
@@ -639,10 +649,11 @@ export function buildAdvisorFactPack(snapshot, { view = 'month', range = 'month'
     slot.actual += amt; slot.count += 1; yByDept.set(key, slot);
   }
 
-  const goalAll = scope === 'director'
-    ? [...deptGoalByName.values()].reduce((a, b) => a + b, 0n)
-    : (deptGoalByName.get('泳训部') ?? 0n);
-  const completion = goalAll > 0n ? Number(allActual) / Number(goalAll) : null;
+  const goalValues = scope === 'director'
+    ? [...deptGoalByName.values()]
+    : [deptGoalByName.get('泳训部') ?? null];
+  const goalAll = goalValues.every((v) => v != null) ? goalValues.reduce((a, b) => a + b, 0n) : null;
+  const completion = goalAll != null && goalAll > 0n ? Number(allActual) / Number(goalAll) : null;
   const totalDays = Math.max(1, dayDiff(baseEnd, baseStart));
   const elapsedDays = safeView === 'year' && today < baseStart
     ? 0
@@ -731,25 +742,42 @@ export function buildAdvisorFactPack(snapshot, { view = 'month', range = 'month'
       const slot = deptMap.get(d.name);
       const goal = deptGoalByName.get(d.name);
       return {
-        name: d.name, actual: money.text(slot.actual), actualCents: money.compact(slot.actual), goal: money.text(goal),
-        completion: goal > 0n ? Number((slot.actual * 1000n) / goal) / 1000 : null, count: slot.count
+        name: d.name, actual: money.text(slot.actual), actualCents: money.compact(slot.actual),
+        goal: goal == null ? null : money.text(goal),
+        completion: goal != null && goal > 0n ? Number((slot.actual * 1000n) / goal) / 1000 : null, count: slot.count
       };
     });
 
   const tierGroups = [];
   if (isMonth) {
     const groups = DEPARTMENTS.map((d) => {
-      const dept = deptMap.get(d.name); const goal = deptGoalByName.get(d.name);
-      return { name: d.name, actual: dept.actual, goal };
+      const dept = deptMap.get(d.name);
+      const goal = deptGoalByName.get(d.name);
+      return { name: d.name, roles: [d.role], actual: dept.actual, goal };
     });
     if (scope === 'director' && groups.length === DEPARTMENTS.length) {
-      groups.unshift({ name: '双部门合计', actual: groups.reduce((s, g) => s + g.actual, 0n), goal: groups.reduce((s, g) => s + g.goal, 0n) });
+      const totalGoal = groups.every((g) => g.goal != null) ? groups.reduce((s, g) => s + g.goal, 0n) : null;
+      groups.unshift({
+        name: '双部门合计',
+        roles: DEPARTMENTS.map((d) => d.role),
+        actual: groups.reduce((s, g) => s + g.actual, 0n),
+        goal: totalGoal
+      });
     }
     for (const grp of groups) {
       tierGroups.push({
         name: grp.name,
-        rows: TIERS.map((tier) => {
-          const target = (grp.goal * BigInt(tier)) / 100n;
+        rows: TIERS.map((tier, idx) => {
+          let target;
+          if (explicit2027) {
+            const rawList = grp.roles.map((role) => activeMonthlyTargets?.[role]?.[idx]);
+            target = rawList.every((v) => v != null && v !== '')
+              ? monthScale(rawList.reduce((s, v) => s + parseMoney(v), 0n))
+              : null;
+          } else {
+            target = grp.goal == null ? null : (grp.goal * BigInt(tier)) / 100n;
+          }
+          if (target == null) return { tier, target: null, gap: null, hit: false, daily: null };
           const hit = grp.actual >= target;
           const gap = target > grp.actual ? target - grp.actual : 0n;
           const daily = remainDays > 0 && !hit ? (gap / BigInt(remainDays)) / 100n : 0n;
@@ -759,9 +787,10 @@ export function buildAdvisorFactPack(snapshot, { view = 'month', range = 'month'
     }
   } else {
     const levels = TIERS.map((tier, idx) => {
-      const goals = DEPARTMENTS
-        .map((d) => snapshot.policy?.annualTargets?.[d.role]?.[idx]).filter((v) => v != null && v !== '');
-      const total = goals.length ? goals.reduce((s, v) => s + parseMoney(v), 0n) : null;
+      const goals = DEPARTMENTS.map((d) => activeAnnualTargets?.[d.role]?.[idx]);
+      const total = goals.every((v) => v != null && v !== '')
+        ? goals.reduce((s, v) => s + parseMoney(v), 0n)
+        : null;
       return {
         tier, target: total == null ? null : money.text(total),
         gap: total == null ? null : (total > allActual ? money.text(total - allActual) : '0'),
@@ -796,7 +825,8 @@ export function buildAdvisorFactPack(snapshot, { view = 'month', range = 'month'
     rangeEnd,
     verifyStatus,
     totals: {
-      allActual: money.text(allActual), allActualCurrency: money.currency(allActual), allGoal: money.text(goalAll),
+      allActual: money.text(allActual), allActualCurrency: money.currency(allActual),
+      allGoal: goalAll == null ? null : money.text(goalAll),
       completionPct: completion == null ? null : Number((completion * 100).toFixed(1)),
       depositTotal: money.text(depositTotal), depositTotalCurrency: money.currency(depositTotal), depositCount,
       elapsedDays, remainDays, totalDays, timeProgressPct: Number((timeProgress * 100).toFixed(1)),

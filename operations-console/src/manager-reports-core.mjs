@@ -437,6 +437,56 @@ function pickLatestSyncedAt(values) {
 
 /* ------------------------------ 核心聚合入口 ------------------------------ */
 
+function buildReferenceTargets(resolvedDate, snapshot) {
+  if (resolvedDate.startsWith('2026-12')) {
+    return {
+      locked100: formatCentsDisplay(LOCKED_100_202612),
+      locked140: formatCentsDisplay(LOCKED_140_202612),
+      directorRef140: formatCentsDisplay(DIRECTOR_REF_140_202612)
+    };
+  }
+  const periodYm = resolvedDate.slice(0, 7);
+  if (!/^2027-(0[1-9]|1[0-2])$/.test(periodYm)) return null;
+  const policy = snapshot?.policy || {};
+  const mgrSource = policy.managerMonthlyTargetsByMonth?.[periodYm]
+    || (policy.targetPeriod === periodYm ? policy.managerMonthlyTargets : null);
+  const dirSource = policy.monthlyTargetsByMonth?.[periodYm]
+    || (policy.targetPeriod === periodYm ? policy.monthlyTargets : null);
+  const salesDepts = DEPARTMENTS.filter((item) => item.salesReconciled);
+  const byDept = {};
+  const parts100 = [];
+  const parts140 = [];
+  const partsDir140 = [];
+  for (const item of salesDepts) {
+    const mgrTiers = Array.isArray(mgrSource?.[item.role]) && mgrSource[item.role].length === 5 ? mgrSource[item.role] : null;
+    const dirTiers = Array.isArray(dirSource?.[item.role]) && dirSource[item.role].length === 5 ? dirSource[item.role] : null;
+    if (!mgrTiers) continue;
+    const t100 = parseYuanToCents(mgrTiers[0]);
+    const t130 = parseYuanToCents(mgrTiers[3]);
+    const t140 = parseYuanToCents(mgrTiers[4]);
+    const d140 = dirTiers ? parseYuanToCents(dirTiers[4]) : null;
+    if (t100 === null || t130 === null || t140 === null) continue;
+    const shortName = item.dept.replace('部', '');
+    byDept[item.dept] = {
+      locked100: formatCentsDisplay(t100),
+      locked130: formatCentsDisplay(t130),
+      locked140: formatCentsDisplay(t140),
+      directorRef140: d140 !== null ? formatCentsDisplay(d140) : '待配置'
+    };
+    parts100.push(`${shortName} ${byDept[item.dept].locked100}`);
+    parts140.push(`${shortName} ${byDept[item.dept].locked140}`);
+    partsDir140.push(`${shortName} ${byDept[item.dept].directorRef140}`);
+  }
+  if (Object.keys(byDept).length === 0) return null;
+  return {
+    period: periodYm,
+    locked100: parts100.join(' / '),
+    locked140: parts140.join(' / '),
+    directorRef140: partsDir140.join(' / '),
+    byDept
+  };
+}
+
 export function buildManagerReportsOverview({
   asOfDate,
   generatedAt = new Date().toISOString(),
@@ -454,8 +504,53 @@ export function buildManagerReportsOverview({
   const recent3dStart = shiftIsoDate(resolvedDate, -3);
   const recent5dDays = [5, 4, 3, 2, 1].map((offset) => shiftIsoDate(resolvedDate, -offset));
   const isDec2026 = resolvedDate.startsWith('2026-12');
-  const locked140Cents = isDec2026 ? LOCKED_140_202612 : null;
-  const locked100Cents = isDec2026 ? LOCKED_100_202612 : null;
+  const referenceTargets = buildReferenceTargets(resolvedDate, snapshot);
+
+  function resolveTargetsForPeriod(periodYm) {
+    if (periodYm === '2026-12') {
+      const dec = new Map();
+      for (const item of DEPARTMENTS) {
+        if (!item.salesReconciled) continue;
+        dec.set(item.dept, {
+          tier100: LOCKED_100_202612,
+          tier130: LOCKED_130_202612,
+          tier140: LOCKED_140_202612,
+          director140: DIRECTOR_REF_140_202612
+        });
+      }
+      return dec;
+    }
+    if (!/^2027-(0[1-9]|1[0-2])$/.test(periodYm)) return new Map();
+    const policy = snapshot?.policy || {};
+    const mgrSource = policy.managerMonthlyTargetsByMonth?.[periodYm]
+      || (policy.targetPeriod === periodYm ? policy.managerMonthlyTargets : null);
+    const dirSource = policy.monthlyTargetsByMonth?.[periodYm]
+      || (policy.targetPeriod === periodYm ? policy.monthlyTargets : null);
+    const byDept = new Map();
+    for (const item of DEPARTMENTS) {
+      if (!item.salesReconciled) continue;
+      const mgrTiers = Array.isArray(mgrSource?.[item.role]) && mgrSource[item.role].length === 5 ? mgrSource[item.role] : null;
+      const dirTiers = Array.isArray(dirSource?.[item.role]) && dirSource[item.role].length === 5 ? dirSource[item.role] : null;
+      if (!mgrTiers) continue;
+      const tier100 = parseYuanToCents(mgrTiers[0]);
+      const tier130 = parseYuanToCents(mgrTiers[3]);
+      const tier140 = parseYuanToCents(mgrTiers[4]);
+      const director140 = dirTiers ? parseYuanToCents(dirTiers[4]) : null;
+      if (tier100 !== null && tier130 !== null && tier140 !== null) {
+        byDept.set(item.dept, { tier100, tier130, tier140, director140 });
+      }
+    }
+    return byDept;
+  }
+
+  const currentPeriodYm = resolvedDate.slice(0, 7);
+  const currentDeptTargets = resolveTargetsForPeriod(currentPeriodYm);
+  const targetsByPeriodCache = new Map([[currentPeriodYm, currentDeptTargets]]);
+  const getDeptTargets = (dateStr, dept) => {
+    const ym = String(dateStr || '').slice(0, 7);
+    if (!targetsByPeriodCache.has(ym)) targetsByPeriodCache.set(ym, resolveTargetsForPeriod(ym));
+    return targetsByPeriodCache.get(ym).get(dept) || null;
+  };
 
   // 1. 清洗系统成交（剔除定金并单列）与快报成交
   const { included: systemDeals, excludedDeposits } = normalizeSystemDeals(snapshot?.deals, monthStart, resolvedDate);
@@ -490,8 +585,10 @@ export function buildManagerReportsOverview({
     const dailyDiffCents = row.selfDailyCents !== null ? row.selfDailyCents - sysDailyCents : null;
     const sysMtdCents = sysMtdUntil(row.dept, row.reportDate);
     const mtdDiffCents = row.selfMtdCents !== null ? row.selfMtdCents - sysMtdCents : null;
-    const targetDiffCents = row.selfTargetCents !== null && locked140Cents !== null
-      ? row.selfTargetCents - locked140Cents
+    const deptTarget = getDeptTargets(row.reportDate, row.dept);
+    const rowLocked140Cents = deptTarget ? deptTarget.tier140 : null;
+    const targetDiffCents = row.selfTargetCents !== null && rowLocked140Cents !== null
+      ? row.selfTargetCents - rowLocked140Cents
       : null;
 
     const dealClues = [...dayDeals]
@@ -506,6 +603,7 @@ export function buildManagerReportsOverview({
       sysMtdCents,
       mtdDiffCents,
       targetDiffCents,
+      locked140Cents: rowLocked140Cents,
       dealClues
     };
     checks.push(checkItem);
@@ -516,10 +614,12 @@ export function buildManagerReportsOverview({
         dept: row.dept,
         reportedCents: row.selfTargetCents,
         diffCents: targetDiffCents,
+        locked140Cents: rowLocked140Cents,
         dates: []
       };
       prev.reportedCents = row.selfTargetCents;
       prev.diffCents = targetDiffCents;
+      prev.locked140Cents = rowLocked140Cents;
       prev.dates.push(row.reportDate);
       targetDiffByManager.set(row.managerName, prev);
     }
@@ -631,10 +731,14 @@ export function buildManagerReportsOverview({
   }
 
   // 2c. 重复模板目标差（两位经理合并为 1 条 warning 红条，避免挤占真实差额红条位）
-  if (targetDiffByManager.size > 0 && locked140Cents !== null) {
+  if (targetDiffByManager.size > 0) {
     const entries = [...targetDiffByManager.values()];
     const names = entries.map((e) => e.managerName).join(' & ');
     const diffLabel = entries.map((e) => formatCentsDisplay(e.diffCents, { signed: true })).join(' / ');
+    const uniqueLocks = [...new Set(entries.map((e) => e.locked140Cents))];
+    const lockSummary = uniqueLocks.length === 1
+      ? formatCentsDisplay(uniqueLocks[0])
+      : entries.map((e) => `${e.dept} ${formatCentsDisplay(e.locked140Cents)}`).join(' / ');
     redBanners.push({
       id: `target-diff-${resolvedDate.slice(0, 7)}`,
       kind: 'target_diff',
@@ -642,11 +746,11 @@ export function buildManagerReportsOverview({
       date: '本月目标字段',
       dept: entries.length === 1 ? entries[0].dept : '双部门',
       managerName: names,
-      headline: `本月目标字段 ｜ ${names} ｜ 重复模板目标差（系统锁 140%：${formatCentsDisplay(locked140Cents)}）`,
+      headline: `本月目标字段 ｜ ${names} ｜ 重复模板目标差（系统锁 140%：${lockSummary}）`,
       diffAmount: diffLabel,
       details: {
         managerReported: entries.map((e) => `${e.managerName}填 ${formatCentsDisplay(e.reportedCents)} 元`).join('；'),
-        systemCalculated: `系统锁定 140%：${formatCentsDisplay(locked140Cents)} 元`,
+        systemCalculated: `系统锁定 140%：${lockSummary} 元`,
         dealClues: entries.map((e) => `${e.dept}·${e.managerName}：连续 ${e.dates.length} 天相同（${e.dates.map(shortDay).join('、')}），改一次模板即可收口`),
         crossDayDates: []
       }
@@ -962,8 +1066,11 @@ export function buildManagerReportsOverview({
     const crossBanner = redBanners.find((b) => b.kind === 'cross_day_shift' && b.dept === dept);
     const deptDiffBanner = redBanners.find((b) => (b.kind === 'daily_diff' || b.kind === 'mtd_diff') && b.dept === dept);
     const targetInfo = targetDiffByManager.get(managerName);
-    const targetReminder = targetInfo && locked140Cents !== null
-      ? `另外顺手把日报目标从 ${formatCentsDisplay(targetInfo.reportedCents)} 改成 ${formatCentsDisplay(locked140Cents)}。`
+    const deptCurrentTarget = currentDeptTargets.get(dept) || null;
+    const deptLocked140Cents = targetInfo?.locked140Cents ?? deptCurrentTarget?.tier140 ?? null;
+    const deptLocked100Cents = deptCurrentTarget?.tier100 ?? null;
+    const targetReminder = targetInfo && deptLocked140Cents !== null
+      ? `另外顺手把日报目标从 ${formatCentsDisplay(targetInfo.reportedCents)} 改成 ${formatCentsDisplay(deptLocked140Cents)}。`
       : '';
     const redSlots = tdlFiveGrid.slots.filter((s) => s.status === 'red');
     const deptOverdueTask = overdueTasksForPrompt.find((t) => maskPhoneNumbers(t.assigneeName || '').includes(managerName));
@@ -986,8 +1093,8 @@ export function buildManagerReportsOverview({
       copyablePrompt = `${managerName}，${shortDay(yesterday)} 经理日报还未收到，麻烦今天补交一下并把对应 ${shortDay(resolvedDate)} 的重点动作写清楚。`;
     } else if (!effort.hoursFilled) {
       const mtdCents = sysMtdByDept.get(dept) || 0n;
-      const gap100Text = locked100Cents !== null && locked100Cents > mtdCents
-        ? `离 100% 线还差 ${formatCentsDisplay(locked100Cents - mtdCents)} 元，`
+      const gap100Text = deptLocked100Cents !== null && deptLocked100Cents > mtdCents
+        ? `离 100% 线还差 ${formatCentsDisplay(deptLocked100Cents - mtdCents)} 元，`
         : '';
       const focusName = frontlineAlerts.highActivityLowSales[0]?.name;
       const focusClause = focusName ? `今天把 ${focusName} 的陪访排在哪几个小时？` : '今天的预计工时和重点动作分别怎么排？';
@@ -1025,9 +1132,9 @@ export function buildManagerReportsOverview({
     } else if (deptDiffBanner) {
       topAlertText = `${deptDiffBanner.date} 差 ${deptDiffBanner.diffAmount} 元待核凭证`;
       topAlertTone = 'danger';
-    } else if (targetInfo && locked140Cents !== null) {
+    } else if (targetInfo && deptLocked140Cents !== null) {
       const missedSuffix = frontlineAlerts.missedYesterday.length ? ` · ${frontlineAlerts.missedYesterday.length} 人昨日漏报` : '';
-      topAlertText = `模板目标差 ${formatCentsDisplay(targetInfo.diffCents, { signed: true })}（${formatCentsDisplay(targetInfo.reportedCents)} vs ${formatCentsDisplay(locked140Cents)}）${missedSuffix}`;
+      topAlertText = `模板目标差 ${formatCentsDisplay(targetInfo.diffCents, { signed: true })}（${formatCentsDisplay(targetInfo.reportedCents)} vs ${formatCentsDisplay(deptLocked140Cents)}）${missedSuffix}`;
       topAlertTone = 'warning';
     } else if (frontlineAlerts.zeroDealStreak3d.length > 0) {
       topAlertText = `${frontlineAlerts.zeroDealStreak3d.length} 人连续 0 单 ≥3 天`;
@@ -1099,13 +1206,7 @@ export function buildManagerReportsOverview({
       overall: overallFreshness,
       sources
     },
-    referenceTargets: isDec2026
-      ? {
-        locked100: formatCentsDisplay(LOCKED_100_202612),
-        locked140: formatCentsDisplay(LOCKED_140_202612),
-        directorRef140: formatCentsDisplay(DIRECTOR_REF_140_202612)
-      }
-      : null,
+    referenceTargets,
     reconciliation: {
       discrepancyCount,
       redBanners,

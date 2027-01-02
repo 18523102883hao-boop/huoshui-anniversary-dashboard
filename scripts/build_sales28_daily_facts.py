@@ -304,6 +304,7 @@ def fetch_live_bundle(as_of_date, manager_json_path=None, tasks_json_path=None, 
         'wecom_deals': table_rows('wecom_deals'),
         'worklogs': table_rows('worklogs'),
         'targets': table_rows('targets'),
+        'target_tiers': table_rows('target_tiers'),
         'settings': table_rows('settings'),
         'wecom_sync_meta': table_rows('wecom_sync_meta'),
         'report_deals': None,
@@ -398,6 +399,7 @@ def load_fixture_bundle(fixture_path, manager_json_path=None, tasks_json_path=No
     bundle.setdefault('wecom_deals', [])
     bundle.setdefault('worklogs', [])
     bundle.setdefault('targets', [])
+    bundle.setdefault('target_tiers', [])
     bundle.setdefault('settings', [])
     bundle.setdefault('wecom_sync_meta', [])
     bundle.setdefault('report_deals', None)
@@ -629,7 +631,36 @@ def _build_report_deals_reconciliation(as_of_date, wecom_deals_7d, report_deals_
     }
 
 
-def _extract_dept_targets(targets, period_key, settings_map):
+def _extract_dept_targets(targets, period_key, settings_map, target_tiers=None):
+    # 2027 只接受按角色、月份、档位明确保存的目标；缺失时保持待配置。
+    if period_key.startswith('2027-'):
+        roles = {'会籍部': 'sales', '泳训部': 'coach'}
+        selected = {}
+        for row in target_tiers or []:
+            if not isinstance(row, dict) or row.get('scope') != 'manager':
+                continue
+            if str(row.get('target_year')) != period_key[:4] or str(row.get('month')).zfill(2) != period_key[5:7]:
+                continue
+            try:
+                tier = int(row.get('tier'))
+            except (TypeError, ValueError) as exc:
+                raise ValueError('目标档位无效') from exc
+            if tier not in (100, 110, 120, 130, 140):
+                raise ValueError('目标档位无效')
+            key = (row.get('department'), tier)
+            if key in selected:
+                raise ValueError('目标档位重复')
+            value = to_optional_decimal(row.get('amount_yuan'))
+            if value is None or value <= 0:
+                raise ValueError('目标档位金额无效')
+            selected[key] = value
+        explicit_tiers = (100, 110, 120, 130, 140)
+        dept_tiers = {dept: {tier: selected.get((role, tier)) for tier in explicit_tiers} for dept, role in roles.items()}
+        total_tiers = {}
+        for tier in explicit_tiers:
+            values = [dept_tiers[d['dept']][tier] for d in DEPARTMENTS]
+            total_tiers[tier] = sum(values, Decimal('0')) if all(v is not None for v in values) else None
+        return dept_tiers, total_tiers, None, None
     dept_target_140 = {}
     for dept_info in DEPARTMENTS:
         dept = dept_info['dept']
@@ -692,7 +723,7 @@ def _extract_dept_targets(targets, period_key, settings_map):
 
 def _build_tier_metrics(actual, tier_map, remaining_days):
     out = {}
-    for tier in TARGET_TIERS:
+    for tier in tier_map:
         target = tier_map.get(tier)
         if target is None or target <= 0:
             out[str(tier)] = {
@@ -728,11 +759,54 @@ def _compute_zero_streaks(deal_dates, as_of_date, month_start):
     return last_day.isoformat(), days_since_last, streak_completed
 
 
-def _build_section_1_performance(as_of_date, month_start, days_in_month, remaining_days, staff_rows, mtd_deals, targets, period_key, settings_map, manager_names):
+def _extract_targets_2027_matrix(period_key, target_tiers):
+    if not period_key.startswith('2027-') or not target_tiers:
+        return None
+    year_str, month_str = period_key[:4], period_key[5:7]
+    by_key = {}
+    for row in target_tiers:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get('target_year')) != year_str or str(row.get('month')).zfill(2) != month_str:
+            continue
+        scope = row.get('scope')
+        department = row.get('department')
+        if scope not in ('director', 'manager') or department not in ('sales', 'coach', 'market', 'fitness'):
+            continue
+        try:
+            tier = int(row.get('tier'))
+        except (TypeError, ValueError):
+            continue
+        if tier not in (100, 110, 120, 130, 140):
+            continue
+        value = to_optional_decimal(row.get('amount_yuan'))
+        if value is None or value <= 0:
+            continue
+        by_key[(scope, department, tier)] = value
+    explicit_tiers = (100, 110, 120, 130, 140)
+    out = {}
+    for scope in ('director', 'manager'):
+        scope_map = {}
+        for department in ('sales', 'coach', 'market', 'fitness'):
+            scope_map[department] = {
+                str(tier): money_str(by_key.get((scope, department, tier)))
+                for tier in explicit_tiers
+            }
+        tri = {}
+        for tier in explicit_tiers:
+            vals = [by_key.get((scope, dept, tier)) for dept in ('sales', 'coach', 'market')]
+            tri[str(tier)] = money_str(sum(vals, Decimal('0'))) if all(v is not None for v in vals) else None
+        scope_map['three_dept_total'] = tri
+        out[scope] = scope_map
+    return out
+
+
+def _build_section_1_performance(as_of_date, month_start, days_in_month, remaining_days, staff_rows, mtd_deals, targets, period_key, settings_map, manager_names, target_tiers=None):
     yesterday_str = (as_of_date - timedelta(days=1)).isoformat()
     as_of_str = as_of_date.isoformat()
     time_progress_pct, time_progress_display = fmt_pct(Decimal(as_of_date.day), Decimal(days_in_month))
-    dept_tiers, total_tiers, settings_total, director_ref = _extract_dept_targets(targets, period_key, settings_map)
+    dept_tiers, total_tiers, settings_total, director_ref = _extract_dept_targets(targets, period_key, settings_map, target_tiers)
+    targets_2027 = _extract_targets_2027_matrix(period_key, target_tiers)
 
     person_goals_by_id = {}
     for t in targets:
@@ -845,6 +919,7 @@ def _build_section_1_performance(as_of_date, month_start, days_in_month, remaini
         'time_progress_display': time_progress_display,
         'settings_total_target': money_str(settings_total),
         'director_reference_baseline_202612': director_ref,
+        'targets_2027': targets_2027,
         'total': {
             'today_sales': money_str(total_today),
             'today_deal_count': total_today_count,
@@ -1548,7 +1623,7 @@ def build_daily_facts(bundle, as_of_date, mode='daily', manager_sync_status='not
 
     sec1 = _build_section_1_performance(
         as_of_date, month_start, days_in_month, remaining_days,
-        staff_rows, mtd_deals, bundle.get('targets') or [], period_key, settings_map, manager_names
+        staff_rows, mtd_deals, bundle.get('targets') or [], period_key, settings_map, manager_names, bundle.get('target_tiers')
     )
     dept_tiers = sec1.pop('_dept_tiers_decimal')
 

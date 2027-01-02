@@ -573,9 +573,11 @@ export interface ManagerReportsOverview {
     sources: Record<ManagerReportSourceKey, ManagerReportSourceStatus>;
   };
   referenceTargets: {
+    period?: string;
     locked100: string;
     locked140: string;
     directorRef140: string;
+    byDept?: Record<string, { locked100: string; locked130: string; locked140: string; directorRef140: string }>;
   } | null;
   reconciliation: {
     discrepancyCount: number;

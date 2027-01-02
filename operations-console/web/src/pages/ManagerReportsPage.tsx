@@ -632,7 +632,7 @@ export default function ManagerReportsPage() {
         <span>只读核对 · 差额核清前严禁自动覆盖任何一方数据</span>
         <span>
           {data.referenceTargets
-            ? `2026-12 已锁部门 140%：${data.referenceTargets.locked140}（总监参考线 ${data.referenceTargets.directorRef140} 分列）`
+            ? `${data.referenceTargets.period || '2026-12'} 已锁部门 140%：${data.referenceTargets.locked140}（总监参考线 ${data.referenceTargets.directorRef140} 分列）`
             : '跨月自动切换口径'}
         </span>
       </footer>
